@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,7 +13,7 @@ from computational_study_agent.web_api import handle_example_study_request
 
 
 class ExampleStudiesTests(unittest.TestCase):
-    def test_web_import_opens_all_examples_and_resolves_saved_figures(self):
+    def test_web_import_opens_all_examples_and_generates_current_figures(self):
         service = StudyApplicationService()
         with tempfile.TemporaryDirectory() as folder, patch(
                 'computational_study_agent.web_api.get_study_application_service', return_value=service):
@@ -38,6 +39,9 @@ class ExampleStudiesTests(unittest.TestCase):
                     self.assertTrue(plots)
                     for plot in plots:
                         self.assertTrue(service.read_artifact(report, plot['path']).content.startswith(b'\x89PNG'))
+                        spec_path = Path(report['work_dir']) / Path(plot['path']).with_suffix('.spec.json')
+                        self.assertEqual(json.loads(spec_path.read_text())['dpi'], 600)
+                    self.assertEqual(report['postprocessing']['status'], 'succeeded')
                     if report['grid_refinement']:
                         self.assertTrue(report['grid_refinement']['cells'])
 
@@ -54,11 +58,63 @@ class ExampleStudiesTests(unittest.TestCase):
             report_path = destination / 'study-report.json'
             report = json.loads(report_path.read_text())
             report['summary'] = 'User annotation'
+            report['comparison_table'][0]['S0_Ha'] = -1700.0
+            custom = {'kind': 'user-note', 'path': 'note.txt'}
+            report['artifacts'].append(custom)
+            (destination / 'note.txt').write_text('Keep this note')
+            plot_path = destination / 'postprocessing/plot-S0-energy.png'
+            plot_path.write_bytes(b'stale image')
             report_path.write_text(json.dumps(report))
             service.import_example(study_id, work_dir=folder)
-            self.assertEqual(json.loads(report_path.read_text())['summary'], 'User annotation')
+            refreshed = json.loads(report_path.read_text())
+            self.assertEqual(refreshed['summary'], 'User annotation')
+            self.assertIn(custom, refreshed['artifacts'])
+            self.assertEqual((destination / 'note.txt').read_text(), 'Keep this note')
+            self.assertTrue(plot_path.read_bytes().startswith(b'\x89PNG'))
+            data = json.loads(plot_path.with_suffix('.data.json').read_text())
+            row = next(row for row in data['rows'] if row['case_id'] == 'point01')
+            self.assertEqual(row['S0_Ha_numeric'], -1700.0)
+            paths = [item['path'] for item in refreshed['artifacts']]
+            self.assertEqual(len(paths), len(set(paths)))
             with self.assertRaisesRegex(ValueError, 'Unknown bundled example'):
                 service.import_example('../outside', work_dir=folder)
+
+    def test_import_needs_no_bundled_images_or_derived_plot_data(self):
+        study_id = 'example-lutein-gs'
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'examples'
+            source.mkdir()
+            shutil.copy2(example_studies.EXAMPLES_ROOT / 'manifest.json', source / 'manifest.json')
+            shutil.copytree(example_studies.EXAMPLES_ROOT / 'studies' / study_id,
+                            source / 'studies' / study_id,
+                            ignore=shutil.ignore_patterns('*.png', '*.data.json', '*.data.tsv'))
+            with patch.object(example_studies, 'EXAMPLES_ROOT', source):
+                StudyApplicationService().import_example(study_id, work_dir=str(Path(folder) / 'runs'))
+            plot = Path(folder) / 'runs' / study_id / 'postprocessing/plot-S0-energy.png'
+            self.assertTrue(plot.read_bytes().startswith(b'\x89PNG'))
+
+    def test_render_failure_does_not_publish_or_replace_an_example(self):
+        study_id = 'example-lutein-gs'
+        def fail_after_writing(report, **kwargs):
+            output = Path(report['work_dir']) / 'postprocessing'
+            output.mkdir(exist_ok=True)
+            (output / 'plot-S0-energy.png').write_bytes(b'incomplete')
+            raise ValueError('Rendering failed')
+
+        failing = StudyApplicationService(postprocessor=fail_after_writing)
+        with tempfile.TemporaryDirectory() as folder:
+            destination = Path(folder) / study_id
+            with self.assertRaisesRegex(ValueError, 'Rendering failed'):
+                failing.import_example(study_id, work_dir=folder)
+            self.assertFalse(destination.exists())
+            StudyApplicationService().import_example(study_id, work_dir=folder)
+            report_path = destination / 'study-report.json'
+            plot_path = destination / 'postprocessing/plot-S0-energy.png'
+            before = (report_path.read_bytes(), plot_path.read_bytes())
+            with self.assertRaisesRegex(ValueError, 'Rendering failed'):
+                failing.import_example(study_id, work_dir=folder)
+            self.assertEqual(before, (report_path.read_bytes(), plot_path.read_bytes()))
+            self.assertEqual(list(Path(folder).iterdir()), [destination])
 
     def test_wheel_without_source_examples_returns_an_empty_catalog(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(

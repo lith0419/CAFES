@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CAFES · Wiki</title>
+  <link rel="stylesheet" href="/assets/wiki.css">
+  <script src="/assets/wiki.js" defer></script>
+</head>
+<body>
+  <main class="page">
+    <header class="hero">
+      <div><p class="eyebrow">CAFES · KNOWLEDGE</p><h1>Wiki</h1>
+        <p class="muted">Browse curated knowledge, check the original evidence, and review candidate entries before they are published.</p></div>
+      <nav aria-label="Workspace navigation"><a href="/">Calculation Assistant</a><a href="/computational-study/">Planner Agent</a></nav>
+    </header>
+    <p id="wiki-message" class="notice" role="status" aria-live="polite" hidden></p>
+    <div class="workspace">
+      <aside class="library card" aria-label="Knowledge index">
+        <div class="tabs" role="tablist" aria-label="Entry status">
+          <button id="tab-pages" role="tab" aria-selected="true" aria-controls="wiki-list" class="selected" type="button">Knowledge base <span id="pages-count">—</span></button>
+          <button id="tab-candidates" role="tab" aria-selected="false" aria-controls="wiki-list" type="button">Candidates <span id="candidates-count">—</span></button>
+        </div>
+        <label for="wiki-search">Search titles and summaries</label>
+        <input id="wiki-search" type="search" placeholder="Method, system or keyword…" autocomplete="off">
+        <label for="wiki-filter">Show</label>
+        <select id="wiki-filter"><option value="all">All published entries</option></select>
+        <div class="list-toolbar"><span id="list-summary" class="muted"></span><button id="wiki-refresh" class="quiet" type="button">Refresh</button></div>
+        <div id="wiki-list" role="tabpanel" aria-label="Entries"></div>
+        <p class="library-note">Pending candidates are not part of the published knowledge. Observations and failure experience from single calculations keep their scope.</p>
+      </aside>
+      <section id="wiki-detail" class="detail card" aria-label="Entry details" aria-busy="false">
+        <div class="empty"><p class="eyebrow">READ · REVIEW · CURATE</p><h2>Select an entry or a candidate</h2><p>The original evidence, revision changes and review actions are shown here.</p></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

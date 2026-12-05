@@ -9,6 +9,7 @@ from ..registry import default_registry
 ACTIVE_SPACE_PROBE_SCHEMA = 'pyscf-agent.active-space-probe.v1'
 ACTIVE_SPACE_PROBE_MODULE_ID = 'molecular.active_space_probe'
 ACTIVE_SPACE_PROBE_REFINEMENT_MODULE_ID = 'molecular.active_space_probe_refinement'
+CORRELATION_DIAGNOSTICS_MODULE_ID = 'molecular.correlation_diagnostics'
 DEFAULT_ACTIVE_SPACE_OCCUPATION_WINDOW = (0.02, 1.98)
 DEFAULT_MOLECULAR_PROBE_OUTPUTS = ('energy', 'homo_lumo', 'dipole')
 
@@ -93,7 +94,13 @@ def active_space_probe_workflow(
         'requested_strategy': str(contract['requested_strategy']),
         'probe_method': str(contract['probe_method']),
         'occupation_window': list(contract['occupation_window']),
+        # The unrestricted probe must leave a spin-restricted saddle point;
+        # otherwise bond-breaking symmetry breaking never reaches diagnostics.
+        'follow_scf_instability': True,
     }
+    diagnostics_config = dict(module_config.get(CORRELATION_DIAGNOSTICS_MODULE_ID) or {})
+    diagnostics_config['scf_stability'] = True
+    module_config[CORRELATION_DIAGNOSTICS_MODULE_ID] = diagnostics_config
     if contract.get('refinement_method'):
         module_config[ACTIVE_SPACE_PROBE_MODULE_ID]['refinement_method'] = str(
             contract['refinement_method']

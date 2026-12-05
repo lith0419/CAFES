@@ -46,6 +46,7 @@ from .state import (
     append_log,
     append_message,
 )
+from ..registry.platform import task_input_aliases, task_input_fields
 from .request_parser import (
     _extract_basis_from_text as _extract_basis_from_text,
     _extract_first_match as _extract_first_match,
@@ -90,97 +91,15 @@ def intent_parser(state: Dict[str, Any]) -> Dict[str, Any]:
     return state
 
 
-_DENSITY_ENABLED_ALIASES = ('density_fit', 'df')
-_DENSITY_AUXBASIS_ALIASES = ('auxbasis', 'df_auxbasis', 'density_fitting_auxbasis')
-
-_TASK_INPUT_FIELDS = _DENSITY_ENABLED_ALIASES + _DENSITY_AUXBASIS_ALIASES + (
-    'active_orbitals',
-    'active_space',
-    'active_space_approved',
-    'active_space_method',
-    'analysis',
-    'atom',
-    'avas_minimal_basis',
-    'avas_targets',
-    'avas_threshold',
-    'basis',
-    'charge',
-    'conv_tol',
-    'conv_tol_grad',
-    'density_fitting',
-    'diis_space',
-    'dimension',
-    'embedding',
-    'energy_window',
-    'grid_level',
-    'initial_state',
-    'job',
-    'kmesh',
-    'kpoint_scheme',
-    'kpoint_shift',
-    'localization_method',
-    'max_cycle',
-    'message',
-    'method',
-    'model_hamiltonian',
-    'model_hamiltonian_input_file',
-    'molecular_dynamics',
-    'ncas',
-    'nelecas',
-    'occupation_window',
-    'orbital_indices',
-    'orbital_processing',
-    'outputs',
-    'periodic',
-    'periodic_band_path',
-    'periodic_band_path_mode',
-    'periodic_band_path_npoints',
-    'periodic_band_path_reference_distance',
-    'periodic_band_path_special_points',
-    'periodic_band_path_symprec',
-    'periodic_basis',
-    'periodic_density_fitting_auxbasis',
-    'periodic_density_fitting_method',
-    'periodic_exxdiv',
-    'periodic_fft_mesh',
-    'periodic_ke_cutoff',
-    'periodic_precision',
-    'periodic_pseudo',
-    'periodic_smearing_fix_spin',
-    'periodic_smearing_method',
-    'periodic_smearing_sigma',
-    'periodic_structure_format',
-    'periodic_structure_text',
-    'post_cas',
-    'prompt',
-    'quality_gates',
-    'request',
-    'request_summary',
-    'restricted',
-    'runtime',
-    'sc_nevpt2',
-    'sc_nevpt2_density_fit',
-    'sc_nevpt2_root',
-    'scf_algorithm',
-    'schema',
-    'selection_method',
-    'solver',
-    'spin',
-    'symmetry',
-    'system',
-    'task_type',
-    'unit',
-    'use_natural_orbitals',
-    'verbose',
-    'workflow',
-    'xc',
-)
+# Alias groups and accepted fields are owned by the Registry input contract.
+_DENSITY_ENABLED_ALIASES = task_input_aliases('density_fitting.enabled')
+_DENSITY_AUXBASIS_ALIASES = task_input_aliases('density_fitting.auxbasis')
 
 
 def task_spec_from_partial(raw_spec: Dict[str, Any]) -> TaskSpec:
     if not isinstance(raw_spec, dict):
         raise ValueError('task_spec must be an object')
-    reject_unknown_fields(raw_spec, _TASK_INPUT_FIELDS, 'task_spec')
+    reject_unknown_fields(raw_spec, task_input_fields(), 'task_spec')
     explicit_task_type = 'task_type' in raw_spec
     nested_keys = (
         'system',

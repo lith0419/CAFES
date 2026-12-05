@@ -1,5 +1,48 @@
+const ANALYZED_RESULT_SESSION_KEY = 'cafes-analyzed-result-v1';
+
+function cacheAnalyzedResultSession(session = null) {
+  try {
+    // One tab-local result cache, never a persisted execution or approval queue.
+    window.sessionStorage.removeItem(ANALYZED_RESULT_SESSION_KEY);
+    if (session && session.lastExecutionPayload && session.lastExecutionPayload.analysis_id
+        && session.lastExecutedRequestText) {
+      window.sessionStorage.setItem(ANALYZED_RESULT_SESSION_KEY, JSON.stringify({
+        version: 1, taskFamily: session.taskFamily,
+        report: session.lastExecutionPayload, request: session.lastExecutedRequestText,
+      }));
+    }
+  } catch (_error) {
+    // Disabled or full browser storage must not affect analysis or execution.
+  }
+}
+
+function restoreAnalyzedResultOnReload() {
+  let cached;
+  try {
+    const navigation = window.performance && window.performance.getEntriesByType('navigation')[0];
+    if (!navigation || navigation.type !== 'reload') {
+      cacheAnalyzedResultSession();
+      return false;
+    }
+    cached = JSON.parse(window.sessionStorage.getItem(ANALYZED_RESULT_SESSION_KEY) || 'null');
+  } catch (_error) { return false; }
+  if (!cached || cached.version !== 1 || !cached.report || !cached.report.analysis_id
+      || typeof cached.request !== 'string' || !cached.request) return false;
+  const session = createTaskSession(cached.taskFamily || 'molecular', {
+    inheritWorkDir: false, snapshotExisting: false, silent: true,
+  });
+  session.lastExecutionPayload = cached.report;
+  session.lastExecutedRequestText = cached.request;
+  session.currentRunId = cached.report.run_id || '';
+  session.status = cached.report.execution_status === 'succeeded' ? 'completed' : 'failed';
+  restoreTaskSession(session);
+  cacheAnalyzedResultSession(session);
+  return true;
+}
+
 function collectFormSnapshot() {
   return {
+    dmetContracts: snapshotDmetFormContracts(),
     taskFamily: currentTaskFamily(),
     workDir: document.getElementById('work-dir').value,
     workDirLocked: document.getElementById('work-dir').disabled,
@@ -115,8 +158,8 @@ function blankFormSnapshot(taskFamily, inheritedWorkDir) {
     modelDmetImpuritySize: '',
     modelDmetImpuritySolver: 'fci',
     modelDmetCcsdBeta: '',
-    modelDmetBlock2Preset: 'balanced',
-    modelDmetBlock2Ordering: 'canonical',
+    modelDmetBlock2Preset: '',
+    modelDmetBlock2Ordering: '',
     modelDmetReference: 'unrestricted',
     modelDmetReferenceDensity: 'pm',
     modelDmetInteractingBath: true,
@@ -205,6 +248,8 @@ function blankFormSnapshot(taskFamily, inheritedWorkDir) {
 
 function applyFormSnapshot(snapshot) {
   const form = snapshot || blankFormSnapshot('molecular', '');
+  restoringPeriodicForm = true;
+  restoreDmetFormContracts(form.dmetContracts);
   document.getElementById('task-family').value = normalizeTaskFamily(form.taskFamily);
   document.getElementById('work-dir').value = form.workDir || '';
   setWorkDirLocked(Boolean(form.workDirLocked));
@@ -219,7 +264,7 @@ function applyFormSnapshot(snapshot) {
   );
   setSelectValue(
     'model-dmet-fragment-mode',
-    ['primitive_cell', 'cell_shape', 'site_count'].includes(form.modelDmetFragmentMode)
+    ['primitive_cell', 'cell_shape', 'site_count', 'honeycomb_hexagon', 'explicit'].includes(form.modelDmetFragmentMode)
       ? form.modelDmetFragmentMode
       : ''
   );
@@ -227,8 +272,8 @@ function applyFormSnapshot(snapshot) {
   document.getElementById('model-dmet-impurity-size').value = form.modelDmetImpuritySize || '';
   setSelectValue('model-dmet-impurity-solver', form.modelDmetImpuritySolver || 'fci');
   document.getElementById('model-dmet-ccsd-beta').value = form.modelDmetCcsdBeta ?? '';
-  setSelectValue('model-dmet-block2-preset', form.modelDmetBlock2Preset || 'balanced');
-  setSelectValue('model-dmet-block2-ordering', form.modelDmetBlock2Ordering || 'canonical');
+  setSelectValue('model-dmet-block2-preset', form.modelDmetBlock2Preset || '');
+  setSelectValue('model-dmet-block2-ordering', form.modelDmetBlock2Ordering || '');
   setSelectValue('model-dmet-reference', form.modelDmetReference || 'unrestricted');
   setSelectValue('model-dmet-reference-density', form.modelDmetReferenceDensity || 'pm');
   document.getElementById('model-dmet-interacting-bath').value = String(form.modelDmetInteractingBath !== false);
@@ -330,6 +375,7 @@ function applyFormSnapshot(snapshot) {
   updateActiveSpaceSummary();
   syncPostCasControls();
   updateMolecularStructurePreview();
+  restoringPeriodicForm = false;
 }
 
 function makeTaskSessionId() {
@@ -441,6 +487,7 @@ function snapshotCurrentTaskSession(overrides = {}) {
     }
   }
   session.updatedAt = Date.now();
+  cacheAnalyzedResultSession(session);
   renderTaskSessionSelector();
 }
 
@@ -458,6 +505,9 @@ function restoreTaskSession(session) {
     lastPrepareFingerprint = session.lastPrepareFingerprint || '';
     lastPreparedPayload = session.lastPreparedPayload ? JSON.parse(JSON.stringify(session.lastPreparedPayload)) : null;
     lastPreparationMeta = session.lastPreparationMeta ? JSON.parse(JSON.stringify(session.lastPreparationMeta)) : null;
+    resultAnalysisGeneration += 1;
+    activeResultAnalysisRequest = null;
+    wikiExtractionState = null;
     lastExecutionPayload = session.lastExecutionPayload ? JSON.parse(JSON.stringify(session.lastExecutionPayload)) : null;
     lastExecutedRequestText = session.lastExecutedRequestText || '';
     activeRunHandle = session.activeRunHandle ? JSON.parse(JSON.stringify(session.activeRunHandle)) : null;
@@ -532,6 +582,7 @@ function createTaskSession(taskFamily = 'molecular', options = {}) {
     lastPeriodicStructurePreview: null,
   };
   taskSessions.push(session);
+  cacheAnalyzedResultSession();
   activeTaskSessionId = session.id;
   restoreTaskSession(session);
   if (!options.silent) {
@@ -556,6 +607,7 @@ function switchTaskSession(sessionId) {
   }
   activeTaskSessionId = session.id;
   restoreTaskSession(session);
+  cacheAnalyzedResultSession(session);
 }
 
 function currentTaskHasMeaningfulState() {

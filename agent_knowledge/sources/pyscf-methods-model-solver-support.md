@@ -14,6 +14,7 @@ The model Hamiltonian backend supports solver choices such as:
 - Full CI
 - block2 DMRG (`block2_dmrg`, optional dependency)
 - libDMET DMET (`dmet`, optional dependency)
+- Interacting periodic k-point unrestricted Hartree–Fock (`kuhf`)
 - Bloch tight binding (`tight_binding`)
 
 Solver support must be checked through the backend constants and capability
@@ -45,6 +46,27 @@ path points, 4,001 DOS grid points, and 200,000,000 combined
 `k-point x orbital x DOS-grid` evaluations. DOS broadening is accumulated in
 bounded chunks. The builder dynamically reduces its DOS-point limit when the
 current mesh and primitive-cell orbital count would exceed this budget.
+
+## Mean-field lattice-size convergence
+
+- For a predefined periodic mean-field lattice-size check, use the registered
+  `kuhf` solver and enable `StudySpec.lattice_size_convergence`. Supply a
+  translation-equivalent two-dimensional Builder lattice with two primitive
+  sites, equal global spin populations, and half filling. Keep U and
+  nearest-neighbor V exchange in the mean-field Hamiltonian.
+- Before a periodic DMET calculation, the check can compare representative
+  interaction points and AFM and CDW initial densities across lattice sizes.
+  Keep the mean-field preflight and production DMET in separate Studies.
+- Use the Registry defaults unless an explicit StudySpec records overrides.
+  A qualifying size must converge, reach the same final order as the reference,
+  and satisfy the tolerances for per-site energy, mean double occupancy,
+  absolute charge imbalance, and absolute staggered magnetization. Select
+  among sizes that were actually computed, and read the per-size errors and
+  selection in the Study report. Directional plot references and the square
+  selection reference may differ.
+- This is finite k-mesh convergence at fixed Fermi smearing within the
+  primitive-cell collinear ansatz. Treat separate AFM and CDW seeds as
+  independent initializations and use measured order in the final state.
 
 ## Rules
 
@@ -82,12 +104,13 @@ current mesh and primitive-cell orbital count would exceed this budget.
   sweeps or increase bond dimension through a compatible checkpoint up to the
   Registry automatic-recovery limit (currently `M=1024`). This policy budget
   does not limit an explicitly approved larger-M calculation.
-- DMET is a finite-cluster model solver backed by one composite libDMET module.
+- DMET is a finite-cluster model solver using the selected registered provider.
   It consumes Builder sites and bonds directly. Translated execution requires
-  primitive-cell translation equivalence and no intersite V; native uniform
-  chain/ring and square lattices are also supported. Open, translation-breaking,
-  extended-Hubbard, and arbitrary finite graphs use an explicit partition.
-  Set `solver.options.execution_mode=finite_graph` to preserve intersite V;
+  primitive-cell translation equivalence; Builder intersite V is supported with
+  a noninteracting bath using relative-cell interaction blocks. Native uniform
+  chain/ring and square lattices without V are also supported. Open,
+  translation-breaking, and arbitrary finite graphs use an explicit partition.
+  Intersite V with an interacting bath still requires `execution_mode=finite_graph`;
   explicit `translational` requests that fail the audit are rejected. FCI, CCSD,
   and block2 DMRG impurity solvers support restricted or broken-symmetry UHF
   references; `auto`
@@ -99,8 +122,8 @@ current mesh and primitive-cell orbital count would exceed this budget.
   overlapping fragment partitions, and translated impurity shapes that do not
   tile the lattice. Do not silently alter the Builder Hamiltonian.
 - Treat DMET convergence as an outer self-consistency condition on energy
-  change, consecutive mean-field 1RDM change, and density-fit residual;
-  correlation-potential change is diagnostic only. Persist the iteration
+  change and consecutive mean-field 1RDM change; density-fit residual and
+  correlation-potential change are diagnostics only. Persist the iteration
   history and numerical embedding arrays under their registered artifact
   contracts. Outer convergence does not establish that every intermediate
   impurity SCF converged; inspect that evidence separately.
@@ -138,3 +161,6 @@ Model Hamiltonian energy inputs and outputs should carry an explicit unit. Use
 
 Model Hamiltonian calculations often compare solvers or parameters. Keeping the
 solver separate from the structure makes those comparisons possible.
+
+Provider-specific implementation and installation rules are maintained in
+[[LibDMET2 Model DMET Workflow]] and [[LibDMET2 Periodic DMET Workflow]].

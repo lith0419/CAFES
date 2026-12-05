@@ -1,3 +1,131 @@
+let currentAnalysisSnapshot = null;
+let studyAnalysisGeneration = 0;
+let activeStudyAnalysisRequest = null;
+let studyWikiExtractionState = null;
+
+function stableAnalysisJson(value) {
+  return JSON.stringify(value, (_key, item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+    return Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]]));
+  });
+}
+
+function studyAnalysisRevision(report = currentReport) {
+  if (!report) return '';
+  // Review gates and presentation text can change during analysis. Scientific
+  // results, run identities, and attempts define the result being analyzed.
+  return stableAnalysisJson({
+    comparison_table: report.comparison_table || [],
+    cases: (report.cases || []).map((record) => {
+      const task = record.task_report || {};
+      return {
+        case_id: record.case_id, current_run_id: record.current_run_id,
+        run_id: record.run_id, attempt_count: record.attempt_count, status: record.status,
+        task_report: {
+          run_id: task.run_id, execution_status: task.execution_status,
+          structured_results: task.structured_results, task_spec: task.task_spec,
+          attempts: task.attempts, retry_count: task.retry_count,
+        },
+      };
+    }),
+  });
+}
+
+function studyAnalysisContext() {
+  return {
+    identity: currentSavedStudy,
+    study: stableAnalysisJson(currentSavedStudy),
+    sessionId: typeof activeTaskSessionId === 'undefined' ? '' : activeTaskSessionId,
+    revision: studyAnalysisRevision(),
+    generation: studyAnalysisGeneration,
+  };
+}
+
+function studyAnalysisContextIsCurrent(context) {
+  const current = studyAnalysisContext();
+  return context.identity === current.identity && context.sessionId === current.sessionId
+    && context.revision === current.revision && context.generation === current.generation;
+}
+
+function invalidateStudyAnalysis() {
+  studyAnalysisGeneration += 1;
+  currentAnalysisSnapshot = null;
+  activeStudyAnalysisRequest = null;
+  studyWikiExtractionState = null;
+  renderStudyAnalysisSnapshot();
+}
+
+function renderStudyAnalysisSnapshot() {
+  if (currentAnalysisSnapshot && (!currentSavedStudy || !currentReport
+      || currentAnalysisSnapshot.study !== stableAnalysisJson(currentSavedStudy)
+      || currentAnalysisSnapshot.revision !== studyAnalysisRevision())) {
+    currentAnalysisSnapshot = null;
+    studyWikiExtractionState = null;
+  }
+  const target = document.getElementById('study-result-analysis');
+  target.className = currentAnalysisSnapshot ? 'analysis-box' : 'empty analysis-box';
+  target.textContent = currentAnalysisSnapshot ? currentAnalysisSnapshot.text
+    : !currentReport ? 'Run first.' : LLM_CONFIGURED
+      ? 'LLM analysis has not been requested yet.' : 'LLM is not configured for result analysis.';
+  renderStudyWikiExtraction();
+}
+
+function renderStudyWikiExtraction() {
+  const button = document.getElementById('extract-study-wiki-candidates');
+  if (!button) return;
+  const available = Boolean(currentAnalysisSnapshot && currentAnalysisSnapshot.analysis_id);
+  const state = studyWikiExtractionState && studyAnalysisContextIsCurrent(studyWikiExtractionState.context)
+    && studyWikiExtractionState.snapshot === currentAnalysisSnapshot ? studyWikiExtractionState : null;
+  button.hidden = !available;
+  button.disabled = !available || Boolean(state && state.pending);
+  button.textContent = state && state.pending ? 'Extracting Wiki candidates...' : 'Extract and Stage Wiki Candidates';
+  setStatus('study-wiki-extraction-status', available && state ? state.message || 'Extracting Wiki candidates...' : '',
+    state && state.error ? 'error' : '');
+  const links = document.getElementById('study-wiki-extraction-links');
+  links.textContent = '';
+  if (!available || !state) return;
+  (state.candidates || []).forEach((candidate) => {
+    const paragraph = document.createElement('p');
+    const link = document.createElement('a');
+    link.href = `/wiki/?candidate=${encodeURIComponent(candidate.candidate_id)}`;
+    link.textContent = `Review candidate: ${candidate.title || candidate.candidate_id}`;
+    paragraph.appendChild(link);
+    links.appendChild(paragraph);
+  });
+}
+
+async function extractStudyWikiCandidates() {
+  renderStudyAnalysisSnapshot();
+  const snapshot = currentAnalysisSnapshot;
+  if (!snapshot || !snapshot.analysis_id || (studyWikiExtractionState && studyWikiExtractionState.pending
+      && studyAnalysisContextIsCurrent(studyWikiExtractionState.context))) return;
+  const context = studyAnalysisContext();
+  const state = { context, snapshot, pending: true, candidates: [] };
+  studyWikiExtractionState = state;
+  renderStudyWikiExtraction();
+  try {
+    const payload = await postJson('/api/wiki/extract', { analysis_id: snapshot.analysis_id });
+    if (studyWikiExtractionState !== state || currentAnalysisSnapshot !== snapshot
+        || !studyAnalysisContextIsCurrent(context)) return;
+    state.candidates = (Array.isArray(payload.candidates) ? payload.candidates : [])
+      .filter((candidate) => candidate && typeof candidate.candidate_id === 'string' && candidate.candidate_id);
+    state.message = !state.candidates.length ? 'No Wiki candidates were found in this analysis.'
+      : payload.reused ? `Found ${state.candidates.length} previously staged candidates for this analysis.`
+        : `${state.candidates.length} Wiki candidates staged. Open them for review.`;
+  } catch (error) {
+    if (studyWikiExtractionState === state && studyAnalysisContextIsCurrent(context)) {
+      state.error = true;
+      state.message = `Wiki candidate extraction failed: ${errorDetailMessage(error.payload || {}, error.message)}`;
+    }
+  } finally {
+    if (studyWikiExtractionState === state && currentAnalysisSnapshot === snapshot
+        && studyAnalysisContextIsCurrent(context)) {
+      state.pending = false;
+      renderStudyWikiExtraction();
+    }
+  }
+}
+
 function renderPlanCaseTable(plan, decisions = [], results = [], caseReports = []) {
   const decisionByCaseId = {};
   (Array.isArray(decisions) ? decisions : []).forEach((item) => {
@@ -140,6 +268,53 @@ function renderPlan(plan) {
   snapshotCurrentTaskSession();
 }
 
+function renderLatticeSizeConvergence(check) {
+  if (!check || !Array.isArray(check.groups)) return '';
+  const size = dimensions => Array.isArray(dimensions) ? dimensions.join(' × ') : '—';
+  const number = value => Number.isFinite(value) ? value.toExponential(3) : '—';
+  const seed = value => ({af: 'AFM', cdw: 'CDW'})[value] || value;
+  const reference = check.reference_size;
+  const metrics = [
+    ['energy_per_site', 'Energy / site'],
+    ['mean_double_occupancy', 'Double occupancy'],
+    ['absolute_charge_imbalance', 'Charge imbalance'],
+    ['absolute_staggered_magnetization', 'Staggered magnetization'],
+  ];
+  const table = comparisons => {
+    if (!Array.isArray(comparisons) || !comparisons.length) return '<p>No comparisons available.</p>';
+    const headers = ['Lattice', 'Result', ...metrics.map(([, label]) => `Δ ${label}`), 'Final order', 'Reference order', 'Reason'];
+    const rows = comparisons.map(item => [
+      size([item.Lx, item.Ly]),
+      item.passed ? 'Pass' : item.reason === 'missing_result' ? 'Unavailable' : 'Fail',
+      ...metrics.map(([key]) => number(item.deltas?.[key])),
+      item.final_state || '—',
+      item.reference_final_state || '—',
+      item.passed ? '' : String(item.reason || '').replaceAll('_', ' '),
+    ]);
+    return `<div class="table-wrap">${AgentUI.tableMarkup(headers, rows, {rowHeaders: true})}</div>`;
+  };
+  const selected = check.selected_size ? `Common qualifying size: ${size(check.selected_size)}` : 'No common qualifying size';
+  const selection = check.status === 'incomplete'
+    ? (check.selected_size ? `Check incomplete · ${selected} so far` : 'Check incomplete')
+    : selected;
+  const limits = metrics.filter(([key]) => Number.isFinite(check.policy?.tolerances?.[key]))
+    .map(([key, label]) => `${label}: ${number(check.policy.tolerances[key])}`).join(' · ');
+  const groups = check.groups.map(group => {
+    const groupSelection = group.selected_size ? `Selected ${size(group.selected_size)}` : 'No qualifying size';
+    const summary = `U = ${group.U}, V = ${group.V}, ${seed(group.seed)} seed · ${groupSelection}`;
+    const series = (group.scan_series || []).map(scan => {
+      const label = `${scan.axis} scan · reference ${size(scan.reference_size)}`;
+      return `<details><summary>${escapeHtml(label)}</summary>${table(scan.comparisons)}</details>`;
+    }).join('');
+    return `<details><summary>${escapeHtml(summary)}</summary>
+      <p>Errors against the square reference (${escapeHtml(size(reference))})</p>
+      ${table(group.comparisons)}${series}</details>`;
+  }).join('');
+  return `<div class="analysis-box"><strong>Mean-field lattice-size convergence</strong>
+    <p>${escapeHtml(selection)}</p>${limits ? `<p>Absolute error limits · ${escapeHtml(limits)}</p>` : ''}
+    ${groups || '<p>No size results available.</p>'}</div>`;
+}
+
 function renderReport(report) {
   if (!report || typeof report !== 'object') {
     currentReport = null;
@@ -149,6 +324,7 @@ function renderReport(report) {
     document.getElementById('analyze-study-results').disabled = true;
     document.getElementById('study-result-analysis').className = 'empty analysis-box';
     document.getElementById('study-result-analysis').textContent = 'Run first.';
+    invalidateStudyAnalysis();
     resetPostprocessing();
     renderAdaptiveState(null);
     renderReviewGate(null);
@@ -165,7 +341,7 @@ function renderReport(report) {
     `<p>${escapeHtml(report.summary || '')}</p>`,
     renderDatasetManifestSummary(report.dataset_manifest),
     renderGridRefinementSummary(report.grid_refinement),
-    renderDmetBranchSummary(report),
+    renderLatticeSizeConvergence(report.lattice_size_convergence),
   ].join('');
   if (report.adaptive && (currentStudyMode() === 'adaptive' || report.adaptive.mode || report.adaptive.initial_scan_plan)) {
     currentAdaptivePreview = report;
@@ -195,6 +371,7 @@ function renderReport(report) {
   document.getElementById('study-result-analysis').textContent = LLM_CONFIGURED
     ? 'LLM analysis has not been requested yet.'
     : 'LLM is not configured for result analysis.';
+  renderStudyAnalysisSnapshot();
   const hasPostprocessRows = postprocessRows().length > 0;
   resetPostprocessing(
     hasPostprocessRows
@@ -204,7 +381,8 @@ function renderReport(report) {
   document.getElementById('suggest-plots').disabled = !hasPostprocessRows;
   document.getElementById('generate-default-plots').disabled = !hasPostprocessRows;
   updateCustomPlotControls();
-  updateActiveTaskSessionStatus(report && report.status === 'succeeded' ? 'completed' : 'failed');
+  updateActiveTaskSessionStatus(['pending_review', 'review_required'].includes(report.status)
+    ? 'review' : report.status === 'succeeded' ? 'completed' : 'failed');
   snapshotCurrentTaskSession();
   refreshPostprocessContext();
   const savedPlots = (Array.isArray(report.artifacts) ? report.artifacts : [])
@@ -217,6 +395,7 @@ function handleStudyModeChange() {
   updateTaskSetupPanel();
   installFullStudyPlan(null);
   currentReport = null;
+  invalidateStudyAnalysis();
   currentAdaptivePreview = null;
   currentAnalysisRows = [];
   document.getElementById('run-study').disabled = true;
@@ -392,6 +571,9 @@ function renderRunningGridProgress(execution, plan, report) {
 function renderExecutionRecovery(execution) {
   if (!currentExecution) return;
   currentExecution.execution = deepCopy(execution || {});
+  // Execution receipts can describe an earlier adaptive stage. Never let
+  // their collection prompt replace an outstanding scientific review.
+  if (currentReviewGate && currentReviewGate.kind !== 'execution_recovery') return;
   if (typeof syncHamiltonianDatasetActionControls === 'function') {
     syncHamiltonianDatasetActionControls();
   }
@@ -500,6 +682,7 @@ async function draftWithLlm() {
     syncStudySystemFromSpec(payload.study_spec);
     syncModelInputFileFromStudySpec();
     currentReport = null;
+    invalidateStudyAnalysis();
     currentAdaptivePreview = null;
     renderPlan(payload.plan || null);
     renderReviewGate(null);
@@ -727,9 +910,11 @@ async function analyzeStudyResults() {
     setStatus('analysis-status', 'LLM is not configured.', 'error');
     return null;
   }
+  if (activeStudyAnalysisRequest && studyAnalysisContextIsCurrent(activeStudyAnalysisRequest)) return null;
+  const context = studyAnalysisContext();
+  activeStudyAnalysisRequest = context;
   setStatus('analysis-status', 'Analyzing...');
   document.getElementById('analyze-study-results').disabled = true;
-  const identity = currentSavedStudy;
   try {
     const requestPayload = {
       ...savedStudyRequest(),
@@ -737,9 +922,9 @@ async function analyzeStudyResults() {
       resource_profile: selectedResourceProfile(),
     };
     const payload = await postJson('/api/study-result-analysis', requestPayload);
-    if (currentSavedStudy !== identity) return payload;
+    if (activeStudyAnalysisRequest !== context || !studyAnalysisContextIsCurrent(context)) return payload;
     await refreshSavedStudy();
-    if (currentSavedStudy !== identity) return payload;
+    if (activeStudyAnalysisRequest !== context || !studyAnalysisContextIsCurrent(context)) return payload;
     const target = document.getElementById('study-result-analysis');
     target.className = 'analysis-box';
     const pathDiagnostics = payload.scan_path_diagnostics || {};
@@ -757,6 +942,11 @@ async function analyzeStudyResults() {
     target.textContent = [mpsSummary, restartSummary, pathSummary, payload.result_analysis || 'No analysis was returned.']
       .filter(Boolean)
       .join('\n\n');
+    currentAnalysisSnapshot = { analysis_id: payload.analysis_id || null,
+      study: context.study, revision: studyAnalysisRevision(), text: target.textContent };
+    studyWikiExtractionState = null;
+    renderStudyAnalysisSnapshot();
+    snapshotCurrentTaskSession();
     if (restartSummary) {
       appendPlannerMessage('assistant', restartSummary);
     }
@@ -800,9 +990,12 @@ async function analyzeStudyResults() {
     return payload;
   } catch (error) {
     const message = errorDetailMessage(error.payload || {}, error.message);
-    if (currentSavedStudy === identity) setStatus('analysis-status', message, 'error');
+    if (activeStudyAnalysisRequest === context && studyAnalysisContextIsCurrent(context)) setStatus('analysis-status', message, 'error');
     return null;
   } finally {
-    if (currentSavedStudy === identity) document.getElementById('analyze-study-results').disabled = false;
+    if (activeStudyAnalysisRequest === context) {
+      activeStudyAnalysisRequest = null;
+      if (studyAnalysisContextIsCurrent(context)) document.getElementById('analyze-study-results').disabled = !LLM_CONFIGURED;
+    }
   }
 }

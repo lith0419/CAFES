@@ -699,7 +699,7 @@ class PlatformRegistryAuditTests(unittest.TestCase):
         energy_per_site = self.registry.observable(
             'energy_per_site', namespace='model_hamiltonian.observable'
         )
-        self.assertEqual(energy_per_site.requires_solvers, ('dmet',))
+        self.assertEqual(energy_per_site.requires_solvers, ('dmet', 'kuhf'))
         self.assertIn('line_plot', energy_per_site.supports_plot)
 
         strong_correlation = self.registry.observable(
@@ -1041,7 +1041,7 @@ class PlatformRegistryAuditTests(unittest.TestCase):
         self.assertEqual(options['max_iterations']['default'], 50)
         self.assertEqual(
             options['execution_mode']['resolution_policy'],
-            'translational_if_eligible_else_finite_graph',
+            'translational_if_eligible_and_no_intersite_v_else_finite_graph',
         )
         self.assertNotIn('default', options['execution_mode'])
         self.assertNotIn('default', options['fragment_definition'])
@@ -1119,7 +1119,7 @@ class PlatformRegistryAuditTests(unittest.TestCase):
             typed_reference.required_reference_fields,
             ('kind', 'path', 'size_bytes', 'mime_type', 'description'),
         )
-        self.assertEqual(len(self.registry.artifact_contracts()), 22)
+        self.assertEqual(len(self.registry.artifact_contracts()), 23)
         self.assertEqual(
             self.registry.artifact_contract('block2_dmrg').binary_artifact_kinds,
             ('block2_dmrg_arrays',),

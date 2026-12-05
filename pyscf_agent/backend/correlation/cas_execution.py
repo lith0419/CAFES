@@ -323,13 +323,19 @@ def run_cas_method(
             normalized_solver != 'block2_dmrg' or method_name != 'casscf' or unrestricted
             or not joint_restart_value or not solver_options.get('restart_required', True)):
         raise ValueError('MPS transport requires restricted block2 CASSCF and a required joint checkpoint.')
+    if normalized_solver == 'fci' and orbital_restart_value and (method_name != 'casscf' or unrestricted):
+        raise ValueError('An orbital-only restart with the FCI solver requires restricted/ROHF CASSCF.')
     if (
-        normalized_solver == 'block2_dmrg'
-        and method_name == 'casscf'
+        method_name == 'casscf'
         and isinstance(solver_options, dict)
-        and (orbital_restart_value or joint_restart_value)
+        and (
+            (normalized_solver == 'block2_dmrg' and (orbital_restart_value or joint_restart_value))
+            or (normalized_solver == 'fci' and orbital_restart_value)
+        )
     ):
-        from ...providers.block2 import load_optimized_orbitals  # pylint: disable=import-outside-toplevel
+        # The loader only reads the saved orbital matrix and its molecular context;
+        # it does not need block2 itself for an orbital-only restart.
+        from ...providers.block2.checkpoint import load_optimized_orbitals  # pylint: disable=import-outside-toplevel
 
         mo_coeff, checkpoint_orbital_restart = load_optimized_orbitals(
             orbital_restart_value or joint_restart_value,
@@ -836,8 +842,32 @@ def run_cas_method(
         },
         'solver': 'fci',
     }
+    if checkpoint_orbital_restart is not None:
+        result['initial_orbital_guess'] = 'orbital_restart_manifest'
+        result['orbital_restart'] = copy.deepcopy(checkpoint_orbital_restart)
+        result['orbital_restart_provenance'] = copy.deepcopy(
+            (solver_options or {}).get('orbital_restart_provenance') or {}
+        )
     if method_name == 'casscf':
         result['orbital_optimization'] = copy.deepcopy(orbital_optimization)
+    if method_name == 'casscf' and not unrestricted:
+        import numpy as np  # pylint: disable=import-outside-toplevel
+
+        from ..orbital_projection import molecular_basis_signature  # pylint: disable=import-outside-toplevel
+
+        # Persisted by result_artifacts as a reusable orbital-only restart, so a
+        # neighbouring scan point can start from these converged orbitals.
+        result['_transient_casscf_orbitals'] = {
+            'mo_coeff': np.asarray(mc.mo_coeff, dtype=float),
+            'ncore': int(mc.ncore),
+            'ncas': int(active_space.ncas),
+            'nelecas': _safe_to_list(getattr(mc, 'nelecas', nelecas)),
+            'reference': effective_reference,
+            'converged': bool(getattr(mc, 'converged', True)),
+            'molecular_basis_signature': molecular_basis_signature(mol),
+            'molecule': mol.dumps(),
+            'frozen_orbital_indices': list(frozen_orbitals),
+        }
     if method_name == 'casscf' and requested_nroots > 1:
         result['state_average_energy'] = float(state_average_energy)
         result['state_average_weights'] = list(state_average_weights)

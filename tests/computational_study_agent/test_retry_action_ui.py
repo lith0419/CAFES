@@ -32,6 +32,8 @@ vm.runInContext(fs.readFileSync(process.argv[1] + '/../../pyscf_agent/web_assets
 load('planner-core.js'); load('planner-retry.js'); load('planner-saved-studies.js');
 context.savedStudyRequest = () => ({study_id:'saved'});
 context.refreshSavedStudy = async () => {};
+context.invalidateStudyAnalysis = () => {};
+context.snapshotCurrentTaskSession = () => {};
 const originalPlan = context.currentPlan, originalReport = context.currentReport;
 const action = {kind:'retry_cases', action_id:'a'.repeat(32),status:'prepared',
   action:{include_dependents:false}, total_case_count:3, execution_case_ids:['case-0003'],

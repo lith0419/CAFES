@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import copy
 import math
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from .scoring import correlation_scoring_policy, molecular_diagnostic_thresholds
 from .scoring import correlation_strength_level as _risk_level
+from .scoring import overall_correlation_score as _overall_score
 
 from .low_energy import summarize_low_energy_manifold
 from .orbital_diagnostics import (
@@ -17,16 +20,26 @@ from ...contracts import OrbitalProcessingSpec
 from ..script_helpers import _extract_homo_lumo, _safe_to_list
 
 
-FRONTIER_DEGENERACY_TOLERANCE = 0.02
-FRONTIER_OCCUPATION_EPS = 1.0e-8
-SPIN_SYMMETRY_BREAKING_TOLERANCE = 0.2
-CCSD_T1_WARNING_THRESHOLD_RESTRICTED = 0.02
-CCSD_T1_WARNING_THRESHOLD_OPEN_SHELL = 0.04
-CCSD_T1_PROMOTION_THRESHOLD = 0.05
-CCSD_D1_WARNING_THRESHOLD = 0.05
-CCSD_D1_PROMOTION_THRESHOLD = 0.10
-CORRELATED_NATURAL_OCCUPATION_MODERATE_THRESHOLD = 0.50
-CORRELATED_NATURAL_OCCUPATION_STRONG_THRESHOLD = 0.80
+_LEGACY_THRESHOLD_NAMES = {
+    'FRONTIER_DEGENERACY_TOLERANCE': 'frontier_degeneracy_hartree',
+    'FRONTIER_OCCUPATION_EPS': 'frontier_occupation_epsilon',
+    'SPIN_SYMMETRY_BREAKING_TOLERANCE': 'spin_symmetry_breaking',
+    'CCSD_T1_WARNING_THRESHOLD_RESTRICTED': 'ccsd_t1_warning_restricted',
+    'CCSD_T1_WARNING_THRESHOLD_OPEN_SHELL': 'ccsd_t1_warning_open_shell',
+    'CCSD_T1_PROMOTION_THRESHOLD': 'ccsd_t1_promotion',
+    'CCSD_D1_WARNING_THRESHOLD': 'ccsd_d1_warning',
+    'CCSD_D1_PROMOTION_THRESHOLD': 'ccsd_d1_promotion',
+    'CORRELATED_NATURAL_OCCUPATION_MODERATE_THRESHOLD': 'correlated_natural_occupation_moderate',
+    'CORRELATED_NATURAL_OCCUPATION_STRONG_THRESHOLD': 'correlated_natural_occupation_strong',
+}
+
+
+def __getattr__(name: str) -> float:
+    """Expose registry values to existing backend imports and saved benchmark scripts."""
+    key = _LEGACY_THRESHOLD_NAMES.get(name)
+    if key is None:
+        raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+    return molecular_diagnostic_thresholds()[key]
 
 
 def _as_float(value: Any) -> Optional[float]:
@@ -111,17 +124,14 @@ def _reference_spin_symmetry_summary(
             spin_square = None
     deviation = None if spin_square is None else abs(float(spin_square) - target_s2)
     spin_resolved = _has_spin_resolved_occupations(mf)
-    broken_symmetry = bool(
-        spin_resolved
-        and deviation is not None
-        and deviation > SPIN_SYMMETRY_BREAKING_TOLERANCE
-    )
+    spin_contaminated = deviation is not None and deviation > molecular_diagnostic_thresholds()['spin_symmetry_breaking']
+    broken_symmetry = spin_resolved and spin_contaminated
     return {
         'spin_resolved_reference': spin_resolved,
         'target_spin_square': target_s2,
         'spin_square': spin_square,
         'spin_square_deviation': deviation,
-        'spin_contaminated': bool(deviation is not None and deviation > SPIN_SYMMETRY_BREAKING_TOLERANCE),
+        'spin_contaminated': spin_contaminated,
         'broken_symmetry': broken_symmetry,
         # A singlet UHF determinant may become broken-symmetry at dissociation;
         # total molecular spin alone must not suppress its frontier diagnostic.
@@ -212,9 +222,13 @@ def _orbital_table(mf: Any) -> List[Dict[str, Any]]:
 def _frontier_orbital_degeneracy_summary(
     mf: Any,
     *,
-    tolerance: float = FRONTIER_DEGENERACY_TOLERANCE,
+    tolerance: Optional[float] = None,
     evaluate_alpha_beta: bool = False,
 ) -> Dict[str, Any]:
+    thresholds = molecular_diagnostic_thresholds()
+    if tolerance is None:
+        tolerance = thresholds['frontier_degeneracy_hartree']
+    occupation_epsilon = thresholds['frontier_occupation_epsilon']
     rows = [
         row for row in _orbital_table(mf)
         if row.get('energy') is not None and row.get('occupation') is not None
@@ -235,11 +249,11 @@ def _frontier_orbital_degeneracy_summary(
     for label, channel in channels.items():
         channel_rows = channel['rows']
         occupied = sorted(
-            (row for row in channel_rows if float(row['occupation']) > FRONTIER_OCCUPATION_EPS),
+            (row for row in channel_rows if float(row['occupation']) > occupation_epsilon),
             key=lambda item: float(item['energy']),
         )
         virtual = sorted(
-            (row for row in channel_rows if float(row['occupation']) <= FRONTIER_OCCUPATION_EPS),
+            (row for row in channel_rows if float(row['occupation']) <= occupation_epsilon),
             key=lambda item: float(item['energy']),
         )
         homo_row = occupied[-1] if occupied else None
@@ -349,6 +363,200 @@ def _bool_or_none(value: Any) -> Optional[bool]:
     return None
 
 
+SCF_INSTABILITY_FOLLOWING_ATTRIBUTE = '_cafes_scf_instability_following'
+SCF_INSTABILITY_FOLLOWING_MAX_STEPS = 8
+
+
+SCF_CONVERGENCE_RECOVERY_ATTRIBUTE = '_cafes_scf_convergence_recovery'
+
+
+def recover_scf_with_second_order(mf: Any) -> Any:
+    """Re-converge a failed probe SCF with second-order (Newton) steps from its current density.
+
+    Near a Coulson-Fischer point the spin-restricted and broken-symmetry UHF
+    solutions are close, and DIIS can oscillate between them without
+    converging.  Second-order steps use the orbital Hessian and keep the same
+    convergence threshold.  The returned object carries the recovery record.
+    """
+
+    record = {
+        'method': 'second_order_newton',
+        'initial_converged': bool(getattr(mf, 'converged', False)),
+        'initial_energy': _as_float(getattr(mf, 'e_tot', None)),
+    }
+    recovered = mf.newton()
+    recovered.kernel(dm0=mf.make_rdm1())
+    record.update(converged=bool(recovered.converged), final_energy=_as_float(recovered.e_tot))
+    setattr(recovered, SCF_CONVERGENCE_RECOVERY_ATTRIBUTE, record)
+    return recovered
+
+
+def _pyscf_uhf_stability_problem(
+    mf: Any,
+) -> Tuple[Any, Callable[[Any], Any], Any, Callable[[Any, Any], Tuple[Any, Any]]]:
+    """Adapt the UHF Hessian and occupied–virtual rotations in PySCF 2.13.x."""
+    from pyscf.scf.stability import _rotate_mo
+    from pyscf.soscf.newton_ah import gen_g_hop_uhf
+
+    gradient, hop, diagonal = gen_g_hop_uhf(mf, mf.mo_coeff, mf.mo_occ, with_symmetry=True)
+
+    def rotate(alpha: Any, beta: Any) -> Tuple[Any, Any]:
+        return (
+            _rotate_mo(mf.mo_coeff[0], mf.mo_occ[0], alpha),
+            _rotate_mo(mf.mo_coeff[1], mf.mo_occ[1], beta),
+        )
+
+    return gradient, hop, diagonal, rotate
+
+
+def uhf_internal_stability(mf: Any, *, nroots: int = 3, tol: float = 1e-4) -> Tuple[Any, bool]:
+    """Lowest UHF->UHF orbital-Hessian mode, searched in both spin-symmetry sectors.
+
+    PySCF's ``uhf_internal`` starts Davidson from one vector built from the
+    orbital gradient.  For a spin-restricted UHF solution (alpha and beta
+    orbitals equal) that vector is alpha/beta symmetric, and the Hessian keeps
+    the iteration in the singlet sector, so the spin-symmetry-breaking (triplet)
+    instability beyond the Coulson-Fischer point is found only by numerical
+    noise.  Adding alpha-minus-beta guesses on the lowest diagonal elements
+    puts the triplet sector in the search space.  Returns (mo_coeff, stable)
+    like ``uhf_internal(return_status=True)``.
+    """
+
+    import numpy
+    from pyscf import lib
+
+    g, hop, hdiag, rotate = _pyscf_uhf_stability_problem(mf)
+    hdiag = hdiag * 2
+
+    def precond(dx, e, x0):
+        shifted = hdiag - e
+        shifted[abs(shifted) < 1e-8] = 1e-8
+        return dx / shifted
+
+    def hessian_x(x):
+        return hop(x).real * 2
+
+    nocca = int(numpy.count_nonzero(mf.mo_occ[0] > 0))
+    nvira = int(numpy.count_nonzero(mf.mo_occ[0] == 0))
+    noccb = int(numpy.count_nonzero(mf.mo_occ[1] > 0))
+    nvirb = int(numpy.count_nonzero(mf.mo_occ[1] == 0))
+    size_a = nocca * nvira
+    guesses = []
+    default = numpy.zeros_like(g)
+    default[g != 0] = 1.0 / hdiag[g != 0]
+    if numpy.linalg.norm(default) > 0:
+        guesses.append(default)
+    if (nocca, nvira) == (noccb, nvirb) and hdiag.size == 2 * size_a:
+        allowed = numpy.nonzero(hdiag[:size_a] != 0)[0]  # point-group-forbidden rotations have a zero diagonal
+        for index in allowed[numpy.argsort(hdiag[:size_a][allowed])][:max(nroots, 2)]:
+            antisymmetric = numpy.zeros_like(g)
+            antisymmetric[index] = 1.0
+            antisymmetric[size_a + index] = -1.0
+            guesses.append(antisymmetric)
+    if not guesses:
+        return mf.mo_coeff, True
+    energies, vectors = lib.davidson(hessian_x, guesses, precond, tol=tol, nroots=min(nroots, len(guesses)))
+    energies = numpy.atleast_1d(energies)
+    vectors = vectors if isinstance(vectors, list) else [vectors]
+    lowest = int(numpy.argmin(energies))
+    stable = not (energies[lowest] < -1e-5)
+    if stable:
+        return mf.mo_coeff, True
+    vector = vectors[lowest]
+    return rotate(vector[:size_a], vector[size_a:]), False
+
+
+def _scf_instability_trial(mf: Any) -> Any:
+    # PySCF's shallow copy retains solver settings and the log stream. Keep
+    # trial energies and checkpoint writes separate from the accepted solution.
+    trial = mf.copy()
+    trial.converged = False
+    trial.chkfile = None
+    trial.scf_summary = mf.scf_summary.copy()
+    base = getattr(mf, '_scf', None)
+    if base is not None:
+        # PySCF 2.13.x Newton evaluates energies on its wrapped SCF object.
+        trial._scf = base.copy()
+        trial._scf.chkfile = None
+        trial._scf.scf_summary = trial.scf_summary
+    return trial
+
+
+def follow_internal_scf_instability(mf: Any, *, max_steps: int = SCF_INSTABILITY_FOLLOWING_MAX_STEPS) -> float:
+    """Follow internal SCF instabilities of an unrestricted reference to a stable solution.
+
+    A UHF calculation started from a closed-shell guess stays on the
+    spin-restricted solution even after it becomes a saddle point (for
+    example, beyond the Coulson-Fischer point of a stretched bond).
+    Diagnostics evaluated on that saddle point miss the spin-symmetry breaking
+    that signals static correlation.  Each step moves along the lowest
+    internal instability and accepts the new solution only if it converges
+    and lowers the energy. An unconverged lower-energy trial gets one Newton
+    recovery from its density. The trajectory is attached to ``mf`` so the
+    SCF stability summary reports what was followed.
+    """
+
+    record: Dict[str, Any] = {
+        'status': 'not_applicable',
+        'initial_energy': _as_float(getattr(mf, 'e_tot', None)),
+        'steps': [],
+    }
+    recovery = getattr(mf, SCF_CONVERGENCE_RECOVERY_ATTRIBUTE, None)
+    if isinstance(recovery, dict):
+        record['scf_convergence_recovery'] = copy.deepcopy(recovery)
+    stability = getattr(mf, 'stability', None)
+    unrestricted = _has_spin_resolved_occupations(mf)
+    if not callable(stability) or not unrestricted or getattr(mf, 'converged', None) is False:
+        record['reason'] = (
+            'Instability following applies to converged unrestricted references only.'
+        )
+        setattr(mf, SCF_INSTABILITY_FOLLOWING_ATTRIBUTE, record)
+        return float(mf.e_tot)
+    record['status'] = 'stable'
+    for step in range(1, max_steps + 1):
+        rotated_mo, internal_stable = uhf_internal_stability(mf)
+        if internal_stable:
+            break
+        energy_before = float(mf.e_tot)
+        trial = _scf_instability_trial(mf)
+        trial.kernel(dm0=trial.make_rdm1(rotated_mo, trial.mo_occ))
+        lowering_threshold = energy_before - 1e-10
+        second_order_recovery = None
+        if not trial.converged and float(trial.e_tot) < lowering_threshold:
+            trial = recover_scf_with_second_order(trial)
+            second_order_recovery = getattr(trial, SCF_CONVERGENCE_RECOVERY_ATTRIBUTE)
+        converged = bool(trial.converged)
+        energy_after = float(trial.e_tot)
+        accepted = converged and energy_after < lowering_threshold
+        step_record: Dict[str, Any] = {
+            'step': step,
+            'energy_before': energy_before,
+            'energy_after': energy_after,
+            'converged': converged,
+            'accepted': accepted,
+            'spin_square': _as_float(trial.spin_square()[0]) if accepted else None,
+            'second_order_recovery': second_order_recovery,
+        }
+        record['steps'].append(step_record)
+        if not accepted:
+            step_record['rejection_reason'] = 'not_lowering' if converged else 'not_converged'
+            record['status'] = 'rejected_non_lowering_step'
+            break
+        if mf.chkfile:
+            trial.dump_chk(mf.chkfile)
+        mf.mo_coeff, mf.mo_occ, mf.mo_energy = trial.mo_coeff, trial.mo_occ, trial.mo_energy
+        mf.converged, mf.e_tot, mf.cycles = trial.converged, trial.e_tot, trial.cycles
+        mf.scf_summary.clear()
+        mf.scf_summary.update(trial.scf_summary)
+        record['status'] = 'followed'
+    else:
+        record['status'] = 'step_limit_reached'
+    record['final_energy'] = float(mf.e_tot)
+    record['energy_lowering'] = float(mf.e_tot) - float(record['initial_energy'])
+    setattr(mf, SCF_INSTABILITY_FOLLOWING_ATTRIBUTE, record)
+    return float(mf.e_tot)
+
+
 def build_scf_stability_summary(mf: Any, *, task_spec: Any = None) -> Dict[str, Any]:
     summary: Dict[str, Any] = {
         'status': 'unavailable',
@@ -357,6 +565,9 @@ def build_scf_stability_summary(mf: Any, *, task_spec: Any = None) -> Dict[str, 
         'external_stable': None,
         'analysis': 'scf_stability',
     }
+    following = getattr(mf, SCF_INSTABILITY_FOLLOWING_ATTRIBUTE, None)
+    if isinstance(following, dict):
+        summary['instability_following'] = copy.deepcopy(following)
     if task_spec is not None:
         configuration = task_spec.workflow.module_config.get('molecular.correlation_diagnostics', {})
         if not configuration.get('scf_stability', False):
@@ -387,6 +598,11 @@ def build_scf_stability_summary(mf: Any, *, task_spec: Any = None) -> Dict[str, 
             summary['internal_stable'] = bools[0]
         if summary['external_stable'] is None and len(bools) >= 2:
             summary['external_stable'] = bools[1]
+        if _has_spin_resolved_occupations(mf) and getattr(mf, 'converged', None) is not False:
+            # PySCF's single symmetric Davidson guess can miss the triplet-type
+            # instability of a spin-restricted UHF solution; use the search
+            # that covers both spin-symmetry sectors for the internal check.
+            summary['internal_stable'] = bool(uhf_internal_stability(mf)[1])
         known = [
             item for item in (summary['internal_stable'], summary['external_stable'])
             if item is not None
@@ -448,6 +664,8 @@ def _occupation_routing_summary(occupations: Sequence[float], spin: int) -> Dict
 
 
 def _natural_occupation_metrics(natural_summary: Dict[str, Any], *, spin: int = 0) -> Dict[str, Any]:
+    thresholds = molecular_diagnostic_thresholds()
+    bound_tolerance = thresholds['correlated_occupation_bound_tolerance']
     occupations = []
     out_of_bounds = []
     if isinstance(natural_summary, dict):
@@ -457,14 +675,17 @@ def _natural_occupation_metrics(natural_summary: Dict[str, Any], *, spin: int = 
             value = _as_float(item.get('occupation'))
             if value is not None:
                 occupations.append(value)
-                if value < -0.02 or value > 2.02:
+                if value < -bound_tolerance or value > 2.0 + bound_tolerance:
                     out_of_bounds.append({
                         'natural_orbital_index': item.get('natural_orbital_index'),
                         'occupation': value,
                     })
     physical_occupations = occupations if not out_of_bounds else []
     fractionalities = [_occupation_fractionality(value) for value in physical_occupations]
-    frontier = [value for value in physical_occupations if 0.02 < value < 1.98]
+    frontier = [
+        value for value in physical_occupations
+        if thresholds['correlated_frontier_occupation_min'] < value < thresholds['correlated_frontier_occupation_max']
+    ]
     return {
         'status': (
             'out_of_bounds'
@@ -516,20 +737,23 @@ def _ccsd_t1_d1_diagnostics(post_hf: Any, mf: Any, mol: Any) -> Dict[str, Any]:
     electron count. D1 is the largest singular value of a spin-channel T1
     matrix. These are routing diagnostics, not universal error estimates.
     """
+    thresholds = molecular_diagnostic_thresholds()
+    warning_thresholds = {
+        't1_restricted': thresholds['ccsd_t1_warning_restricted'],
+        't1_open_shell': thresholds['ccsd_t1_warning_open_shell'],
+        'd1': thresholds['ccsd_d1_warning'],
+    }
+    promotion_thresholds = {
+        't1': thresholds['ccsd_t1_promotion'],
+        'd1': thresholds['ccsd_d1_promotion'],
+    }
     summary: Dict[str, Any] = {
         'status': 'unavailable',
         't1': None,
         'd1': None,
         'reference_type': None,
-        'warning_thresholds': {
-            't1_restricted': CCSD_T1_WARNING_THRESHOLD_RESTRICTED,
-            't1_open_shell': CCSD_T1_WARNING_THRESHOLD_OPEN_SHELL,
-            'd1': CCSD_D1_WARNING_THRESHOLD,
-        },
-        'promotion_thresholds': {
-            't1': CCSD_T1_PROMOTION_THRESHOLD,
-            'd1': CCSD_D1_PROMOTION_THRESHOLD,
-        },
+        'warning_thresholds': warning_thresholds,
+        'promotion_thresholds': promotion_thresholds,
     }
     if post_hf is None:
         summary['reason'] = 'CCSD amplitudes are unavailable for the selected method'
@@ -563,9 +787,9 @@ def _ccsd_t1_d1_diagnostics(post_hf: Any, mf: Any, mol: Any) -> Dict[str, Any]:
             default=0.0,
         )
         open_shell = bool(getattr(mol, 'spin', 0)) or len(matrices) > 1
-        t1_warning = CCSD_T1_WARNING_THRESHOLD_OPEN_SHELL if open_shell else CCSD_T1_WARNING_THRESHOLD_RESTRICTED
-        warning = t1_value >= t1_warning or d1_value >= CCSD_D1_WARNING_THRESHOLD
-        promotion = t1_value >= CCSD_T1_PROMOTION_THRESHOLD or d1_value >= CCSD_D1_PROMOTION_THRESHOLD
+        t1_warning = warning_thresholds['t1_open_shell' if open_shell else 't1_restricted']
+        warning = t1_value >= t1_warning or d1_value >= warning_thresholds['d1']
+        promotion = t1_value >= promotion_thresholds['t1'] or d1_value >= promotion_thresholds['d1']
         summary.update({
             'status': 'available',
             't1': t1_value,
@@ -672,6 +896,10 @@ def build_molecular_correlation_risk(
     correlated_natural_occupations: Optional[Sequence[Any]] = None,
     current_method: Optional[str] = None,
 ) -> Dict[str, Any]:
+    policy = correlation_scoring_policy()
+    physics_weights = policy['physics_component_weights']
+    solver_weights = policy['solver_stress_component_weights']
+    thresholds = policy['molecular_thresholds']
     physics_components: List[Dict[str, Any]] = []
     solver_components: List[Dict[str, Any]] = []
     physics_scores: List[Tuple[float, float]] = []
@@ -681,14 +909,16 @@ def build_molecular_correlation_risk(
         spin_square = spin_summary.get('spin_square')
 
     if gap is not None:
-        gap_score = 1.0 if gap <= 0 else _clip_unit((0.20 - float(gap)) / 0.18)
+        gap_score = 1.0 if gap <= 0 else _clip_unit(
+            (thresholds['gap_score_zero_hartree'] - float(gap)) / thresholds['gap_score_width_hartree'],
+        )
         physics_components.append({
             'name': 'homo_lumo_gap',
             'score': round(gap_score, 6),
             'value': {'homo': homo, 'lumo': lumo, 'gap': gap},
             'interpretation': 'Small frontier-orbital gaps indicate near-degeneracy.',
         })
-        physics_scores.append((0.30, gap_score))
+        physics_scores.append((physics_weights['homo_lumo_gap'], gap_score))
 
     if frontier_degeneracy is None:
         frontier_degeneracy = _frontier_orbital_degeneracy_summary(
@@ -703,7 +933,7 @@ def build_molecular_correlation_risk(
             'value': frontier_degeneracy,
             'interpretation': 'Near-degenerate HOMO/LUMO frontier clusters or alpha/beta frontier pairs indicate multireference risk.',
         })
-        physics_scores.append((0.16, degeneracy_score))
+        physics_scores.append((physics_weights['frontier_orbital_degeneracy'], degeneracy_score))
 
     if isinstance(low_energy_manifold, dict) and low_energy_manifold.get('status') == 'available':
         manifold_score = _clip_unit(float(low_energy_manifold.get('risk_score') or 0.0))
@@ -730,7 +960,7 @@ def build_molecular_correlation_risk(
             'value': low_energy_manifold,
             'interpretation': interpretation,
         })
-        physics_scores.append((0.30, manifold_score))
+        physics_scores.append((physics_weights['many_body_low_energy_manifold'], manifold_score))
 
     spin = getattr(mol, 'spin', 0)
     try:
@@ -766,7 +996,7 @@ def build_molecular_correlation_risk(
             'interpretation': 'Occupation deviations beyond the spin-adapted determinant baseline indicate correlation risk; SOMOs remain active-space evidence.',
         })
         if mean_field_occupation_score is not None:
-            physics_scores.append((0.18, mean_field_occupation_score))
+            physics_scores.append((physics_weights['mean_field_fractional_occupations'], mean_field_occupation_score))
     else:
         physics_components.append({
             'name': 'mean_field_fractional_occupations', 'status': 'unavailable',
@@ -792,7 +1022,7 @@ def build_molecular_correlation_risk(
             'value': natural_metrics,
             'interpretation': 'Correlated natural occupations deviating from the spin-adapted determinant baseline identify multireference risk.',
         })
-        physics_scores.append((0.34, natural_score))
+        physics_scores.append((physics_weights['correlated_natural_occupations'], natural_score))
     elif natural_metrics['status'] == 'out_of_bounds':
         solver_components.append({
             'name': 'nonphysical_correlated_density',
@@ -803,7 +1033,7 @@ def build_molecular_correlation_risk(
                 'density; they are solver-stress evidence and are not active-space selection data.'
             ),
         })
-        solver_scores.append((0.30, 1.0))
+        solver_scores.append((solver_weights['nonphysical_correlated_density'], 1.0))
 
     converged = getattr(mf, 'converged', None)
     if converged is not None:
@@ -814,20 +1044,20 @@ def build_molecular_correlation_risk(
             'value': {'converged': bool(converged)},
             'interpretation': 'SCF convergence failure is solver stress, not a physical phase label by itself.',
         })
-        solver_scores.append((0.20, convergence_score))
+        solver_scores.append((solver_weights['scf_convergence'], convergence_score))
 
     if spin_square is not None:
         target_s = abs(float(getattr(mol, 'spin', 0))) / 2.0
         target_s2 = target_s * (target_s + 1.0)
         spin_deviation = abs(float(spin_square) - target_s2)
-        contamination_score = _clip_unit(spin_deviation / 1.0)
+        contamination_score = _clip_unit(spin_deviation / thresholds['spin_contamination_full_score'])
         solver_components.append({
             'name': 'spin_contamination',
             'score': round(contamination_score, 6),
             'value': {'spin_square': spin_square, 'target_spin_square': target_s2, 'deviation': spin_deviation},
             'interpretation': 'Spin contamination indicates that the reference determinant is strained.',
         })
-        solver_scores.append((0.22, contamination_score))
+        solver_scores.append((solver_weights['spin_contamination'], contamination_score))
 
     if spin_summary.get('broken_symmetry'):
         solver_components.append({
@@ -836,7 +1066,7 @@ def build_molecular_correlation_risk(
             'value': spin_summary,
             'interpretation': 'A spin-zero unrestricted reference has broken alpha/beta symmetry; this is a static-correlation warning, not an open-shell electron count by itself.',
         })
-        solver_scores.append((0.28, 1.0))
+        solver_scores.append((solver_weights['unrestricted_spin_symmetry_breaking'], 1.0))
 
     if isinstance(scf_stability, dict) and scf_stability.get('stable') is not None:
         stable = scf_stability.get('stable')
@@ -847,7 +1077,7 @@ def build_molecular_correlation_risk(
             'value': scf_stability,
             'interpretation': 'An unstable SCF solution means the current reference is not a reliable expansion point.',
         })
-        solver_scores.append((0.28, stability_score))
+        solver_scores.append((solver_weights['scf_stability'], stability_score))
 
     if post_hf is not None and getattr(post_hf, 'converged', None) is not None:
         post_hf_score = 0.0 if bool(getattr(post_hf, 'converged')) else 0.8
@@ -857,15 +1087,15 @@ def build_molecular_correlation_risk(
             'value': {'converged': bool(getattr(post_hf, 'converged'))},
             'interpretation': 'Post-HF convergence failure flags method stress in the selected reference.',
         })
-        solver_scores.append((0.16, post_hf_score))
+        solver_scores.append((solver_weights['post_hf_convergence'], post_hf_score))
 
     ccsd_t1_d1 = _ccsd_t1_d1_diagnostics(post_hf, mf, mol)
     if ccsd_t1_d1.get('status') == 'available':
         t1_value = float(ccsd_t1_d1.get('t1') or 0.0)
         d1_value = float(ccsd_t1_d1.get('d1') or 0.0)
         amplitude_score = max(
-            _clip_unit(t1_value / CCSD_T1_PROMOTION_THRESHOLD),
-            _clip_unit(d1_value / CCSD_D1_PROMOTION_THRESHOLD),
+            _clip_unit(t1_value / thresholds['ccsd_t1_promotion']),
+            _clip_unit(d1_value / thresholds['ccsd_d1_promotion']),
         )
         solver_components.append({
             'name': 'ccsd_t1_d1',
@@ -873,27 +1103,27 @@ def build_molecular_correlation_risk(
             'value': ccsd_t1_d1,
             'interpretation': 'Large CCSD single-excitation amplitudes indicate that the single-reference expansion is becoming unreliable.',
         })
-        solver_scores.append((0.26, amplitude_score))
+        solver_scores.append((solver_weights['ccsd_t1_d1'], amplitude_score))
 
     t2_evidence = _t2_orbital_importance(post_hf, mf)
     t2_importance = t2_evidence['importance']
     if t2_importance:
         max_t2 = max(float(value) for value in t2_importance.values())
-        t2_score = _clip_unit(max_t2 / 0.5)
+        t2_score = _clip_unit(max_t2 / thresholds['double_excitation_full_score'])
         solver_components.append({
             'name': 'max_double_excitation_amplitude',
             'score': round(t2_score, 6),
             'value': {'max_abs_t2': max_t2},
             'interpretation': 'Large double-excitation amplitudes indicate stress in a low-order single-reference expansion.',
         })
-        solver_scores.append((0.22, t2_score))
+        solver_scores.append((solver_weights['max_double_excitation_amplitude'], t2_score))
 
     corr = _as_float(correlation_energy)
     ref = _as_float(reference_energy)
     if corr is not None:
-        energy_scale = max(abs(ref) if ref is not None else 0.0, 1.0)
+        energy_scale = max(abs(ref) if ref is not None else 0.0, thresholds['correlation_energy_reference_floor_hartree'])
         corr_fraction = abs(corr) / energy_scale
-        corr_score = _clip_unit(corr_fraction / 0.25)
+        corr_score = _clip_unit(corr_fraction / thresholds['correlation_energy_fraction_full_score'])
         solver_components.append({
             'name': 'correlation_energy_stress',
             'score': round(corr_score, 6),
@@ -904,11 +1134,11 @@ def build_molecular_correlation_risk(
             },
             'interpretation': 'Large reference-relative correlation energy is a method-stress warning.',
         })
-        solver_scores.append((0.12, corr_score))
+        solver_scores.append((solver_weights['correlation_energy_stress'], corr_score))
 
     physics_score = _mean_score(physics_scores)
     solver_stress_score = _mean_score(solver_scores)
-    overall_score = 0.65 * physics_score + 0.35 * solver_stress_score
+    overall_score = _overall_score(physics_score, solver_stress_score)
     physics_level = _risk_level(physics_score)
     solver_stress_level = _risk_level(solver_stress_score)
     scf_unstable = (
@@ -946,33 +1176,47 @@ def build_molecular_correlation_risk(
     elif ccsd_t1_d1.get('promote_to_multireference'):
         level = 'strong'
         level_reason = 'ccsd_t1_d1_promotion'
-    elif natural_score >= CORRELATED_NATURAL_OCCUPATION_STRONG_THRESHOLD:
+    elif natural_score >= thresholds['correlated_natural_occupation_strong']:
         level = 'strong'
         physics_level = 'strong'
         level_reason = 'correlated_natural_occupations'
-    elif natural_score >= CORRELATED_NATURAL_OCCUPATION_MODERATE_THRESHOLD:
+    elif natural_score >= thresholds['correlated_natural_occupation_moderate']:
         if physics_level == 'weak':
             physics_level = 'moderate'
         if level == 'weak':
             level = 'moderate'
         if level_reason == 'score':
             level_reason = 'correlated_natural_occupations_moderate'
-    elif (
+    broken_symmetry_uno = bool(
         spin_summary.get('broken_symmetry')
         and mean_field_occupation_score is not None
-        and mean_field_occupation_score >= 0.5
-    ):
+        and mean_field_occupation_score >= thresholds['uno_promotion']
+    )
+    if broken_symmetry_uno and (physics_level != 'strong' or level != 'strong'):
         # At dissociation, a nominal singlet UHF solution can lower its energy
         # by localizing alpha and beta electrons on different fragments.  UNO
         # occupations near one make this a direct static-correlation signal.
-        level = 'strong'
+        # It is mean-field physics evidence, so a correlated solver breaking
+        # down on the same reference (for example a divergent UMP2 density)
+        # must not hide it and demote the route to a single-reference check.
+        # Both levels are checked: a physics score that is already strong must
+        # not skip the promotion while the combined score still routes the
+        # point to a single-reference method.
         physics_level = 'strong'
-        level_reason = 'uhf_broken_symmetry_uno'
+        if level != 'strong' or level_reason == 'score':
+            level_reason = 'uhf_broken_symmetry_uno'
+        level = 'strong'
     routing_level = level
     routing_reason = level_reason
+    # The demotion below asks CCSD to validate the single-reference picture
+    # before a multireference promotion.  When the solver that failed is
+    # already a coupled-cluster calculation, that validation has been run and
+    # failed, so demoting back to CCSD would repeat it.
+    coupled_cluster_failed = post_hf_failed and getattr(post_hf, 't1', None) is not None
     if (
         physics_level != 'strong'
         and solver_stress_level == 'strong'
+        and not coupled_cluster_failed
         and level_reason in (
             'solver_nonconvergence',
             'nonphysical_correlated_density',
@@ -1029,6 +1273,7 @@ def build_correlation_diagnostics(
     correlated_natural_occupations: Optional[Sequence[Any]] = None,
     current_method: Optional[str] = None,
 ) -> Dict[str, Any]:
+    thresholds = molecular_diagnostic_thresholds()
     homo, lumo = _extract_homo_lumo(getattr(mf, 'mo_energy', None), getattr(mf, 'mo_occ', None))
     gap = None if homo is None or lumo is None else lumo - homo
     spin_summary = _reference_spin_symmetry_summary(mf, mol)
@@ -1038,10 +1283,10 @@ def build_correlation_diagnostics(
         evaluate_alpha_beta=bool(spin_summary.get('alpha_beta_relevant')),
     )
     warnings = []
-    if gap is not None and gap < 0.05:
+    if gap is not None and gap < thresholds['small_gap_warning_hartree']:
         warnings.append('small_homo_lumo_gap')
     if isinstance(frontier_degeneracy, dict) and frontier_degeneracy.get('status') == 'available':
-        if float(frontier_degeneracy.get('score') or 0.0) >= 0.5:
+        if float(frontier_degeneracy.get('score') or 0.0) >= thresholds['frontier_degeneracy_warning_score']:
             warnings.append('frontier_orbital_degeneracy')
         alpha_beta = frontier_degeneracy.get('alpha_beta') if isinstance(frontier_degeneracy.get('alpha_beta'), dict) else {}
         if alpha_beta.get('degenerate_pairs'):
@@ -1065,7 +1310,7 @@ def build_correlation_diagnostics(
     fractional_occupations = [
         {'index': index, 'occupation': occupation}
         for index, occupation in enumerate(occupations)
-        if 1.0e-6 < occupation < 1.999999
+        if thresholds['fractional_occupation_lower_bound'] < occupation < thresholds['fractional_occupation_upper_bound']
     ]
     if occupation_summary.get('status') != 'available':
         fractional_occupations = None
@@ -1079,8 +1324,8 @@ def build_correlation_diagnostics(
     low_energy_manifold = summarize_low_energy_manifold(
         state_energies if state_energies is not None else [],
         spectrum_scope=f'targeted_roots_{state_sector_scope}',
-        numerical_tolerance=1.0e-8,
-        near_degeneracy_tolerance=1.0e-2,
+        numerical_tolerance=thresholds['many_body_numerical_degeneracy_hartree'],
+        near_degeneracy_tolerance=thresholds['many_body_near_degeneracy_hartree'],
     )
     if state_sector:
         low_energy_manifold['state_sector'] = dict(state_sector)
@@ -1116,11 +1361,14 @@ def build_correlation_diagnostics(
     natural_metrics = risk.get('correlated_natural_occupation_metrics') or {}
     if natural_metrics.get('status') == 'out_of_bounds':
         warnings.append('nonphysical_correlated_density')
-    elif float((natural_metrics.get('routing') or {}).get('score') or 0.0) >= 0.5:
+    elif (
+        float((natural_metrics.get('routing') or {}).get('score') or 0.0)
+        >= thresholds['correlated_natural_occupation_moderate']
+    ):
         warnings.append('correlated_natural_occupations')
     if any(
         component['name'] == 'mean_field_fractional_occupations'
-        and component.get('score') is not None and component['score'] > 1.0e-6
+        and component.get('score') is not None and component['score'] > thresholds['fractional_occupation_lower_bound']
         for component in risk['physics_components']
     ):
         warnings.append('fractional_orbital_occupations')

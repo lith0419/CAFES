@@ -1,0 +1,33 @@
+{
+  "task_type": "periodic",
+  "method": {"name": "hf", "restricted": true},
+  "analysis": {"outputs": ["energy"]},
+  "runtime": {"conv_tol": 1e-12, "max_cycle": 100, "verbose": 4},
+  "periodic": {
+    "structure_text": "H4 dimer chain\n1.0\n8 0 0\n0 8 0\n0 0 5\nH\n4\nCartesian\n0 0 0\n0 0 0.8\n0 0 2.5\n0 0 3.3\n",
+    "basis": "gth-szv",
+    "pseudo": "gth-pbe",
+    "precision": 1e-10,
+    "density_fitting_method": "gdf",
+    "exxdiv": "none",
+    "kmesh": [1, 1, 3],
+    "kpoint_scheme": "gamma_centered",
+    "kpoint_shift": [0, 0, 0]
+  },
+  "solver": {
+    "name": "dmet",
+    "options": {"impurity_solver": "fci", "max_iterations": 100, "solver_tolerance": 1e-10}
+  },
+  "embedding": {
+    "enabled": true,
+    "provider": "libdmet2",
+    "localization_method": "iao_pao",
+    "minimal_basis": "scf",
+    "include_pao": true,
+    "approved": false,
+    "fragments": [
+      {"fragment_id": "h2-a", "label": "First H2 pair", "orbital_indices": [0, 1]},
+      {"fragment_id": "h2-b", "label": "Second H2 pair", "orbital_indices": [2, 3]}
+    ]
+  }
+}

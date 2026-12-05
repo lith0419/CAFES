@@ -11,6 +11,31 @@ CAFES wiki.
 agent/user work sessions. `agent_knowledge/sources/` contains reviewed source
 material that can be compiled or curated into the main wiki.
 
+The installed Web UI also has a runtime Wiki review flow. Results Analysis
+produces an immutable source snapshot. Explicit extraction creates pending
+candidates, and human approval publishes the exact reviewed version in a local
+knowledge database. These records are separate from the repository compiler inbox.
+
+## Runtime Knowledge Review
+
+- Open Wiki above Planner Agent to browse published pages and amber pending candidates.
+- Task and Study analyses can produce scoped, evidence-linked candidates on request;
+  extraction never launches a calculation and repeated clicks reuse the same snapshot.
+- Candidates carry conditions and source fields. Failed calculations can support
+  failure experience, not validated success claims. Single cases do not establish
+  general rules; distinguish hypotheses from observed evidence.
+- Editing existing knowledge creates a revision candidate. Save and preview it
+  before approval. Approval publishes that exact revision without another LLM call.
+- Approved edits to built-in pages are local overrides. Keep the original and
+  revision history; withdrawing the override restores the built-in baseline.
+  If a package upgrade changes the baseline, require renewed review.
+- Store runtime Wiki data outside the installation and run directories, under
+  XDG_DATA_HOME/pyscf-agent/wiki or PYSCF_AGENT_WIKI_DIR. Web and MCP use the same
+  configured root. Pending/rejected/withdrawn local pages never enter retrieval.
+- Preserve the primary built-in retrieval ranking and prompt budget when adding
+  local experience. Cite its scope, revision and source analysis. Wiki approval
+  does not alter Registry support or backend validation.
+
 ## Rules
 
 - Capture conversation-derived rules in `conversation_rules/` first.

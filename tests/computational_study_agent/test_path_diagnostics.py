@@ -748,7 +748,7 @@ class ScanPathDiagnosticsTests(unittest.TestCase):
                 'objective': 'inspect a molecular method boundary',
                 'system_type': 'molecular',
                 'base_task': {
-                    'atom': 'H 0 0 0; H 0 0 0.74',
+                    'atom': 'H 0 0 0; H 0 0 $(bond_factor * 0.74)',
                     'basis': 'sto-3g',
                     'method': 'mp2',
                 },

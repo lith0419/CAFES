@@ -11,6 +11,7 @@ import numpy as np
 from pyscf_agent.providers.libdmet import libdmet_availability, validate_dmet_model_request
 from pyscf_agent.providers.libdmet import dmet as adapter
 from pyscf_agent.backend.model_hamiltonian.solver import run_model_hamiltonian_solver
+from tests.pyscf_agent.libdmet_fixture import LegacyLibDmetTestCase
 from tests.pyscf_agent.test_libdmet_dmet import _ring_spec
 
 
@@ -34,7 +35,7 @@ class NoninteractingVContractTests(unittest.TestCase):
 
 
 @unittest.skipUnless(libdmet_availability()['available'], 'libDMET unavailable')
-class NoninteractingVPhysicsTests(unittest.TestCase):
+class NoninteractingVPhysicsTests(LegacyLibDmetTestCase):
     def test_omitted_interactions_and_full_physical_energy(self):
         from libdmet.routine import slater
         from libdmet.dmet import Hubbard as dmet

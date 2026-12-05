@@ -1,4 +1,4 @@
-"""Explicit max-dimension completion for finite-graph eigenvalue baths."""
+"""Explicit max-dimension completion for eigenvalue baths."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from __future__ import annotations
 def max_spin_eigen_bath(lattice, density, *, tolerance=1e-9):
     """Retain selected eigenvectors and complete smaller channels orthonormally.
 
-    Only all-valence finite graphs are supported. Added orbitals are the omitted
+    Only all-valence impurities are supported. Added orbitals are the omitted
     environment eigenvectors closest to fractional occupation, with eigenvalue
     order breaking ties. No density or electron-count rescaling is performed.
     """
@@ -14,16 +14,18 @@ def max_spin_eigen_bath(lattice, density, *, tolerance=1e-9):
     from scipy.linalg import eigh
 
     impurity = list(lattice.imp_idx)
-    if lattice.ncells != 1 or set(lattice.val_idx) != set(impurity):
+    if set(lattice.val_idx) != set(impurity):
         raise ValueError(
-            'Max spin bath requires a single-cell all-valence finite graph'
+            'Max spin bath requires an all-valence impurity'
         )
-    nsite = int(lattice.nscsites)
+    nsite = int(lattice.nscsites * lattice.ncells)
     environment = [i for i in range(nsite) if i not in impurity]
     rho = np.asarray(density)
     if rho.ndim == 3:
         rho = rho[None]
     full = np.asarray(lattice.expand(rho))
+    if full.ndim != 3 or full.shape[-2:] != (nsite, nsite):
+        raise ValueError('Expanded density does not match the lattice size')
     if not np.all(np.isfinite(full)):
         raise ValueError('Nonfinite density in max spin bath')
     spectra, orbitals, selected = [], [], []
@@ -69,4 +71,4 @@ def max_spin_eigen_bath(lattice, density, *, tolerance=1e-9):
         'tol_bath': tolerance,
         'electron_sector_policy': 'existing_fractional_valence_sector',
     }
-    return basis[:, None], diagnostics
+    return basis.reshape(len(counts), lattice.ncells, lattice.nscsites, -1), diagnostics

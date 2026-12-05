@@ -155,6 +155,23 @@ _DMET_SOLVER_OPTIONS = (
     if _DMET_CAPABILITY is not None
     else {}
 )
+DMET_UI_CONTRACT = {
+    'model': {
+        'providers': [
+            {'id': provider, 'label': next(
+                (item.label for item in default_registry().providers_for()
+                 if item.provider_id == 'provider.' + provider), provider
+            )}
+            for provider in (_DMET_CAPABILITY.metadata.get('supported_providers') or [])
+        ],
+        'default_provider': _DMET_CAPABILITY.metadata.get('default_provider'),
+        'defaults': {
+            name: option['default']
+            for name, option in _DMET_SOLVER_OPTIONS.items()
+            if 'default' in option
+        },
+    },
+}
 DMET_REFERENCE_DENSITY_OPTIONS = tuple(
     (value, {'pm': 'Paramagnetic', 'af': 'Antiferromagnetic', 'fm': 'Ferromagnetic', 'cdw': 'Charge density wave'}.get(value, value.upper()))
     for value in (
@@ -218,6 +235,10 @@ def build_study_index_html(*, work_dir=None) -> str:
         .replace('__ADAPTIVE_INITIAL_SCAN_STRATEGY_OPTIONS__', _build_options(ADAPTIVE_INITIAL_SCAN_STRATEGY_OPTIONS))
         .replace('__ADAPTIVE_INITIAL_SCAN_STRATEGIES__', json.dumps(ADAPTIVE_INITIAL_SCAN_STRATEGIES, ensure_ascii=False))
         .replace('__MODEL_SOLVER_OPTIONS__', _build_options(MODEL_SOLVER_OPTIONS))
+        .replace('__DMET_PROVIDER_OPTIONS__', _build_options([
+            (item['id'], item['label']) for item in DMET_UI_CONTRACT['model']['providers']
+        ]))
+        .replace('__DMET_UI_CONTRACT__', json.dumps(DMET_UI_CONTRACT, ensure_ascii=False).replace('<', '\\u003c'))
         .replace('__DMET_REFERENCE_DENSITY_OPTIONS__', _build_options(DMET_REFERENCE_DENSITY_OPTIONS))
         .replace('__ACTIVE_SPACE_SOLVER_OPTIONS__', _build_options(ACTIVE_SPACE_SOLVER_OPTIONS))
         .replace('__ACTIVE_SPACE_LOCALIZATION_OPTIONS__', _build_options(ACTIVE_SPACE_LOCALIZATION_OPTIONS))

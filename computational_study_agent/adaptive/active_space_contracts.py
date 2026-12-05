@@ -184,8 +184,46 @@ def active_space_contract_from_case_report(
     return contract
 
 
+STRONG_POST_CAS_CORRECTIONS = ('sc_nevpt2', 'none')
+
+
+def apply_strong_post_cas_correction(request: Dict[str, Any], correction: Optional[str]) -> Dict[str, Any]:
+    """Set the dynamic-correlation correction carried by a routed CAS request.
+
+    CASSCF alone lacks the dynamic correlation that the coupled-cluster routes
+    include, so a routed scan that switches CC -> CASSCF acquires a method offset
+    of order 0.1-0.2 Eh in realistic basis sets.  ``correction='sc_nevpt2'``
+    asks for SC-NEVPT2 on top of the CAS reference; ``'none'`` keeps bare CAS;
+    ``None`` leaves an explicit request setting untouched.  The block2 DMRG
+    active-space provider has no SC-NEVPT2 path, so that route always runs
+    without the correction instead of failing validation.
+    """
+
+    post_cas = request.get('post_cas')
+    if not isinstance(post_cas, dict):
+        post_cas = {}
+        request['post_cas'] = post_cas
+    sc_nevpt2 = post_cas.get('sc_nevpt2')
+    if not isinstance(sc_nevpt2, dict):
+        sc_nevpt2 = {}
+        post_cas['sc_nevpt2'] = sc_nevpt2
+    solver, _ = active_space_solver_contract_from_request(request)
+    if solver == 'block2_dmrg':
+        sc_nevpt2['enabled'] = False
+    elif correction is None:
+        sc_nevpt2.setdefault('enabled', False)
+    else:
+        name = str(correction).strip().lower()
+        if name not in STRONG_POST_CAS_CORRECTIONS:
+            raise ValueError('strong_post_cas must be one of: {0}'.format(', '.join(STRONG_POST_CAS_CORRECTIONS)))
+        sc_nevpt2['enabled'] = name == 'sc_nevpt2'
+    return request
+
+
 __all__ = [
+    'STRONG_POST_CAS_CORRECTIONS',
     'active_space_contract_from_case_report',
+    'apply_strong_post_cas_correction',
     'active_space_solver_contract_from_request',
     'normalize_active_space_solver_name',
     'structured_results_from_case_report',

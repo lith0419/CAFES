@@ -26,6 +26,14 @@ assert(control('grid-axis-2').innerHTML.includes('value="">None'));
 const expected = {...policy, metrics: policy.metrics.map(metric => ({...metric, rtol:0, required:true}))};
 assert.deepEqual(applyGridRefinementControls({system_type:'model_hamiltonian'}).grid_refinement,expected);
 assert.equal(policy.metrics[1].required,false);
+const paperPolicy = {...policy, max_local_round:2, require_converged:true, convergence_retry:{max_iterations:400}};
+const edited = () => applyGridRefinementControls({system_type:'model_hamiltonian',grid_refinement:paperPolicy}).grid_refinement;
+assert.deepEqual(edited(),paperPolicy);
+control('grid-max-rounds').value='1';
+assert.equal(edited().max_local_round,1);
+control('grid-axis-2').value='';
+assert.equal(edited().max_local_round,undefined);
+syncGridRefinementControls(spec);
 control('grid-max-points').value='8';
 assert.equal(applyGridRefinementControls({system_type:'model_hamiltonian'}).grid_refinement.max_new_points,8);
 control('grid-max-points').value='-2';
@@ -53,7 +61,7 @@ control('grid-atol-energy_per_site').value='0.001';
 GRID_METRIC_NAMES.forEach(name=>control(`grid-metric-${name}`).checked=false);
 assert.throws(()=>applyGridRefinementControls({system_type:'model_hamiltonian'}));
 '''
-        result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
+        result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_results_explain_sampling_stop_without_claiming_convergence(self):
@@ -76,7 +84,7 @@ assert(local.includes('Unresolved regions'));
 assert(!local.includes('undefined'));
 
 '''
-        result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
+        result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_running_grid_uses_live_counts_instead_of_previous_batch(self):
@@ -103,5 +111,5 @@ renderRunningGridProgress({...execution,agent:{running:false}},plan,report);
 assert.equal(control('report-summary').innerHTML,html);
 assert(executionStatusSummary({status:'running',expected:2,terminal:1}).includes('1/2 terminal'));
 '''
-        result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
+        result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

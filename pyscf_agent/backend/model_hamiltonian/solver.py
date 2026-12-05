@@ -59,7 +59,7 @@ COMPLETE_SPECTRUM_OUTPUTS = frozenset({
 })
 
 
-def build_model_hamiltonian_matrices(spec: Dict[str, Any]):
+def build_model_hamiltonian_matrices(spec: Dict[str, Any], *, include_eri: bool = True):
     import numpy as np  # pylint: disable=import-outside-toplevel
 
     validation_errors = validate_model_hamiltonian_spec(spec)
@@ -70,14 +70,15 @@ def build_model_hamiltonian_matrices(spec: Dict[str, Any]):
     site_to_orb = {int(site['id']): index for index, site in enumerate(ordered_sites)}
     norb = len(ordered_sites)
     h1e = np.zeros((norb, norb), dtype=float)
-    eri = np.zeros((norb, norb, norb, norb), dtype=float)
+    eri = np.zeros((norb, norb, norb, norb), dtype=float) if include_eri else None
 
     onsite_u_count = 0
     for site in ordered_sites:
         i = site_to_orb[int(site['id'])]
         h1e[i, i] = float(site.get('epsilon', 0.0))
         u_value = float(site.get('U', 0.0))
-        eri[i, i, i, i] += u_value
+        if eri is not None:
+            eri[i, i, i, i] += u_value
         if abs(u_value) > 1e-12:
             onsite_u_count += 1
 
@@ -93,8 +94,9 @@ def build_model_hamiltonian_matrices(spec: Dict[str, Any]):
         if abs(tij) > 1e-12:
             nonzero_hopping_count += 1
         if abs(vij) > 1e-12:
-            eri[i, i, j, j] += vij
-            eri[j, j, i, i] += vij
+            if eri is not None:
+                eri[i, i, j, j] += vij
+                eri[j, j, i, i] += vij
             nonzero_v_count += 1
 
     metadata = {
@@ -290,6 +292,7 @@ def _run_model_post_hf_solver(
     solver_options: Any = None,
     scratch_directory: Optional[str] = None,
     runtime: Optional[RuntimeSpec] = None,
+    embedding_provider: str = 'libdmet',
 ) -> Dict[str, Any]:
     from pyscf import cc, fci, mp  # pylint: disable=import-outside-toplevel
 
@@ -300,7 +303,12 @@ def _run_model_post_hf_solver(
     # Default to unrestricted references for all mean-field based model solvers.
     restricted = False
     if solver_name == 'dmet':
-        from ...providers.libdmet import run_hubbard_dmet  # pylint: disable=import-outside-toplevel
+        if embedding_provider == 'libdmet2':
+            from ...providers.libdmet2.model import run_hubbard_dmet  # pylint: disable=import-outside-toplevel
+        elif embedding_provider == 'libdmet':
+            from ...providers.libdmet import run_hubbard_dmet  # pylint: disable=import-outside-toplevel
+        else:
+            raise ValueError('Model DMET requires embedding.provider=libdmet or libdmet2')
 
         model_spec = metadata.get('_model_spec')
         if not isinstance(model_spec, dict):
@@ -327,7 +335,7 @@ def _run_model_post_hf_solver(
             'energy': float(dmet_result['energy']),
             'energy_per_site': float(dmet_result['energy_per_site']),
             'quality_checks': copy.deepcopy(dmet_result.get('quality_checks') or []),
-            'reference': 'libdmet_{0}'.format(dmet_result['configuration']['reference']),
+            'reference': '{0}_{1}'.format(embedding_provider, dmet_result['configuration']['reference']),
             'restricted_reference': dmet_result['configuration']['reference'] == 'restricted',
             # libDMET exposes the outer self-consistency result here, but does
             # not provide a separate reference-SCF convergence flag.
@@ -602,6 +610,7 @@ def run_model_hamiltonian_solver(
     solver_options: Any = None,
     scratch_directory: Optional[str] = None,
     runtime: Optional[RuntimeSpec] = None,
+    embedding_provider: str = 'libdmet',
 ) -> Dict[str, Any]:
     if runtime is None:
         runtime = RuntimeSpec()
@@ -618,10 +627,20 @@ def run_model_hamiltonian_solver(
     validation_errors = validate_model_hamiltonian_spec(normalized_spec, solver_name=normalized_solver)
     if validation_errors:
         raise ValueError('; '.join(validation_errors))
+    if normalized_solver == 'kuhf':
+        from .kuhf import run_periodic_kuhf
+
+        return run_periodic_kuhf(
+            normalized_spec, normalized_outputs, options=solver_options, runtime=runtime,
+        )
     if normalized_spec.get('representation') == 'bloch':
         return run_bloch_tight_binding(normalized_spec, outputs=normalized_outputs)
     energy_unit = str(normalized_spec.get('energy_unit') or 'a.u.').strip() or 'a.u.'
-    h1e, eri, metadata = build_model_hamiltonian_matrices(normalized_spec)
+    # DMET constructs its own interaction representation. In particular, a
+    # translated calculation must not allocate a redundant full-lattice ERI.
+    h1e, eri, metadata = build_model_hamiltonian_matrices(
+        normalized_spec, include_eri=normalized_solver != 'dmet',
+    )
     metadata['_model_spec'] = normalized_spec
     solver_results = _run_model_post_hf_solver(
         h1e,
@@ -632,6 +651,7 @@ def run_model_hamiltonian_solver(
         solver_options=solver_options,
         scratch_directory=scratch_directory,
         runtime=runtime,
+        embedding_provider=embedding_provider,
     )
     spectrum = solver_results.get('spectrum')
     site_ids = _site_ids_from_spec(normalized_spec)
@@ -847,6 +867,8 @@ def generate_model_hamiltonian_input_script(
     outputs: Any = None,
     solver_options: Any = None,
     runtime: Optional[RuntimeSpec] = None,
+    *,
+    embedding_provider: str = 'libdmet',
 ) -> str:
     if runtime is None:
         runtime = RuntimeSpec()
@@ -872,6 +894,7 @@ result = run_model_hamiltonian_solver(
     outputs=outputs,
     solver_options=solver_options,
     runtime={asdict(runtime)!r},
+    embedding_provider={embedding_provider!r},
 )
 result.pop('_transient_dmrg_arrays', None)
 result.pop('_transient_dmet_arrays', None)

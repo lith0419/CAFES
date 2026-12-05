@@ -29,7 +29,7 @@ The single web server exposes these surfaces at `/`,
 | Molecular correlation | `pyscf_agent/backend/correlation/` | Correlation diagnostics, ActiveSpaceAudit, CAS execution, and SC-NEVPT2. |
 | Periodic electronic structure | `pyscf_agent/backend/periodic/` | POSCAR/CIF parsing, periodic validation, gamma/k-point HF/DFT, and cell summaries. |
 | Model Hamiltonian | `pyscf_agent/backend/model_hamiltonian/` | Finite Hubbard solvers and diagnostics plus primitive-cell Bloch `h(k)`, bands, DOS, occupations, and artifacts. |
-| Optional providers | `pyscf_agent/providers/` | Provider adapters such as block2 DMRG and libDMET, including normalized options, Hamiltonian conversion, structured outputs, convergence history, and checkpoint/artifact provenance. |
+| Optional providers | `pyscf_agent/providers/` | Provider adapters such as block2 DMRG, model-Hamiltonian libDMET/libDMET2, and restricted periodic libDMET2, including normalized options, Hamiltonian conversion, structured outputs, convergence history, and checkpoint/artifact provenance. |
 | Request preparation | `pyscf_agent/request_builder/` | Structured request preparation, optional LLM drafting, and UI modifications. |
 | Unified registry | `pyscf_agent/registry/` | `PlatformRegistry` provides one typed index for capabilities, parameters, observables, option sets, templates, modules, gates, providers, bindings, artifacts, aliases, and execution boundaries. Domain defaults are split by system under `pyscf_agent/registry/defaults/`. |
 | Application services | `pyscf_agent/application/` and `computational_study_agent/application/` | Protocol-neutral single-task and study use cases plus execution-target selection shared by inbound adapters. |
@@ -56,6 +56,37 @@ The single web server exposes these surfaces at `/`,
 - Run roots come from `pyscf_agent.paths`: explicit directory, environment
   override, then the user data directory. Default saved-Study discovery also
   reads an existing checkout's `runs/`, without moving its records.
+- Periodic `solver.name=dmet` with `embedding.provider=libdmet2` uses
+  `embedding.libdmet2.prepare`, periodic HF execution,
+  `embedding.libdmet2.prepare_subspace`, and `embedding.libdmet2.dmet`.
+  Preparation produces a reviewable IAO+PAO audit; approved execution verifies
+  source identity and artifact checksums before entering native RDMET.
+  The bounded route supports restricted spin-zero HF, GDF, `exxdiv=none`,
+  an unshifted gamma-centered grid, disjoint fragments covering the complete
+  IAO+PAO unit-cell basis, and FCI/CCSD. Each fragment contains a valence IAO and
+  uses global localized-orbital indices. The default is one complete-cell
+  fragment. The ordered partition is bound to the audit and artifact provenance;
+  changing it requires fresh preparation and review. Single-fragment execution
+  uses full-lattice fitting; multiple fragments use native embedding fitting
+  and retain environment baths at Gamma.
+  Energy is Hartree per unit cell; scientific convergence is checked separately
+  from process completion. Native checkpoint files are diagnostic, not a
+  supported continuation interface. Legacy `embedding.libdmet.*` remains the
+  model-Hamiltonian route. The source-checkout tool
+  `tools/package_libdmet2_namespace.py` copies a separately obtained upstream
+  tree and rewrites imports into a user-built optional `libdmet2` wheel,
+  preserving the original checkout and legacy `libdmet` installation. CAFES release and
+  offline payloads exclude upstream runtime sources and wheels. Both packages may
+  coexist in one interpreter. Numerical attempts still need separate scratch
+  directories and must run serially within a process; concurrent runs use
+  separate worker processes. Discovery validates each namespace independently.
+  The periodic provider imports only `libdmet2`; it never falls back to
+  `libdmet`. Namespace migration changes installed source identity, so earlier
+  subspace audits and approvals require a fresh preparation and review.
+
+Model DMET provider selection is `embedding.provider`; both model providers use the same Registry validation and solver-option contract. `libdmet2` uses its own native RDMET/UDMET for translated and finite-graph routes, and the shared agent-managed block2 impurity driver when selected. Study expansion, retries, refinement and exported scripts preserve the selector. See [[LibDMET2 Model DMET Workflow]] for scientific boundaries.
+
+The libdmet2 model and periodic drivers share runtime.py for serialized native execution, working-directory/stream restoration and diagnostic files, and evidence.py for common scalar/restricted-density checks. Their scientific contracts remain separate.
 
 ## Web Asset Boundary
 
@@ -293,12 +324,13 @@ See [[Adaptive Scan Workflow State Machine]].
   an interacting periodic Hubbard solver.
 - Same-spin/symmetry-sector state-averaged DMRG-CASSCF is runnable. Different-
   spin averaging, transition-RDM/direct-wavefunction root tracking, state-
-  specific projected-root optimization, ab initio DMET including DMRG impurities,
+  specific projected-root optimization, molecular DMET and periodic DMET with DMRG impurities,
   AFQMC, periodic MP2/CC and Planner scans, and unrestricted AVAS are not
   current runnable capabilities.
   Molecular DMRG-CASCI/DMRG-CASSCF, same-sector state averaging, cross-case
   root-signature tracking, finite-model block2 DMRG, and bounded model-Hubbard
-  libDMET are registered optional capabilities. Periodic G0W0, HF+DMFT, and
+  libDMET are registered optional capabilities. Restricted periodic libDMET2
+  is a reviewed single-task route within the bounds above. Periodic G0W0, HF+DMFT, and
   GW+DMFT are optional single-task fcDMFT workflows with explicit provider,
   artifact, approval, and convergence contracts; they are not yet adaptive
   Planner routes.

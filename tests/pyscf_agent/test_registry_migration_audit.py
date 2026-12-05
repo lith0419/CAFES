@@ -28,18 +28,18 @@ class RegistryMigrationAuditTests(unittest.TestCase):
         self.assertEqual(audit['schema'], REGISTRY_MIGRATION_AUDIT_SCHEMA)
         self.assertEqual(audit['registry_schema'], 'pyscf-agent.registry.v3')
         self.assertEqual(audit['validation_issues'], [])
-        self.assertEqual(audit['entry_count'], 326)
+        self.assertEqual(audit['entry_count'], 348)
         self.assertEqual(audit['entry_counts_by_kind'], {
-            'artifact': 22,
-            'binding': 43,
-            'capability': 120,
+            'artifact': 23,
+            'binding': 47,
+            'capability': 127,
             'gate': 12,
-            'module': 43,
-            'observable': 47,
+            'module': 47,
+            'observable': 48,
             'option_set': 12,
-            'parameter': 14,
-            'provider': 5,
-            'template': 8,
+            'parameter': 16,
+            'provider': 6,
+            'template': 10,
         })
 
     def test_audit_confirms_typed_migration_is_complete(self):
@@ -58,9 +58,9 @@ class RegistryMigrationAuditTests(unittest.TestCase):
         self.assertEqual(observations['option_values_using_catalog_contract'], [])
         self.assertEqual(
             observations['contract_types_by_kind']['artifact'],
-            {'ArtifactContract': 22},
+            {'ArtifactContract': 23},
         )
-        self.assertEqual(len(observations['artifact_entries_using_artifact_contract']), 22)
+        self.assertEqual(len(observations['artifact_entries_using_artifact_contract']), 23)
         self.assertEqual(len(observations['option_values_using_option_value_contract']), 136)
         self.assertEqual(audit['legacy_public_payload_keys'], [])
 
@@ -75,7 +75,7 @@ class RegistryMigrationAuditTests(unittest.TestCase):
         audit = build_registry_migration_audit(self.registry, source_root=REPO_ROOT)
         markdown = registry_migration_markdown(audit)
         self.assertIn('# Registry Migration Audit', markdown)
-        self.assertIn('Entries: 326', markdown)
+        self.assertIn('Entries: 348', markdown)
         self.assertIn('Metadata relationships to type:', markdown)
         self.assertIn('Runtime Family Consumers', markdown)
 

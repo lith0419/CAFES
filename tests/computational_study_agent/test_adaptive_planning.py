@@ -648,8 +648,13 @@ class AdaptivePlanningTests(StudyAgentTestCase):
                 'requested_strategy': 'auto',
                 'probe_method': 'hf',
                 'occupation_window': [0.02, 1.98],
+                'follow_scf_instability': True,
                 'refinement_method': 'mp2',
             },
+        )
+        self.assertIs(
+            request['workflow']['module_config']['molecular.correlation_diagnostics']['scf_stability'],
+            True,
         )
         self.assertEqual(
             request['workflow']['module_config']['molecular.active_space_probe_refinement'],
@@ -1132,7 +1137,8 @@ class AdaptivePlanningTests(StudyAgentTestCase):
         self.assertEqual(request['active_space']['nelecas'], 4)
         self.assertEqual(request['active_space']['orbital_indices'], [1, 2, 3, 4])
         self.assertFalse(request['active_space']['approved'])
-        self.assertFalse(request['post_cas']['sc_nevpt2']['enabled'])
+        # Default routing policy adds SC-NEVPT2 on routed CAS points.
+        self.assertTrue(request['post_cas']['sc_nevpt2']['enabled'])
         self.assertEqual(refined['decision_log'][0]['recommended_method'], 'casscf')
         self.assertEqual(refined['decision_log'][0]['active_space_contract']['ncas'], 4)
         self.assertEqual(refined['decision_log'][0]['reference_transition']['source_reference'], 'unrestricted')

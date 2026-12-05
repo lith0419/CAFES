@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 import math
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .active_space_tables import (
     active_space_audit_table as active_space_audit_table,
@@ -685,6 +685,23 @@ def _spin_adapted_projection_reference(mf: Any, mol: Any) -> Tuple[Any, Dict[str
         return None, metadata
 
 
+UNO_FRACTIONAL_OCCUPATION_TOLERANCE = 1e-3
+
+
+def _fractional_uno_reference(projection_reference: Optional[Mapping[str, Any]]) -> bool:
+    """Whether a UNO projection reference carries genuinely fractional occupations."""
+
+    if not isinstance(projection_reference, Mapping):
+        return False
+    if projection_reference.get('source') != 'uhf_spin_summed_uno_projection_reference':
+        return False
+    occupations = projection_reference.get('natural_occupations') or []
+    return any(
+        min(abs(float(value) - level) for level in (0.0, 1.0, 2.0)) > UNO_FRACTIONAL_OCCUPATION_TOLERANCE
+        for value in occupations
+    )
+
+
 def _uno_candidate(
     mf: Any,
     mol: Any,
@@ -827,11 +844,23 @@ def _avas_candidate(
             else ncore
         )
         active_columns = avas_mo[:, active_column_start:active_column_start + ncas]
-        projection = canonical_mo.T.dot(overlap).dot(active_columns)
+        # Score split partners in the orbital basis AVAS projected from when
+        # that basis is a broken-symmetry UNO set.  The alpha canonical
+        # orbitals of such a UHF are localized, so a delocalized pi natural
+        # orbital spreads over several of them and would look like a weak
+        # partner, while a nearly doubly occupied sigma orbital would be kept.
+        # Without symmetry breaking the occupied UNOs are degenerate and their
+        # orientation is arbitrary, so the canonical orbitals remain the basis.
+        compaction_basis = (
+            avas_mo_reference
+            if _fractional_uno_reference(projection_reference)
+            else canonical_mo
+        )
+        compaction_projection = compaction_basis.T.dot(overlap).dot(active_columns)
         avas_mo, ncas, nelecas_value, active_column_start, projection_compaction = (
             _compact_chemical_avas_projection(
                 avas_mo,
-                projection,
+                compaction_projection,
                 ncas=ncas,
                 nelecas=nelecas_value,
                 active_column_start=active_column_start,

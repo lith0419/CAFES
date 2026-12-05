@@ -1,0 +1,18 @@
+name: cafes-reproduction
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  - python=3.10.20
+  - pip
+  - pip:
+      - ase==3.29.0
+      - seekpath==2.2.1
+      - langgraph==0.6.11
+      - matplotlib==3.10.9
+      - numpy==2.2.6
+      - scipy==1.15.3
+      - pyscf==2.13.1
+      - h5py==3.14.0
+      - block2==0.5.3
+      - rdkit==2025.9.6

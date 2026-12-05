@@ -68,7 +68,7 @@
 ## Roadmap Boundary
 
 Selected CI, different-spin state averaging, transition-RDM/direct-wavefunction
-root tracking, molecular/ab initio DMET, AFQMC, unrestricted AVAS execution, excited-root
+root tracking, molecular DMET, AFQMC, unrestricted AVAS execution, excited-root
 SC-NEVPT2, ADC/GW/AGF2,
 TDDFT, MCPDFT, and MRPT are
 not current planner methods without their own registered integration.

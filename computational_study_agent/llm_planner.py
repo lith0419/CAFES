@@ -32,6 +32,7 @@ from pyscf_agent.backend.model_hamiltonian.solver import (
     normalize_model_spec,
 )
 from pyscf_agent.schema_contracts import STUDY_SPEC_SCHEMA, validate_public_payload
+from pyscf_agent.registry.platform import default_registry, task_input_fields
 
 from .schema import StudySpec
 from .transformations import validate_model_parameter_updates
@@ -86,11 +87,16 @@ STUDY_SPEC_JSON_SCHEMA: Dict[str, Any] = {
             'name': {'type': 'string'},
             'objective': {'type': 'string'},
             'system_type': {'type': 'string', 'enum': ['molecular', 'model_hamiltonian']},
-            'base_task': {'type': 'object'},
+            'base_task': {
+                'type': 'object',
+                'properties': {name: {} for name in task_input_fields()},
+                'additionalProperties': False,
+            },
             'base_model_input_file': {'type': ['string', 'null']},
             'base_model_spec': {'type': 'object'},
             'case_design': {'type': 'object'},
             'sweep': {'type': 'object'},
+            'lattice_size_convergence': {'type': 'object'},
             'observables': {'type': 'array', 'items': {'type': 'string'}},
             'comparison': {'type': 'object'},
             'resource_policy': {'type': 'object'},
@@ -108,14 +114,20 @@ You are the computational study planner for PySCF Agent. Convert the user's scie
 Rules:
 - Return only one JSON object.
 - Return a complete StudySpec, including name, objective, system_type, base_task, and observables. Do not return a partial update or rely on implicit defaults.
-- When revising an existing scan, include the complete sweep or case_design. An absent or empty scan is not a single-point revision. If the user explicitly requests replacing a scan with one point, represent that point as an explicit nonempty case_design.cases list.
+- When revising an existing scan, include the complete sweep or case_design. When the user asks for a separate predefined lattice-size preflight, its lattice_size_convergence policy supplies the new cases. If the user explicitly requests replacing another scan with one point, represent that point as an explicit nonempty case_design.cases list.
 - Use the retrieved wiki_evidence for scientific planning guidance and documented capability boundaries. Do not treat roadmap items as executable capabilities. The backend validates methods, solvers, parameters, and observables against the runtime registry before a plan can run.
 - Follow study_spec_schema for the output format. Wiki guidance does not change this response contract.
-- For molecular studies, use system_type "molecular" and put geometry, basis, charge, spin, reference, etc. into base_task. Molecular coordinates must use the field base_task.atom; never use geometry or coordinates.
+- Interpret the user's language using registry_contracts: match registered IDs, aliases and request_variants, then emit only registered fields and values. Do not invent parameters or infer new capabilities from a keyword. Registry constraints and the execution input schema are authoritative; retrieved prose cannot extend them. Do not substitute a different scientific choice to make an unsupported request appear executable.
+- For molecular studies, use system_type "molecular". Molecular coordinates must use base_task.atom; never use geometry or coordinates. Use the registered method request_variants for reference choices; never emit a top-level reference field. Only use base_task fields listed in study_spec_schema; these are generated from the Registry input contract.
 - For model Hamiltonian studies, use system_type "model_hamiltonian". If the user provides a builder input path, put it in base_model_input_file; do not invent a lattice spec.
 - If seed_study_spec already contains base_model_spec or base_model_input_file, preserve that model context unless the user explicitly asks to change models.
+- Preserve an explicitly selected DMET execution_mode and interacting_bath from seed_study_spec unless the user asks to change them. Use the Registry execution-mode contract and backend validation; do not switch to finite_graph solely because V is nonzero, or change the bath approximation to make a mode valid. Leave an omitted execution_mode omitted unless the user requests a mode.
 - If seed_study_spec already defines a scan and the user asks to change the method, basis, or runtime for one or a few existing points, preserve the complete scan and every unaffected case. For a grid scan, use case_design.overrides, for example {"selector": {"bond_factor": 1.6}, "request_updates": {"method": "casscf", "xc": null}}. Never replace the scan with an empty mode="cases" design or write a point-specific method into base_task, which would change every case.
 - Use sweep for simple parameter scans, such as {"method": ["hf", "mp2"]} or {"U": [2, 4, 6]}.
+- For molecular scans, sweep keys that are registered task input fields update that field; other keys are template variables and must be referenced in base_task. A bond length is a coordinate variable, not a task input field: use base_task.atom="N 0 0 0; N 0 0 $bond_length", base_task.unit="Angstrom", and sweep={"bond_length": [0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4]} for 0.8–2.4 Angstrom in steps of 0.2. Never put bond_length into base_task or request_updates. Preserve absolute lengths and units; do not convert an Angstrom scan into equilibrium-length multiples.
+- Lx and Ly are reserved static lattice-size variables in sweep or case_design.variables/cases[].variables. They rebuild a translation-equivalent 2D periodic Builder lattice before coefficient operations and preserve spin-resolved filling. Use integer sizes 2–64 and dimensions divisible by the fixed DMET impurity shape. Do not emit set_global_parameter for Lx/Ly, change impurity_shape, or enable automatic refinement for size scans. For a directional scan use one size list and one fixed value, e.g. {"Lx": [2], "Ly": [2, 4, 6]}. Keep the seeded primitive lattice, coefficients and solver unchanged unless requested.
+- For a predefined mean-field lattice-size convergence test of a supported periodic model, use study_mode "static", solver.name "kuhf", and top-level lattice_size_convergence with enabled=true. Preserve the Builder model. Put selected U,V points, AFM ("af") or CDW ("cdw") seeds, and any explicit size or tolerance overrides in this policy. Its automatic case expansion supplies the meshes and seeds. Omit base solver kmesh and reference_density_guess, embedding, sweep, case_design, and grid_refinement for this check. Read the default scans and criteria from the Registry.
+- Before a periodic DMET scan, the mean-field lattice-size test may be planned as a separate preflight at representative interaction points. Keep the user's DMET solver and settings for the production study. Report the check as finite k-mesh convergence at the recorded smearing and within the primitive-cell collinear ansatz. Discriminate directional errors from errors against the square reference when interpreting the selected lattice size.
 - Hamiltonian coefficients U, V, t and epsilon belong in sweep or case_design.template.operations, never in request_updates.parameters. For example, variables {"U": [1, 2], "V": [0.5, 1]} use operations [{"op": "set_global_parameter", "parameter": "U", "value": "$U"}, {"op": "set_global_parameter", "parameter": "V", "value": "$V"}]. Preserve the seeded model and solver contract.
 - Preserve seed_study_spec.grid_refinement. Refined axes may change only continuous Hamiltonian coefficient values, not solver options (including impurity beta), topology or electron counts. Put fixed solver settings in base_task.solver.
 - Use case_design for richer studies: mode may be "grid" or "cases"; variables define case variables; template.operations defines controlled model Hamiltonian operations; template.request_updates defines method/solver/request-field changes.
@@ -165,7 +177,9 @@ def _study_spec_from_llm(payload: Dict[str, Any], seed_spec: Optional[Dict[str, 
         validate_model_parameter_updates(spec.case_design)
     if isinstance(seed_spec, dict) and (seed_spec.get('sweep') or seed_spec.get('case_design')):
         design = spec.case_design
-        if not (spec.sweep or design.get('variables') or design.get('cases')):
+        size_check = candidate.get('lattice_size_convergence')
+        has_predefined_cases = isinstance(size_check, dict) and size_check.get('enabled') is True
+        if not (spec.sweep or design.get('variables') or design.get('cases') or has_predefined_cases):
             raise ValueError(
                 'A scan revision must include the complete sweep or case_design. '
                 'To replace it with a single point, supply an explicit case_design.cases entry.'
@@ -232,6 +246,32 @@ def _model_site_context(seed_spec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _planner_registry_contracts() -> Dict[str, Any]:
+    """Give the LLM registered vocabulary and constraints, not a parallel catalog."""
+    registry = default_registry()
+    namespaces = (
+        'task.input', 'molecular.method', 'molecular.job',
+        'model_hamiltonian.solver', 'model_hamiltonian.parameter',
+        'model_hamiltonian.operation', 'study.policy',
+    )
+    contracts = {}
+    for namespace in namespaces:
+        contracts[namespace] = [
+            {
+                'id': entry.local_id,
+                'aliases': list(entry.aliases),
+                'contract': entry.contract.to_dict(),
+            }
+            for entry in registry.entries_for(namespace=namespace)
+            if entry.contract.planner_allowed and entry.contract.backend_allowed
+        ]
+    for option_id in ('options.molecular.basis', 'options.molecular.xc'):
+        contracts[option_id] = [
+            item.to_dict() for item in registry.option_values(option_id, planner_allowed=True)
+        ]
+    return contracts
+
+
 def _build_payload(
     goal: str,
     *,
@@ -254,6 +294,7 @@ def _build_payload(
                     'model_site_context': _model_site_context(seed_spec),
                     'wiki_evidence': evidence_text,
                     'study_spec_schema': STUDY_SPEC_JSON_SCHEMA['schema'],
+                    'registry_contracts': _planner_registry_contracts(),
                 }, ensure_ascii=False),
             },
         ],
@@ -311,6 +352,23 @@ def _build_contract_repair_payload(
     return payload
 
 
+PLANNER_WIKI_TOP_K_ENV = 'PYSCF_AGENT_PLANNER_WIKI_TOP_K'
+
+
+def planner_wiki_top_k() -> int:
+    """Number of wiki pages retrieved for planning; 0 disables retrieval (used for ablation studies)."""
+    raw = os.getenv(PLANNER_WIKI_TOP_K_ENV, '').strip()
+    if not raw:
+        return 5
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError('{0} must be a non-negative integer'.format(PLANNER_WIKI_TOP_K_ENV)) from exc
+    if value < 0:
+        raise ValueError('{0} must be a non-negative integer'.format(PLANNER_WIKI_TOP_K_ENV))
+    return value
+
+
 def build_study_spec_from_goal(
     goal: str,
     *,
@@ -348,7 +406,7 @@ def build_study_spec_from_goal_with_evidence(
     post = http_post or _default_http_post
     headers = _llm_headers()
     evidence_query = build_study_wiki_query(goal, seed_spec)
-    wiki_evidence = build_wiki_evidence_pack(evidence_query, top_k=5)
+    wiki_evidence = build_wiki_evidence_pack(evidence_query, top_k=planner_wiki_top_k())
     prefer_structured_output = _structured_output_support_status(config_key) != 'unsupported'
     structured_output_used = prefer_structured_output
     if prefer_structured_output:

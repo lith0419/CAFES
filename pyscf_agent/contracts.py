@@ -389,6 +389,7 @@ class TaskReport:
     channel: str = ''
     calculation_role: str = 'calculation'
     task_spec: Dict[str, Any] = field(default_factory=dict)
+    rejected_input: Dict[str, Any] = field(default_factory=dict)
     generated_input: Optional[str] = None
     execution_status: str = 'pending'
     structured_results: Optional[Dict[str, Any]] = None
@@ -655,7 +656,7 @@ def task_spec_to_dict(task_spec: TaskSpec) -> Dict[str, Any]:
         or (
             task_spec.task_type == 'periodic'
             and str(task_spec.solver.name or '').strip().lower().replace('-', '_')
-            in ('gw', 'hf_dmft', 'gw_dmft')
+            in ('gw', 'hf_dmft', 'gw_dmft', 'dmet')
         )
     )
     if not solver_applies:
@@ -944,18 +945,32 @@ def task_spec_from_dict(data: Optional[Dict[str, Any]], *, strict: bool = False)
         embedding_data.get('minimal_basis') or 'minao'
     ).strip() or 'minao'
     embedding_data['include_pao'] = _coerce_bool(embedding_data.get('include_pao'), True)
-    embedding_data['correlated_orbital_indices'] = list(dict.fromkeys(_coerce_int_list(
-        embedding_data.get('correlated_orbital_indices')
-    )))
-    embedding_data['correlated_atom_indices'] = list(dict.fromkeys(_coerce_int_list(
-        embedding_data.get('correlated_atom_indices')
-    )))
-    raw_fragments = embedding_data.get('fragments')
-    embedding_data['fragments'] = (
-        [copy.deepcopy(item) for item in raw_fragments if isinstance(item, dict)]
-        if isinstance(raw_fragments, (list, tuple))
-        else []
-    )
+    if embedding_data['provider'] == 'libdmet2' and data.get('task_type') == 'periodic':
+        from .providers.libdmet2.fragments import (
+            normalize_periodic_fragments,
+            strict_orbital_indices,
+        )
+
+        for field_name in ('correlated_orbital_indices', 'correlated_atom_indices'):
+            embedding_data[field_name] = strict_orbital_indices(
+                embedding_data.get(field_name, []), 'embedding.' + field_name,
+            )
+        embedding_data['fragments'] = normalize_periodic_fragments(
+            embedding_data.get('fragments', []),
+        )
+    else:
+        embedding_data['correlated_orbital_indices'] = list(dict.fromkeys(_coerce_int_list(
+            embedding_data.get('correlated_orbital_indices')
+        )))
+        embedding_data['correlated_atom_indices'] = list(dict.fromkeys(_coerce_int_list(
+            embedding_data.get('correlated_atom_indices')
+        )))
+        raw_fragments = embedding_data.get('fragments')
+        embedding_data['fragments'] = (
+            [copy.deepcopy(item) for item in raw_fragments if isinstance(item, dict)]
+            if isinstance(raw_fragments, (list, tuple))
+            else []
+        )
     for mapping_field in (
         'interaction',
         'audit_artifact',

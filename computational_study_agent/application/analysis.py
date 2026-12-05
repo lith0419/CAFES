@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 from ..gates.presentation import build_report_workflow
@@ -249,16 +250,37 @@ def analyze_results(
     return self._interpret_result_analysis(result, llm_request_builder, locale)
 
 
+ANALYSIS_WIKI_TOP_K_ENV = 'PYSCF_AGENT_ANALYSIS_WIKI_TOP_K'
+
+
+def analysis_wiki_top_k() -> int:
+    """Wiki pages retrieved for LLM result interpretation; 0 disables retrieval (ablation studies)."""
+    raw = os.getenv(ANALYSIS_WIKI_TOP_K_ENV, '').strip()
+    if not raw:
+        return 5
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError('{0} must be a non-negative integer'.format(ANALYSIS_WIKI_TOP_K_ENV)) from exc
+    if value < 0:
+        raise ValueError('{0} must be a non-negative integer'.format(ANALYSIS_WIKI_TOP_K_ENV))
+    return value
+
+
 def _interpret_result_analysis(self, result, llm_request_builder, locale):
+    from ..wiki_retriever import build_analysis_wiki_query, build_wiki_evidence_pack, format_wiki_evidence_for_prompt
+
     report_payload = result['report']
     analysis_package = result['analysis_package']
-    request_text = json.dumps(
-        {
-            'planner_study_result': analysis_package,
-            'analysis_scope': 'Analyze the multi-case planner result, emphasizing trends in the comparison table.',
-        },
-        ensure_ascii=False,
-    )
+    wiki_evidence = build_wiki_evidence_pack(
+        build_analysis_wiki_query(analysis_package, report_payload), top_k=analysis_wiki_top_k())
+    payload = {
+        'planner_study_result': analysis_package,
+        'analysis_scope': 'Analyze the multi-case planner result, emphasizing trends in the comparison table.',
+    }
+    if wiki_evidence['pages']:
+        payload['wiki_evidence'] = format_wiki_evidence_for_prompt(wiki_evidence)
+    request_text = json.dumps(payload, ensure_ascii=False)
     execution_report = {
         'execution_status': report_payload.get('status'),
         'analysis_summary': report_payload.get('summary'),
@@ -270,7 +292,8 @@ def _interpret_result_analysis(self, result, llm_request_builder, locale):
     )
     if not analysis:
         raise StudyFeatureUnavailableError('LLM result analysis is unavailable')
-    return {**result, 'result_analysis': analysis}
+    return {**result, 'result_analysis': analysis,
+            'result_analysis_wiki_pages': [page['title'] for page in wiki_evidence['pages']]}
 
 
 def analyze_study(

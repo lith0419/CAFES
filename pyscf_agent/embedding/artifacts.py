@@ -22,6 +22,24 @@ EMBEDDING_HDF5_SCHEMAS = {
 }
 
 
+def embedding_artifact_references(payload: Any) -> list:
+    """Enumerate explicit embedding input files for remote task staging."""
+    if not isinstance(payload, dict) or not isinstance(payload.get('embedding'), dict):
+        return []
+    embedding = payload['embedding']
+    references = []
+    for field, kind in (
+        ('audit_artifact', 'correlated_subspace_audit'),
+        ('reference_artifact', 'embedding_reference'),
+        ('localized_subspace_artifact', 'localized_subspace'),
+        ('localized_hamiltonian_artifact', 'localized_hamiltonian'),
+    ):
+        ref = embedding.get(field)
+        if isinstance(ref, dict) and ref.get('kind') == kind and isinstance(ref.get('path'), str) and ref['path']:
+            references.append(ref)
+    return references
+
+
 def _dependencies() -> Tuple[Any, Any]:
     try:
         import h5py

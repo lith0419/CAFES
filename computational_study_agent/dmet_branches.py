@@ -121,14 +121,23 @@ def case_identity(case):
     if not isinstance(spec, dict) or not spec.get('sites'):
         raise ValueError('DMET continuation requires an inline, resolved model spec')
     spec = normalize_model_spec(spec)
-    errors, configuration = validate_dmet_model_request(spec, options)
+    provider = (request.get('embedding') or {}).get('provider', 'libdmet')
+    if provider == 'libdmet2':
+        from pyscf_agent.providers.libdmet2.model_contracts import validate_model_dmet_request
+        errors, configuration = validate_model_dmet_request(spec, options)
+    elif provider == 'libdmet':
+        errors, configuration = validate_dmet_model_request(spec, options)
+    else:
+        raise ValueError('Unsupported model DMET provider: ' + str(provider))
     if errors:
         raise ValueError('; '.join(errors))
-    if configuration['execution_mode'] != 'finite_graph':
-        raise ValueError('DMET branch continuation requires finite_graph execution')
     metadata = state_metadata(spec, configuration, converged=False)
     # Impurity options include the shared beta/smearing policy when enabled.
     compatibility = metadata['compatibility']
+    # Distinct numerical backends must not be pooled into one energy branch or
+    # selected automatically as density donors. Preserve existing legacy IDs.
+    if provider != 'libdmet':
+        compatibility = {**compatibility, 'provider': provider}
     coordinates = {}
     for axis, key in (('U', 'onsite_u'), ('V', 'intersite_v')):
         values = metadata['parameters'][key]
@@ -142,6 +151,7 @@ def case_identity(case):
             )
         coordinates[axis] = values[0]
     return {
+        'provider': provider,
         'family': fingerprint(compatibility),
         'point_id': fingerprint(
             {'compatibility': compatibility, 'parameters': metadata['parameters']}

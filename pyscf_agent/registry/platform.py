@@ -857,6 +857,27 @@ def default_registry() -> PlatformRegistry:
     return registry
 
 
+def task_input_fields() -> Tuple[str, ...]:
+    """Accepted shorthand fields shared by planning and task execution."""
+    contract = default_registry().capability('shorthand', namespace='task.input')
+    return tuple(contract.metadata['fields'])
+
+
+def task_input_aliases(target: str) -> Tuple[str, ...]:
+    contract = default_registry().capability('shorthand', namespace='task.input')
+    return tuple(contract.metadata['field_aliases'].get(target, ()))
+
+
+def molecular_method_request_variant(value: Any) -> Dict[str, Any]:
+    """Resolve registered method phrases that imply additional input settings."""
+    name = str(value or '').strip().lower()
+    for capability in default_registry().capabilities(namespace='molecular.method', backend_allowed=True):
+        variant = capability.metadata.get('request_variants', {}).get(name)
+        if variant is not None:
+            return {'method': capability.id, **copy.deepcopy(variant)}
+    return {}
+
+
 def normalize_molecular_method(value: Any, *, default: Optional[str] = None) -> Optional[str]:
     """Return a registered molecular method ID while preserving unknown input for validation."""
 

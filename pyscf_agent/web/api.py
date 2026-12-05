@@ -136,13 +136,19 @@ def handle_model_hamiltonian_preview_request(request_body: bytes) -> JsonRespons
         return error_response
     assert payload is not None
 
+    model = payload.get('model_hamiltonian')
     input_file = payload.get('model_hamiltonian_input_file')
-    if not isinstance(input_file, str) or not input_file.strip():
-        return _json_error(HTTPStatus.BAD_REQUEST, 'model_hamiltonian_input_file is required')
+    if (input_file is None or input_file == '') and isinstance(model, dict):
+        input_file = model.get('input_file')
+    model_spec = model.get('spec', model) if isinstance(model, dict) else None
+    embedding = payload.get('embedding')
+    provider = embedding.get('provider', 'libdmet') if isinstance(embedding, dict) else 'libdmet'
     try:
         preview = CalculationApplicationService().preview_model_hamiltonian(
             input_file,
+            model_spec=model_spec,
             solver=payload.get('solver'),
+            embedding_provider=provider,
         )
     except Exception as exc:
         return _handle_error(exc)
@@ -583,8 +589,11 @@ def handle_result_analysis_request(request_body: bytes, *, llm_request_builder: 
             execution_report,
             locale=locale,
         )
+        from .wiki_api import record_analysis
+        snapshot = record_analysis(source_kind='task', request=request_text,
+                                   report=execution_report, analysis=analysis)
     except CalculationFeatureUnavailableError as exc:
         return _json_error(HTTPStatus.BAD_REQUEST, str(exc))
     except Exception as exc:
         return _handle_error(exc)
-    return _json_response(HTTPStatus.OK, {'result_analysis': analysis})
+    return _json_response(HTTPStatus.OK, {'result_analysis': analysis, 'analysis_id': snapshot['analysis_id']})

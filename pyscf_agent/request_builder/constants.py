@@ -167,7 +167,8 @@ Rules:
 
 RESULT_ANALYSIS_PROMPT = '''
 You are writing a formal result analysis for a PySCF agent run.
-Reply in English, professional, concise, and grounded only in the provided execution result.
+Reply in English, professional, concise, and grounded in the provided execution result.
+When the payload contains `wiki_evidence`, use it only to interpret the results and to propose next steps; take every number and observation from the execution result, and name the wiki rule a recommendation follows.
 
 Output requirements:
 - Use the following section titles exactly once when applicable:

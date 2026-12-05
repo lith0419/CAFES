@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from .fci_observables import (
@@ -92,6 +93,25 @@ def _sublattice_summary(
     }
 
 
+def _explicit_translation_replicas(dmet_result, representative, site_to_index):
+    """Validate the provider's complete replica mapping in local array order."""
+    evidence = dmet_result.get('native_evidence') or {}
+    metadata = evidence.get('metadata') or {}
+    mapping = metadata.get('translation_replica_site_ids')
+    if mapping is None:
+        return None
+    expected = list(representative.get('site_ids') or [])
+    if (not isinstance(mapping, list) or not mapping or not expected or
+            any(not isinstance(row, list) or len(row) != len(expected) for row in mapping) or
+            any(type(site_id) is not int for row in mapping for site_id in row)):
+        raise ValueError('DMET translation replica mapping must contain equal-size integer site lists')
+    flattened = [site_id for row in mapping for site_id in row]
+    if (mapping[0] != expected or len(flattened) != len(site_to_index) or
+            len(set(flattened)) != len(flattened) or set(flattened) != set(site_to_index)):
+        raise ValueError('DMET translation replica mapping must preserve representative order and cover every site exactly once')
+    return [{**representative, 'site_ids': list(ids), '_array_position': 0} for ids in mapping]
+
+
 def assemble_dmet_local_observables(
     spec: Mapping[str, Any],
     dmet_result: Mapping[str, Any],
@@ -125,10 +145,31 @@ def assemble_dmet_local_observables(
     rdm2_fragment_count = 0
 
     fragments = dmet_result.get('fragments') if isinstance(dmet_result.get('fragments'), list) else []
+    independent_fragment_count = len(fragments)
+    explicit_replicas = None
+    if len(fragments) == 1 and fragments[0].get('translation_equivalent'):
+        explicit_replicas = _explicit_translation_replicas(dmet_result, fragments[0], site_to_index)
+    if explicit_replicas is not None:
+        fragments = explicit_replicas
+    elif (len(fragments) == 1 and fragments[0].get('translation_equivalent')
+            and configuration.get('translation_backend') == 'builder_primitive_cell'):
+        representative = fragments[0]
+        by_id = {int(site['id']): site for site in sites}
+        by_cell_basis = {(tuple(site['cell_index']), int(site['basis_index'])): int(site['id']) for site in sites}
+        shape = configuration['lattice_shape']
+        impurity = configuration['impurity_shape']
+        fragments = []
+        for shift in itertools.product(*[range(0, n, m) for n, m in zip(shape, impurity)]):
+            ids = []
+            for site_id in representative['site_ids']:
+                site = by_id[int(site_id)]
+                cell = tuple((x + dx) % n for x, dx, n in zip(site['cell_index'], shift, shape))
+                ids.append(by_cell_basis[(cell, int(site['basis_index']))])
+            fragments.append({**representative, 'site_ids': ids, '_array_position': 0})
     for position, fragment in enumerate(fragments):
         if not isinstance(fragment, dict):
             continue
-        density_key, rdm2_key = _fragment_array_keys(position, arrays)
+        density_key, rdm2_key = _fragment_array_keys(fragment.get('_array_position', position), arrays)
         local_density = arrays.get(density_key)
         local_rdm2 = arrays.get(rdm2_key)
         site_ids = [int(value) for value in fragment.get('site_ids', [])]
@@ -258,6 +299,7 @@ def assemble_dmet_local_observables(
                 float(len(charge_bond_values) / bond_term_count) if bond_term_count else 0.0
             ),
             'rdm2_fragment_count': rdm2_fragment_count,
+            'independent_fragment_count': independent_fragment_count,
         },
     }
 

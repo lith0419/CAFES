@@ -178,7 +178,13 @@ function applyTaskSpecToForm(taskSpec) {
     return;
   }
   if (taskSpec.task_type === 'model_hamiltonian') {
+    modelFormSeed = copyFormContract(taskSpec);
+    modelDmetSavedOptions = taskSpec.solver?.name === 'dmet'
+      ? copyFormContract(taskSpec.solver.options) : {};
+    const defaults = dmetUiDefaults('model');
     document.getElementById('task-family').value = 'model_hamiltonian';
+    setSelectValue('model-dmet-provider', taskSpec.embedding?.provider || defaultModelDmetProvider());
+    document.getElementById('model-hamiltonian-input-file').value = taskSpec.model_hamiltonian_input_file || taskSpec.model_hamiltonian?.input_file || '';
     document.getElementById('model-nroots').value = '1';
     setSelectValue('model-dmet-execution-mode', '');
     setSelectValue('model-dmet-fragment-mode', '');
@@ -186,14 +192,14 @@ function applyTaskSpecToForm(taskSpec) {
     document.getElementById('model-dmet-impurity-size').value = '';
     setSelectValue('model-dmet-impurity-solver', 'fci');
     document.getElementById('model-dmet-ccsd-beta').value = '';
-    setSelectValue('model-dmet-block2-preset', 'balanced');
-    setSelectValue('model-dmet-block2-ordering', 'canonical');
+    setSelectValue('model-dmet-block2-preset', '');
+    setSelectValue('model-dmet-block2-ordering', '');
     setSelectValue('model-dmet-reference', 'unrestricted');
     setSelectValue('model-dmet-reference-density', 'pm');
-    document.getElementById('model-dmet-interacting-bath').value = String(true);
-    document.getElementById('model-dmet-max-iterations').value = '50';
-    document.getElementById('model-dmet-energy-tolerance').value = '1e-6';
-    document.getElementById('model-dmet-density-tolerance').value = '1e-4';
+    document.getElementById('model-dmet-interacting-bath').value = String(defaults.interacting_bath ?? true);
+    document.getElementById('model-dmet-max-iterations').value = defaults.max_iterations ?? '50';
+    document.getElementById('model-dmet-energy-tolerance').value = defaults.energy_tolerance ?? '1e-6';
+    document.getElementById('model-dmet-density-tolerance').value = defaults.density_tolerance ?? '1e-4';
     if (typeof taskSpec.model_hamiltonian_input_file === 'string') {
       document.getElementById('model-hamiltonian-input-file').value = taskSpec.model_hamiltonian_input_file;
     }
@@ -210,18 +216,14 @@ function applyTaskSpecToForm(taskSpec) {
           ? solverOptions.impurity_shape.join(',')
           : '';
         document.getElementById('model-dmet-impurity-shape').value = impurityShape;
-        document.getElementById('model-dmet-impurity-size').value = solverOptions.impurity_size || '';
+        document.getElementById('model-dmet-impurity-size').value = solverOptions.impurity_size ?? '';
         setSelectValue(
           'model-dmet-execution-mode',
           ['translational', 'finite_graph'].includes(solverOptions.execution_mode)
             ? solverOptions.execution_mode
             : ''
         );
-        const fragmentDefinition = ['primitive_cell', 'cell_shape', 'site_count', 'honeycomb_hexagon'].includes(
-          solverOptions.fragment_definition
-        )
-          ? solverOptions.fragment_definition
-          : (impurityShape ? 'cell_shape' : (solverOptions.impurity_size ? 'site_count' : ''));
+        const fragmentDefinition = modelDmetFragmentMode(solverOptions);
         setSelectValue('model-dmet-fragment-mode', fragmentDefinition);
         setSelectValue('model-dmet-impurity-solver', solverOptions.impurity_solver || 'fci');
         const impuritySolverOptions = solverOptions.impurity_solver_options
@@ -229,10 +231,10 @@ function applyTaskSpecToForm(taskSpec) {
           ? solverOptions.impurity_solver_options
           : {};
         document.getElementById('model-dmet-ccsd-beta').value = impuritySolverOptions.beta ?? '';
-        setSelectValue('model-dmet-block2-preset', impuritySolverOptions.preset || 'balanced');
+        setSelectValue('model-dmet-block2-preset', impuritySolverOptions.preset || '');
         setSelectValue(
           'model-dmet-block2-ordering',
-          impuritySolverOptions.orbital_ordering || 'canonical'
+          impuritySolverOptions.orbital_ordering || ''
         );
         setSelectValue(
           'model-dmet-reference',
@@ -247,13 +249,25 @@ function applyTaskSpecToForm(taskSpec) {
         );
       }
     }
+    const outputs = taskSpec.outputs || taskSpec.analysis?.outputs;
+    if (Array.isArray(outputs)) {
+      document.querySelectorAll('#model-output-group input[name="outputs"]').forEach((item) => {
+        item.checked = outputs.includes(item.value);
+      });
+    }
     syncTaskFamilyControls();
     syncDmetImpuritySolverControls();
     syncDmetFragmentControls();
     return;
   }
   if (taskSpec.task_type === 'periodic') {
-    const periodic = taskSpec.periodic && typeof taskSpec.periodic === 'object' ? taskSpec.periodic : {};
+    restoringPeriodicForm = true;
+    periodicFormSeed = copyFormContract(taskSpec);
+    periodicApprovalBoundary = null;
+    const periodic = {structure_format: 'poscar', structure_text: '', basis: DEFAULT_PERIODIC_BASIS,
+      pseudo: 'gth-pbe', kmesh: [1, 1, 1], kpoint_scheme: 'gamma_centered', kpoint_shift: [0, 0, 0],
+      precision: 1e-8, density_fitting_method: 'fft', exxdiv: 'ewald', smearing_method: 'none',
+      ...(taskSpec.periodic && typeof taskSpec.periodic === 'object' ? taskSpec.periodic : {})};
     const system = taskSpec.system && typeof taskSpec.system === 'object' ? taskSpec.system : {};
     const method = taskSpec.method && typeof taskSpec.method === 'object' ? taskSpec.method : {};
     const solver = taskSpec.solver && typeof taskSpec.solver === 'object' ? taskSpec.solver : {};
@@ -278,13 +292,23 @@ function applyTaskSpecToForm(taskSpec) {
     }
     const solverName = typeof taskSpec.solver === 'string' ? taskSpec.solver : solver.name;
     const normalizedSolver = String(solverName || '').toLowerCase().replace('-', '_');
-    const correlationTreatment = ['gw', 'hf_dmft', 'gw_dmft'].includes(normalizedSolver)
+    const correlationTreatment = ['gw', 'hf_dmft', 'gw_dmft', 'dmet'].includes(normalizedSolver)
       ? normalizedSolver
       : 'none';
     const usesGw = correlationTreatment === 'gw' || correlationTreatment === 'gw_dmft';
     const usesDmft = correlationTreatment === 'hf_dmft' || correlationTreatment === 'gw_dmft';
     setSelectValue('periodic-correlation-treatment', correlationTreatment);
     const solverOptions = solver.options && typeof solver.options === 'object' ? solver.options : {};
+    const dmetOptions = {...dmetUiDefaults('periodic'), ...(normalizedSolver === 'dmet' ? solverOptions : {})};
+    setSelectValue('periodic-dmet-impurity-solver', dmetOptions.impurity_solver || 'fci');
+    document.getElementById('periodic-dmet-minimal-basis').value = normalizedSolver === 'dmet'
+      ? (embedding.minimal_basis || 'minao') : 'minao';
+    document.getElementById('periodic-dmet-fragments').value = JSON.stringify(
+      normalizedSolver === 'dmet' ? (embedding.fragments || []) : [], null, 2);
+    for (const key of ['max_iterations', 'energy_tolerance', 'mean_field_density_tolerance',
+      'fit_max_iterations', 'beta', 'solver_tolerance', 'solver_max_cycle', 'solver_max_memory_mb']) {
+      document.getElementById('periodic-dmet-' + key.replaceAll('_', '-')).value = dmetOptions[key] ?? '';
+    }
     if (usesDmft) {
       setSelectValue('periodic-dmft-localization', embedding.localization_method || 'iao');
       setSelectValue('periodic-dmft-impurity-solver', solverOptions.impurity_solver || 'cc');
@@ -359,8 +383,8 @@ function applyTaskSpecToForm(taskSpec) {
     }
     document.getElementById('periodic-smearing-sigma').value = periodic.smearing_sigma ?? '0.01';
     document.getElementById('periodic-smearing-fix-spin').checked = Boolean(periodic.smearing_fix_spin);
-    const charge = typeof taskSpec.charge !== 'undefined' ? taskSpec.charge : system.charge;
-    const spin = typeof taskSpec.spin !== 'undefined' ? taskSpec.spin : system.spin;
+    const charge = typeof taskSpec.charge !== 'undefined' ? taskSpec.charge : (system.charge ?? 0);
+    const spin = typeof taskSpec.spin !== 'undefined' ? taskSpec.spin : (system.spin ?? 0);
     if (typeof charge !== 'undefined') {
       document.getElementById('periodic-charge').value = Number.parseInt(charge, 10);
     }
@@ -383,6 +407,13 @@ function applyTaskSpecToForm(taskSpec) {
     syncPeriodicCorrelationControls();
     syncPeriodicNumericalControls();
     syncPeriodicBandPathControls();
+    restoringPeriodicForm = false;
+    if (embedding.approved === true) {
+      periodicApprovalBoundary = periodicSubspaceBoundary(collectPeriodicFormData());
+    }
+    document.getElementById('periodic-dmet-review-status').textContent = embedding.approved === true
+      ? 'Reviewed subspace retained. Changes to the reference or partition require new review.'
+      : 'Subspace preparation and review required.';
     return;
   }
   if (taskSpec.task_type === 'molecular') {

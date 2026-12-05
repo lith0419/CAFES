@@ -1,34 +1,31 @@
-# Retrying saved Study cases
+# Retrying Selected Cases
 
-A retry is an operation on a saved Study, represented by `RetryAction`. It does
-not create a StudySpec or replace the full scan. The complete saved plan and
-report remain the source for result tables and plots.
+A retry changes the numerical settings of selected cases in a saved Study. It
+keeps the Study, its full plan and report, and the other cases; tables and plots
+always use the complete Study.
 
-## Using the planner
+## In the Study Planner
 
-Open a saved Study, choose **Retry this point** on a result row, choose a
-parameter and value, and select **Preview Retry**. The preview lists the exact
-execution scope, parameter differences, conditional dependencies, and resource
-estimate. **Confirm Retry** submits that saved action. When cost approval is
-needed, the button explicitly includes it; a hard resource limit cannot be
-approved away.
+Open a saved Study, choose **Retry this point** on a result row, set a parameter
+and value, and select **Preview Retry**. The preview shows the cases that will
+run, the parameter changes, dependent cases and the resource estimate.
+**Confirm Retry** submits exactly that action, including cost approval when
+needed; hard resource limits cannot be approved.
 
-Deferred dependencies are optional: select the checkbox to also update points
-that consume new parent results. Fixed artifact references remain pinned to
-their historical Run and do not create a dependency cascade. A failed parent
-blocks its dependent cases with a reason instead of submitting them blindly.
+Dependent cases that use the new result are included only when selected. Fixed
+artifact references stay pinned to their original Run, and a failed parent
+blocks its dependents with a reason.
 
-The saved-Study conversation uses intent routing before StudySpec drafting.
-For example, `retry case-0003 with max_iterations 100` produces a retry preview
-for that DMET case. The model may suggest parameter changes, but case IDs are
-resolved by code from explicit IDs, selected IDs supplied by the client, or
-saved failed/unconverged statuses. Ambiguous or empty selections require
-clarification and never fall through to a full scan.
+In the saved-Study chat, a request such as `retry case-0003 with
+max_iterations 100` produces the same preview. The LLM may suggest parameters,
+but the cases come from explicit IDs, the client's selection or the saved
+failed/unconverged statuses; an ambiguous request asks for clarification and
+never starts a full scan.
 
-## Application boundary
+## API
 
 `StudyApplicationService.retry_context(study_id, work_dir=...)` returns the
-saved revision. Pass that revision to `prepare_retry`:
+current revision; pass it to `prepare_retry`:
 
 ```json
 {
@@ -44,36 +41,27 @@ saved revision. Pass that revision to `prepare_retry`:
 }
 ```
 
-`prepare_retry` validates the request, derives a subset from the authoritative
-saved plan, and evaluates it with the executor's case-context resolver. It
-returns a persisted preview with `action_id`, `execution_case_ids`, `contexts`,
-`changes`, and `cost_estimate`. `start_retry(study_id, action_id, ...)` launches
-only that saved action. The HTTP equivalents are `/api/study-retry-context`,
-`/api/study-retry-prepare`, and `/api/study-retry-start`.
+`prepare_retry` validates the request against the saved plan and returns a
+saved preview (`action_id`, `execution_case_ids`, `contexts`, `changes`,
+`cost_estimate`); `start_retry(study_id, action_id, ...)` runs it. The HTTP
+endpoints are `/api/study-retry-context`, `/api/study-retry-prepare` and
+`/api/study-retry-start`.
 
-Overrides are request paths restricted to numerical methods and settings:
-`runtime`, `solver`, `method`, `xc`, `active_space`, and `post_cas`. They cannot
-change shared `base_task`, sweep design, geometry, Hamiltonian, case identity,
-or another case. Existing structured DMET/SCF/FCI recovery buttons pass through
-this same boundary.
+Overrides may change only `runtime`, `solver`, `method`, `xc`, `active_space` and
+`post_cas`, not the base task, sweep, geometry, Hamiltonian or case identity.
+The DMET, SCF and FCI recovery buttons use the same path.
 
-## Guarantees and recovery
+## Guarantees
 
-- Empty/duplicate/unknown IDs and overrides outside declared IDs are rejected.
-- Plan and checkpoint revisions are rechecked at launch and inside the executor
-  before mutations. Changed case fields are included in stale-preview errors.
-- Execution cannot exceed the previewed selected cases and explicitly included
-  deferred descendants. Dependency failures can reduce the submitted set; their
-  blocked results explain why.
-- An action ledger under `retry-actions/` prevents duplicate UI submissions and
-  duplicate worker invocations. An uncertain launch is not automatically replayed.
-  Inspect/collect any pending execution, then prepare a new action if necessary.
-- A failed retry retains other cases and their plotting data. Existing per-Run
-  artifacts preserve earlier attempts.
-- Frontend `plannerState.pendingAction` is separate from the full plan and report.
-  Full-plan assignments use `installFullStudyPlan`; old session variables remain
-  compatibility accessors. A reviewed subset cannot replace the complete plan.
+- Empty, duplicate or unknown case IDs, and overrides for unselected cases, are
+  rejected.
+- The plan and checkpoint revisions are checked again at launch; a stale
+  preview is rejected with the changed fields.
+- Execution never goes beyond the previewed cases and selected dependents.
+- A ledger in `retry-actions/` prevents duplicate submissions. An uncertain
+  launch is not replayed: inspect or collect first, then prepare a new action.
+- A failed retry leaves the other cases and earlier Runs intact.
 
-Local regression tests: `test_retry_actions`, `test_retry_action_ui`,
-`test_retry_collection`, `test_study_task_runs`, `test_saved_study_ui`, and
-`test_study_background` under `tests/computational_study_agent`.
+Tests: `test_retry_actions`, `test_retry_action_ui`, `test_retry_collection`,
+`test_study_task_runs`, `test_saved_study_ui` and `test_study_background` in
+`tests/computational_study_agent`.

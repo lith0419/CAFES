@@ -1076,5 +1076,319 @@ class ActiveSpaceAuditTests(unittest.TestCase):
         self.assertNotIn('state_average_weights', single_root_casscf)
 
 
+@unittest.skipIf(np is None, 'numpy is required for probe stability tests')
+class ProbeScfInstabilityTests(unittest.TestCase):
+    """A UHF probe must leave the spin-restricted saddle point of a stretched bond."""
+
+    @staticmethod
+    def _n2_uhf(bond_length):
+        from pyscf import gto, scf  # pylint: disable=import-outside-toplevel
+
+        mol = gto.M(atom=f'N 0 0 0; N 0 0 {bond_length}', basis='sto-3g', verbose=0)
+        mf = scf.UHF(mol)
+        mf.conv_tol = 1e-10
+        mf.kernel()
+        return mol, mf
+
+    @staticmethod
+    def _h2o_uhf(bond_factor, max_cycle=50):
+        import numpy  # pylint: disable=import-outside-toplevel
+        from pyscf import gto, scf  # pylint: disable=import-outside-toplevel
+
+        r, angle = bond_factor * 0.9572, numpy.radians(104.52)
+        y, z = r * numpy.sin(angle / 2), r * numpy.cos(angle / 2)
+        mol = gto.M(atom=f'O 0 0 0; H 0 {y} {z}; H 0 {-y} {z}', basis='cc-pvdz', verbose=0)
+        mf = scf.UHF(mol)
+        mf.conv_tol = 1e-9
+        mf.max_cycle = max_cycle
+        mf.kernel()
+        return mf
+
+    def test_spin_restricted_uhf_triplet_instability_is_found(self):
+        # Stretched H2O (1.5 x 0.9572 A): PySCF's single symmetric Davidson guess
+        # reports the spin-restricted UHF solution as internally stable although
+        # a lower broken-symmetry solution exists (found at 1.4 and 1.6 by noise).
+        from pyscf_agent.backend.correlation.molecular import (
+            follow_internal_scf_instability,
+            uhf_internal_stability,
+        )
+
+        mf = self._h2o_uhf(1.5)
+        self.assertAlmostEqual(mf.spin_square()[0], 0.0, places=6)
+        self.assertTrue(mf.stability(internal=True, external=False, return_status=True)[2])
+        self.assertFalse(uhf_internal_stability(mf)[1])
+        restricted_like_energy = mf.e_tot
+        energy = follow_internal_scf_instability(mf)
+        self.assertLess(energy, restricted_like_energy - 0.01)
+        self.assertGreater(mf.spin_square()[0], 0.5)
+
+    def test_failed_probe_scf_is_recovered_with_second_order_steps(self):
+        # Stretched H2O (2.2 x 0.9572 A): DIIS oscillates and does not converge.
+        from pyscf_agent.backend.correlation.molecular import (
+            follow_internal_scf_instability,
+            recover_scf_with_second_order,
+        )
+
+        mf = self._h2o_uhf(2.2)
+        self.assertFalse(mf.converged)
+        recovered = recover_scf_with_second_order(mf)
+        self.assertTrue(recovered.converged)
+        follow_internal_scf_instability(recovered)
+        following = build_scf_stability_summary(recovered)['instability_following']
+        self.assertEqual(following['scf_convergence_recovery']['method'], 'second_order_newton')
+        self.assertTrue(following['scf_convergence_recovery']['converged'])
+        self.assertEqual(following['status'], 'followed')
+        self.assertGreater(recovered.spin_square()[0], 1.0)
+
+    def test_stretched_n2_probe_follows_to_broken_symmetry_uhf(self):
+        from pyscf_agent.backend.correlation.molecular import (
+            follow_internal_scf_instability,
+            uhf_internal_stability,
+        )
+
+        _mol, mf = self._n2_uhf(2.41494)
+        restricted_like_energy = mf.e_tot
+        self.assertAlmostEqual(mf.spin_square()[0], 0.0, places=6)
+
+        rotated, stable = uhf_internal_stability(mf)
+        self.assertFalse(stable)
+        density_before = mf.make_rdm1()
+        np.testing.assert_allclose(density_before[0], density_before[1], atol=1e-7)
+        rotated_density = mf.make_rdm1(rotated, mf.mo_occ)
+        self.assertGreater(np.linalg.norm(rotated_density[0] - rotated_density[1]), 0.1)
+
+        energy = follow_internal_scf_instability(mf)
+
+        self.assertLess(energy, restricted_like_energy - 0.5)
+        self.assertGreater(mf.spin_square()[0], 2.0)
+        summary = build_scf_stability_summary(mf)
+        following = summary['instability_following']
+        self.assertEqual(following['status'], 'followed')
+        self.assertTrue(all(step['accepted'] for step in following['steps']))
+        self.assertAlmostEqual(following['energy_lowering'], energy - restricted_like_energy)
+        self.assertIs(summary['internal_stable'], True)
+
+    def test_failed_instability_newton_recovery_preserves_reference_and_frontier_gap(self):
+        from pyscf.scf import chkfile
+        from pyscf_agent.backend.correlation.molecular import follow_internal_scf_instability
+        from pyscf_agent.backend.script_helpers import _extract_homo_lumo
+
+        _mol, mf = self._n2_uhf(2.41494)
+        energy_before = mf.e_tot
+        mo_energy_before = mf.mo_energy.copy()
+        mo_coeff_before = mf.mo_coeff.copy()
+        mo_occ_before = mf.mo_occ.copy()
+        fock_before = mf.get_fock(dm=mf.make_rdm1())
+        summary_before = mf.scf_summary.copy()
+        cycles_before = mf.cycles
+        _, checkpoint_before = chkfile.load_scf(mf.chkfile)
+        homo_before, lumo_before = _extract_homo_lumo(mf.mo_energy, mf.mo_occ)
+        mf.max_cycle = 1
+
+        self.assertEqual(follow_internal_scf_instability(mf), energy_before)
+
+        step, = build_scf_stability_summary(mf)['instability_following']['steps']
+        self.assertFalse(step['accepted'])
+        self.assertEqual(step['rejection_reason'], 'not_converged')
+        self.assertEqual(step['second_order_recovery']['method'], 'second_order_newton')
+        self.assertLess(step['second_order_recovery']['initial_energy'], energy_before)
+        self.assertFalse(step['second_order_recovery']['converged'])
+        self.assertTrue(mf.converged)
+        self.assertEqual(mf.cycles, cycles_before)
+        self.assertEqual(mf.scf_summary, summary_before)
+        np.testing.assert_array_equal(mf.mo_energy, mo_energy_before)
+        np.testing.assert_array_equal(mf.mo_coeff, mo_coeff_before)
+        np.testing.assert_array_equal(mf.mo_occ, mo_occ_before)
+        fock = mf.get_fock(dm=mf.make_rdm1())
+        # Preserve the Fock matrix, including the reference's SCF residual.
+        np.testing.assert_allclose(fock, fock_before, atol=1e-10, rtol=0)
+        fock_energy, _ = mf.eig(fock, mf.get_ovlp())
+        np.testing.assert_allclose(mf.mo_energy, fock_energy, atol=1e-7, rtol=0)
+        homo_after, lumo_after = _extract_homo_lumo(mf.mo_energy, mf.mo_occ)
+        self.assertEqual(lumo_before - homo_before, lumo_after - homo_after)
+        _, checkpoint_after = chkfile.load_scf(mf.chkfile)
+        for key in checkpoint_before:
+            np.testing.assert_array_equal(checkpoint_after[key], checkpoint_before[key])
+
+    def test_lower_energy_instability_step_is_accepted_after_newton_recovery(self):
+        from pyscf.scf import chkfile
+        from pyscf_agent.backend.correlation.molecular import follow_internal_scf_instability
+
+        _mol, mf = self._n2_uhf(2.41494)
+        energy_before = mf.e_tot
+        tolerances = (mf.conv_tol, mf.conv_tol_grad)
+        mf.max_cycle = 4
+
+        energy_after = follow_internal_scf_instability(mf)
+
+        following = build_scf_stability_summary(mf)['instability_following']
+        step, = following['steps']
+        recovery = step['second_order_recovery']
+        self.assertEqual(following['status'], 'followed')
+        self.assertTrue(step['accepted'])
+        self.assertNotIn('rejection_reason', step)
+        self.assertEqual(recovery['method'], 'second_order_newton')
+        self.assertFalse(recovery['initial_converged'])
+        self.assertTrue(recovery['converged'])
+        self.assertLess(energy_after, energy_before - 0.5)
+        self.assertEqual(energy_after, recovery['final_energy'])
+        self.assertAlmostEqual(energy_after, sum(mf.scf_summary.values()), places=10)
+        self.assertEqual((mf.conv_tol, mf.conv_tol_grad), tolerances)
+        _, checkpoint = chkfile.load_scf(mf.chkfile)
+        self.assertEqual(checkpoint['e_tot'], energy_after)
+        np.testing.assert_array_equal(checkpoint['mo_energy'], mf.mo_energy)
+
+    def test_converged_instability_step_without_lower_energy_is_rejected(self):
+        from unittest.mock import patch
+        from pyscf_agent.backend.correlation import molecular
+
+        _mol, mf = self._n2_uhf(1.0977)
+        energy_before = mf.e_tot
+        with patch.object(molecular, 'uhf_internal_stability', return_value=(mf.mo_coeff, False)):
+            self.assertEqual(molecular.follow_internal_scf_instability(mf), energy_before)
+
+        step, = build_scf_stability_summary(mf)['instability_following']['steps']
+        self.assertTrue(step['converged'])
+        self.assertFalse(step['accepted'])
+        self.assertEqual(step['rejection_reason'], 'not_lowering')
+        self.assertIsNone(step['second_order_recovery'])
+
+    def test_equilibrium_n2_probe_keeps_the_stable_closed_shell_solution(self):
+        from pyscf_agent.backend.correlation.molecular import follow_internal_scf_instability
+
+        _mol, mf = self._n2_uhf(1.0977)
+        energy_before = mf.e_tot
+
+        energy = follow_internal_scf_instability(mf)
+
+        self.assertEqual(energy, energy_before)
+        self.assertEqual(build_scf_stability_summary(mf)['instability_following']['status'], 'stable')
+        self.assertAlmostEqual(mf.spin_square()[0], 0.0, places=6)
+
+    def test_broken_symmetry_uno_is_not_hidden_by_a_nonphysical_correlated_density(self):
+        from pyscf_agent.backend.correlation.molecular import follow_internal_scf_instability
+
+        mol, mf = self._n2_uhf(2.41494)
+        follow_internal_scf_instability(mf)
+
+        risk = build_correlation_diagnostics(
+            mf,
+            mol,
+            correlated_natural_occupations=[3.1, 1.0, 0.0],
+            current_method='mp2',
+        )['molecular_correlation_risk']
+
+        self.assertEqual(risk['physics_level'], 'strong')
+        self.assertEqual(risk['level'], 'strong')
+        self.assertEqual(risk['routing_level'], 'strong')
+        self.assertIn('casscf', risk['method_recommendation']['preferred'])
+
+    def test_chemical_valence_compaction_keeps_degenerate_pi_unos_of_broken_symmetry_uhf(self):
+        from pyscf import mcscf, scf  # pylint: disable=import-outside-toplevel
+        from pyscf_agent.backend.correlation.active_space import (
+            _canonical_orbital_table,
+            _chemical_valence_candidate,
+            _spin_adapted_projection_reference,
+        )
+        from pyscf_agent.backend.correlation.molecular import follow_internal_scf_instability
+
+        mol, mf = self._n2_uhf(1.53678)
+        follow_internal_scf_instability(mf)
+        projection_mf, projection_reference = _spin_adapted_projection_reference(mf, mol)
+        table_by_index = {int(row['index']): row for row in _canonical_orbital_table(mf)}
+
+        candidate = _chemical_valence_candidate(
+            mf,
+            mol,
+            ActiveSpaceSpec(enabled=True),
+            table_by_index,
+            projection_mf=projection_mf,
+            projection_reference=projection_reference,
+        )
+
+        coefficient = np.asarray(candidate['initial_mo_coeff'])
+        start = candidate['avas_parameters']['active_column_start']
+        ncas = candidate['ncas']
+        overlap = mol.intor('int1e_ovlp')
+        captured = ((projection_mf.mo_coeff.T @ overlap @ coefficient[:, start:start + ncas]) ** 2).sum(axis=1)
+        selected = sorted(int(index) for index in np.argsort(-captured)[:ncas])
+        occupations = np.asarray(projection_reference['natural_occupations'])
+        # The nearly doubly occupied sigma UNO is removed, not one partner of the pi pair.
+        self.assertEqual(selected, [4, 5, 6, 7, 8, 9])
+        self.assertAlmostEqual(occupations[5], occupations[6], places=6)
+
+        restricted = scf.RHF(mol).run()
+        reference = mcscf.CASSCF(restricted, 6, 6)
+        reference.verbose = 0
+        from_candidate = mcscf.CASSCF(restricted, ncas, candidate['estimated_nelecas'])
+        from_candidate.verbose = 0
+        self.assertAlmostEqual(from_candidate.kernel(coefficient)[0], reference.kernel()[0], places=6)
+
+    def test_active_space_probe_workflow_enables_instability_following(self):
+        from pyscf_agent.backend.active_space_probe import build_molecular_active_space_probe_request
+
+        request = build_molecular_active_space_probe_request({'task_type': 'molecular'})['request']
+        module_config = request['workflow']['module_config']
+
+        self.assertIs(module_config['molecular.active_space_probe']['follow_scf_instability'], True)
+        self.assertIs(module_config['molecular.correlation_diagnostics']['scf_stability'], True)
+        self.assertIs(request['restricted'], False)
+
+
 if __name__ == '__main__':
     unittest.main()
+
+
+class RoutingRuleRegressionTests(unittest.TestCase):
+    """Rule defects found by the routing sensitivity analysis (revision 2026-11)."""
+
+    BROKEN_SINGLET = {'broken_symmetry': True, 'spin_square': 1.0, 'alpha_beta_relevant': False}
+
+    def _risk(self, spin_summary, **kwargs):
+        from unittest.mock import patch
+        from pyscf_agent.backend.correlation import molecular
+
+        mf = FakeMeanField()
+        with patch.object(molecular, '_reference_spin_symmetry_summary', return_value=spin_summary):
+            return build_molecular_correlation_risk(
+                mf, mf.mol, gap=None, scf_stability={'status': 'available', 'stable': True}, **kwargs,
+            )
+
+    def test_strong_physics_score_does_not_skip_broken_symmetry_uno_promotion(self):
+        # The physics score alone is strong but the combined score is moderate;
+        # the UNO rule used to be skipped exactly because physics was strong.
+        risk = self._risk(
+            self.BROKEN_SINGLET, spin_square=1.0,
+            frontier_degeneracy={'status': 'available', 'score': 1.0},
+            fractional_occupations=[{'occupation': value} for value in (2.0, 1.0, 1.0, 0.0)],
+            correlated_natural_occupations=[2.0, 1.6, 0.4, 0.0],
+        )
+        self.assertGreaterEqual(risk['physics_score'], 0.67)
+        self.assertLess(risk['overall_score'], 0.67)
+        self.assertEqual(risk['level_reason'], 'uhf_broken_symmetry_uno')
+        self.assertEqual(risk['routing_level'], 'strong')
+
+    def test_failed_ccsd_is_not_demoted_back_to_a_ccsd_check(self):
+        ccsd = FakeCCSD(amplitude=0.01)
+        ccsd.converged = False
+        risk = self._risk(
+            {'broken_symmetry': False, 'spin_square': 0.0, 'alpha_beta_relevant': False}, spin_square=0.0,
+            post_hf=ccsd, frontier_degeneracy={'status': 'available', 'score': 0.0},
+            fractional_occupations=[{'occupation': value} for value in (2.0, 2.0, 0.0, 0.0)],
+            correlated_natural_occupations=[2.0, 1.9, 0.1, 0.0],
+        )
+        self.assertEqual(risk['level_reason'], 'solver_nonconvergence')
+        self.assertNotEqual(risk['physics_level'], 'strong')
+        self.assertEqual(risk['routing_level'], 'strong')
+
+    def test_failed_non_cc_post_hf_still_asks_for_a_ccsd_check(self):
+        mp2 = FakeMP2()
+        mp2.converged = False
+        risk = self._risk(
+            {'broken_symmetry': False, 'spin_square': 0.0, 'alpha_beta_relevant': False}, spin_square=0.0,
+            post_hf=mp2, frontier_degeneracy={'status': 'available', 'score': 0.0},
+            fractional_occupations=[{'occupation': value} for value in (2.0, 2.0, 0.0, 0.0)],
+            correlated_natural_occupations=[2.0, 1.9, 0.1, 0.0],
+        )
+        self.assertEqual(risk['routing_level'], 'moderate')
+        self.assertEqual(risk['routing_reason'], 'validate_single_reference_with_ccsd_before_multireference_promotion')

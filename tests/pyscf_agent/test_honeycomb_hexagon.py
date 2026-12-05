@@ -182,11 +182,12 @@ assert.equal(control('model-dmet-fragment-mode').value, 'honeycomb_hexagon');
             script += '\n'.join((ROOT / path).read_text() for path in files) + setup
             script += """
 assert.equal(saved.fragment_definition, 'honeycomb_hexagon');
-assert.deepEqual(saved.impurity_shape, []);
-assert.equal(saved.impurity_size, null);
+for (const key of ['impurity_shape', 'impurity_size', 'impurity_site_ids', 'fragments']) {
+  assert.equal(Object.hasOwn(saved, key), false, key);
+}
 """
             with self.subTest(planner=planner):
-                result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=10)
+                result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
 

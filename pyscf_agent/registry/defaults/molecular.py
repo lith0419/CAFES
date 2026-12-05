@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List
 
+from .study import MOLECULAR_ROUTING_THRESHOLDS
+
 
 def build_molecular_families(
     item_factory: Callable[..., Any],
@@ -114,6 +116,10 @@ def build_molecular_families(
                 'molecular.method',
                 metadata={
                     'aliases': ['hartree-fock', 'hartree fock', 'hartreefock'],
+                    'request_variants': {
+                        'rhf': {'restricted': True},
+                        'uhf': {'restricted': False},
+                    },
                     'reference_policy': molecular_reference_policies['hf'],
                 },
             ),
@@ -587,9 +593,12 @@ def build_molecular_families(
                     ],
                     'artifact_kinds': ['correlation_diagnostics'],
                     'diagnostic_contract': {
+                        # Every component emitted by build_molecular_correlation_risk; open_shell is
+                        # informational and carries no weight.
                         'physics_components': [
                             'homo_lumo_gap',
                             'frontier_orbital_degeneracy',
+                            'many_body_low_energy_manifold',
                             'open_shell',
                             'mean_field_fractional_occupations',
                             'correlated_natural_occupations',
@@ -603,12 +612,15 @@ def build_molecular_families(
                             'ccsd_t1_d1',
                             'max_double_excitation_amplitude',
                             'correlation_energy_stress',
+                            'nonphysical_correlated_density',
                         ],
                         'promotion_thresholds': {
-                            'correlated_natural_occupation_moderate': 0.50,
-                            'correlated_natural_occupation_strong': 0.80,
-                            'ccsd_t1': 0.05,
-                            'ccsd_d1': 0.10,
+                            'correlated_natural_occupation_moderate':
+                                MOLECULAR_ROUTING_THRESHOLDS['correlated_natural_occupation_moderate'],
+                            'correlated_natural_occupation_strong':
+                                MOLECULAR_ROUTING_THRESHOLDS['correlated_natural_occupation_strong'],
+                            'ccsd_t1': MOLECULAR_ROUTING_THRESHOLDS['ccsd_t1_promotion'],
+                            'ccsd_d1': MOLECULAR_ROUTING_THRESHOLDS['ccsd_d1_promotion'],
                         },
                         'routing_policy': {
                             'weak': 'ccsd_t',

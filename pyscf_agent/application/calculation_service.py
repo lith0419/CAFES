@@ -426,14 +426,23 @@ class CalculationApplicationService:
 
     def preview_model_hamiltonian(
         self,
-        input_file: str,
+        input_file: Optional[str] = None,
         *,
+        model_spec: Optional[Dict[str, Any]] = None,
         max_items: int = 200,
         solver: Any = None,
+        embedding_provider: str = 'libdmet',
     ) -> Dict[str, Any]:
-        if not isinstance(input_file, str) or not input_file.strip():
-            raise ValueError('model_hamiltonian_input_file is required')
-        spec = self._model_spec_loader(input_file)
+        # Match execution parsing: an explicit file takes precedence over an
+        # inline model. Both sources use the same preview and DMET validator.
+        if input_file is not None and not isinstance(input_file, str):
+            raise ValueError('model_hamiltonian_input_file must be a string')
+        if isinstance(input_file, str) and input_file.strip():
+            spec = self._model_spec_loader(input_file.strip())
+        elif isinstance(model_spec, dict) and model_spec:
+            spec = copy.deepcopy(model_spec)
+        else:
+            raise ValueError('model_hamiltonian_input_file or model_hamiltonian.spec is required')
         preview = self._model_hamiltonian_preview(spec, max_items=max_items)
         solver_name = solver
         solver_options: Dict[str, Any] = {}
@@ -442,10 +451,17 @@ class CalculationApplicationService:
             if isinstance(solver.get('options'), dict):
                 solver_options = solver['options']
         if str(solver_name or '').strip().lower() == 'dmet':
-            from ..providers.libdmet import validate_dmet_model_request
-
             normalized = normalize_model_spec(spec)
-            errors, configuration = validate_dmet_model_request(normalized, solver_options)
+            if embedding_provider == 'libdmet2':
+                from ..providers.libdmet2.model_contracts import validate_model_dmet_request
+
+                errors, configuration = validate_model_dmet_request(normalized, solver_options)
+            elif embedding_provider == 'libdmet':
+                from ..providers.libdmet import validate_dmet_model_request
+
+                errors, configuration = validate_dmet_model_request(normalized, solver_options)
+            else:
+                errors, configuration = ['Unsupported model DMET provider: ' + str(embedding_provider)], None
             nelec = normalized.get('nelec')
             spin_sector = None
             if isinstance(nelec, (list, tuple)) and len(nelec) == 2:
@@ -569,6 +585,7 @@ class CalculationApplicationService:
             solver_name=solver_name,
             outputs=next_task_spec.get('outputs'),
             solver_options=solver_options,
+            embedding_provider=str((next_task_spec.get('embedding') or {}).get('provider') or 'libdmet'),
         )
         validation_errors = validate_model_hamiltonian_spec(edited, solver_name=solver_name)
         if validation_errors:

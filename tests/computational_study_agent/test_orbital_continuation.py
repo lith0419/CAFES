@@ -51,6 +51,8 @@ class OrbitalContinuationTests(unittest.TestCase):
     def test_joint_mps_chain_resolves_parent_and_never_batches_children(self):
         plan = chain_plan()
         for case in plan.cases[1:]:
+            case.request['method'] = 'casscf'
+            case.request['orbital_processing'] = {'continuation_policy': 'project_all'}
             options = case.request['solver']['options']
             options['restart_manifest'] = options.pop('orbital_restart_manifest')
             options['restart_geometry_policy'] = 'transport'

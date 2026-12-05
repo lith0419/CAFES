@@ -776,7 +776,20 @@ def validate_periodic_task(task_spec: TaskSpec) -> List[str]:
         errors.extend(_basis_pseudo_availability_errors(parsed_atoms, periodic.basis, periodic.pseudo))
     if task_spec.method.name not in SUPPORTED_PERIODIC_METHODS:
         errors.append('Unsupported periodic method: {0}.'.format(task_spec.method.name))
-    if solver_name == 'hf_dmft':
+    if solver_name == 'dmet':
+        try:
+            from ...providers.libdmet2.contracts import (
+                normalize_periodic_dmet_options,
+                validate_periodic_dmet_request,
+            )
+
+            task_spec.solver.options = normalize_periodic_dmet_options(task_spec.solver.options)
+            validate_periodic_dmet_request(task_spec)
+        except ValueError as exc:
+            errors.append(str(exc))
+        if 'excited_states' in task_spec.analysis.outputs:
+            errors.append('Periodic DMET currently supports ground-state calculations only.')
+    elif solver_name == 'hf_dmft':
         if task_spec.method.name != 'hf':
             errors.append('HF+DMFT requires periodic method=hf for the reference calculation.')
         if not task_spec.embedding.enabled:
@@ -835,6 +848,8 @@ def validate_periodic_task(task_spec: TaskSpec) -> List[str]:
             errors.append('The current GW+DMFT contract does not support low-lying excited roots.')
     elif task_spec.embedding.enabled and task_spec.embedding.provider == 'fcdmft':
         errors.append('embedding.provider=fcdmft requires solver=hf_dmft or gw_dmft.')
+    elif task_spec.embedding.enabled and task_spec.embedding.provider == 'libdmet2':
+        errors.append('embedding.provider=libdmet2 requires solver=dmet.')
     if task_spec.job.name not in SUPPORTED_PERIODIC_JOBS:
         errors.append('Unsupported periodic job: {0}.'.format(task_spec.job.name))
     if task_spec.method.name == 'dft':
@@ -1612,14 +1627,16 @@ def run_periodic_task(
     result['homo'] = electronic_structure['valence_band_max']
     result['lumo'] = electronic_structure['conduction_band_min']
     deferred = set(deferred_modules)
-    dmft_deferred = bool({
+    embedding_deferred = bool({
+        'embedding.libdmet2.prepare_subspace',
+        'embedding.libdmet2.dmet',
         'embedding.fcdmft.periodic_gw',
         'embedding.fcdmft.prepare_subspace',
         'embedding.fcdmft.gw_double_counting',
         'embedding.fcdmft.hf_dmft',
         'embedding.fcdmft.gw_dmft',
     }.intersection(deferred))
-    if dmft_deferred:
+    if embedding_deferred:
         result['_transient_module_context'] = {
             'mean_field': mean_field,
             'cell': cell,

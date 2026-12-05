@@ -83,8 +83,13 @@ def _request_input_paths(value: Any) -> List[Tuple[str, Path]]:
     density_source = options.get('reference_density_source') or {}
     if isinstance(density_source, dict) and density_source.get('path'):
         candidates.append(density_source['path'])
+    correlation_source = options.get('correlation_potential_source') or {}
+    if isinstance(correlation_source, dict) and correlation_source.get('path'):
+        candidates.append(correlation_source['path'])
     from ..artifacts.arrays import array_references
     candidates.extend(ref['path'] for ref in array_references(payload))
+    from ..embedding.artifacts import embedding_artifact_references
+    candidates.extend(ref['path'] for ref in embedding_artifact_references(payload))
     paths = []
     seen = set()
     for candidate in candidates:
@@ -102,6 +107,11 @@ def _request_attachments(value: Any) -> List[Dict[str, Any]]:
     attachments = []
     from ..artifacts.arrays import array_references
     array_paths = {ref['path'] for ref in array_references(_structured_request(value))}
+    from ..embedding.artifacts import embedding_artifact_references
+    array_paths.update(
+        ref['path'] for ref in embedding_artifact_references(_structured_request(value))
+        if ref['kind'] != 'correlated_subspace_audit'
+    )
     for source_path, path in _request_input_paths(value):
         limit = MAX_REMOTE_ARRAY_BYTES if source_path in array_paths else MAX_REMOTE_INPUT_BYTES
         if path.stat().st_size > limit:

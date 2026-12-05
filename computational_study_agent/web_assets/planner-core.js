@@ -358,6 +358,7 @@ function clearPlannerTaskViews({ preserveMessages = false } = {}) {
   currentAdaptivePreview = null;
   currentExecution = null;
   currentAnalysisRows = [];
+  invalidateStudyAnalysis();
   currentPlotSpecs = [];
   currentPostprocessArtifacts = [];
   artifactPreviewUrls.forEach((url) => URL.revokeObjectURL(url));
@@ -422,6 +423,7 @@ function snapshotCurrentTaskSession() {
   session.currentExecution = deepCopy(currentExecution);
   session.currentSavedStudy = deepCopy(currentSavedStudy);
   session.currentAnalysisRows = deepCopy(currentAnalysisRows) || [];
+  session.currentAnalysisSnapshot = deepCopy(currentAnalysisSnapshot);
   session.currentPlotSpecs = deepCopy(currentPlotSpecs) || [];
   session.currentPostprocessArtifacts = deepCopy(currentPostprocessArtifacts) || [];
   session.plannerMessages = deepCopy(plannerMessages) || [];
@@ -491,6 +493,7 @@ function restoreTaskSession(session) {
     currentAdaptivePreview = deepCopy(session.currentAdaptivePreview) || null;
     currentExecution = deepCopy(session.currentExecution) || null;
     currentSavedStudy = deepCopy(session.currentSavedStudy) || null;
+    currentAnalysisSnapshot = deepCopy(session.currentAnalysisSnapshot) || null;
     const pendingRetry = currentReport && currentReport.pending_review;
     plannerState.pendingAction = pendingRetry && pendingRetry.kind === 'retry_cases'
       ? deepCopy(pendingRetry.retry_action) : null;
@@ -566,6 +569,7 @@ function createTaskSession(options = {}) {
     currentAdaptivePreview: null,
     currentExecution: null,
     currentAnalysisRows: [],
+    currentAnalysisSnapshot: null,
     currentPlotSpecs: [],
     currentPostprocessArtifacts: [],
     plannerMessages: [],
@@ -626,8 +630,8 @@ function plannerClarificationMessage(payload) {
     return 'I drafted a plan, but need a bit more detail before approval.';
   }
   return [
-    'I need a few fixes before approval:',
+    'The generated plan did not pass validation:',
     issueLines.join('\n'),
-    'Send the missing details and I will revise it.',
+    'The draft needs correction before approval. These errors do not necessarily mean your request is missing information.',
   ].join('\n');
 }

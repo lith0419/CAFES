@@ -787,6 +787,93 @@ function renderRawOutputs(payload) {
   setPre('stderr-and-analysis', blocks.length ? blocks.join('\n\n') : t('noStderrAnalysis'));
 }
 
+let resultAnalysisGeneration = 0;
+let activeResultAnalysisRequest = null;
+let wikiExtractionState = null;
+
+function resultAnalysisContext() {
+  return {
+    sessionId: typeof activeTaskSessionId === 'undefined' ? '' : activeTaskSessionId,
+    report: lastExecutionPayload,
+    request: lastExecutedRequestText,
+    generation: resultAnalysisGeneration,
+  };
+}
+
+function resultAnalysisContextIsCurrent(context) {
+  const current = resultAnalysisContext();
+  return context.sessionId === current.sessionId && context.report === current.report
+    && context.request === current.request && context.generation === current.generation;
+}
+
+function invalidateResultAnalysis() {
+  cacheAnalyzedResultSession();
+  resultAnalysisGeneration += 1;
+  activeResultAnalysisRequest = null;
+  wikiExtractionState = null;
+  if (lastExecutionPayload) {
+    const { analysis_id, result_analysis, ...report } = lastExecutionPayload;
+    lastExecutionPayload = report;
+  }
+  renderWikiExtractionControls();
+}
+
+function renderWikiExtractionControls() {
+  const container = document.getElementById('wiki-extraction-controls');
+  const button = document.getElementById('extract-wiki-candidates');
+  if (!container || !button) return;
+  const available = Boolean(lastExecutionPayload && lastExecutionPayload.analysis_id);
+  container.classList.toggle('hidden', !available);
+  const state = wikiExtractionState && resultAnalysisContextIsCurrent(wikiExtractionState.context)
+    ? wikiExtractionState : null;
+  button.disabled = !available || Boolean(state && state.pending);
+  button.textContent = t(state && state.pending ? 'wikiExtractLoading' : 'wikiExtract');
+  const status = document.getElementById('wiki-extraction-status');
+  status.textContent = available && state
+    ? (state.error || t(state.message || 'wikiExtractLoading').replace('{count}', String((state.candidates || []).length))) : '';
+  const links = document.getElementById('wiki-extraction-links');
+  links.textContent = '';
+  if (!available || !state) return;
+  (state.candidates || []).forEach((candidate) => {
+    const link = document.createElement('a');
+    link.href = `/wiki/?candidate=${encodeURIComponent(candidate.candidate_id)}`;
+    link.textContent = `${t('wikiReviewCandidate')}: ${candidate.title || candidate.candidate_id}`;
+    links.appendChild(link);
+  });
+}
+
+async function extractWikiCandidates() {
+  const context = resultAnalysisContext();
+  const analysisId = context.report && context.report.analysis_id;
+  if (!analysisId || (wikiExtractionState && wikiExtractionState.pending
+      && resultAnalysisContextIsCurrent(wikiExtractionState.context))) return;
+  const state = { context, pending: true, candidates: [] };
+  wikiExtractionState = state;
+  renderWikiExtractionControls();
+  try {
+    const response = await fetch('/api/wiki/extract', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ analysis_id: analysisId }),
+    });
+    const payload = await response.json();
+    if (wikiExtractionState !== state || !resultAnalysisContextIsCurrent(context)) return;
+    if (!response.ok) throw new Error(payload.error || t('wikiExtractFailed'));
+    state.candidates = (Array.isArray(payload.candidates) ? payload.candidates : [])
+      .filter((candidate) => candidate && typeof candidate.candidate_id === 'string' && candidate.candidate_id);
+    state.message = !state.candidates.length ? 'wikiExtractEmpty'
+      : payload.reused ? 'wikiExtractReused' : 'wikiExtractDone';
+  } catch (error) {
+    if (wikiExtractionState === state && resultAnalysisContextIsCurrent(context)) {
+      state.error = `${t('wikiExtractFailed')}: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  } finally {
+    if (wikiExtractionState === state && resultAnalysisContextIsCurrent(context)) {
+      state.pending = false;
+      renderWikiExtractionControls();
+    }
+  }
+}
+
 function clearPanels(options = {}) {
   document.getElementById('conversation').innerHTML = '';
   document.getElementById('summary').innerHTML = '';
@@ -823,6 +910,7 @@ function clearPanels(options = {}) {
   renderStatus('unknown');
   renderStats({ retry_count: 0, max_retries: 0, attempts: [] });
   setAnalyzeState(false);
+  renderWikiExtractionControls();
 }
 
 function setRunState(isRunning) {
@@ -853,6 +941,201 @@ function setAnalyzeState(isRunning) {
   }
   button.disabled = !canAnalyzeCurrentResult();
   button.textContent = t('analyzeResult');
+}
+
+function dmetFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function dmetEvidenceValue(value) {
+  if (dmetFiniteNumber(value) !== null && value !== 0 && Math.abs(value) < 0.001) return value.toExponential(3);
+  return formatDiagnosticValue(value);
+}
+
+function dmetEvidenceStatus(values) {
+  if (values.some((value) => value === false)) return langText('Not converged', '未收敛');
+  if (!values.length || values.every((value) => value !== true)) return langText('Not recorded', '未记录');
+  return values.every((value) => value === true)
+    ? langText('Converged', '已收敛') : langText('Incomplete evidence', '证据不完整');
+}
+
+function normalizeDmetSolverEvidence(dmet) {
+  const details = Array.isArray(dmet.impurity_solver_details) ? dmet.impurity_solver_details
+    : (Array.isArray(dmet.impurity_calls) ? dmet.impurity_calls
+      : ((dmet.native_evidence || {}).impurity_calls || []));
+  const evidence = {calls: [], scfCalls: [], blockCalls: [], blockSummaries: [],
+    convergence: [], lambda: [], callCount: null};
+  let count = 0, countKnown = false, countMissing = false;
+  const addCall = (call, fragment) => {
+    if (!call || typeof call !== 'object') return;
+    evidence.calls.push({...call, fragment_id: call.fragment_id ?? fragment});
+    evidence.convergence.push(call.converged);
+    if (Object.hasOwn(call, 'lambda_converged')) evidence.lambda.push(call.lambda_converged);
+    else if (dmet.impurity_solver === 'ccsd') evidence.lambda.push(undefined);
+    evidence.scfCalls.push(...(Array.isArray(call.preliminary_scf) ? call.preliminary_scf : []));
+    const block = call.block2_details;
+    if (block && typeof block === 'object') {
+      evidence.blockSummaries.push(block);
+      // Each flat native call contains a cumulative block2 summary. Select
+      // only the matching current call; summing snapshots double counts MPS use.
+      const history = Array.isArray(block.calls) ? block.calls : [];
+      const current = history.find((item) => item.call === call.call)
+        || (history.length && block.call_count === call.call ? history[history.length - 1] : null);
+      evidence.blockCalls.push(current || {});
+    } else if (dmet.impurity_solver === 'block2_dmrg') {
+      evidence.blockCalls.push(call);
+    }
+  };
+  (Array.isArray(details) ? details : []).forEach((detail, index) => {
+    if (!detail || typeof detail !== 'object') return;
+    const flat = Object.hasOwn(detail, 'call') || Array.isArray(detail.preliminary_scf)
+      || Object.hasOwn(detail, 'block2_details');
+    const fragment = detail.fragment_id ?? detail.impurity_index ?? (flat ? undefined : index);
+    if (flat) {
+      addCall(detail, fragment);
+      count += 1; countKnown = true;
+      return;
+    }
+    const calls = Array.isArray(detail.calls) ? detail.calls : null;
+    const declaredCount = dmetFiniteNumber(detail.call_count);
+    if (declaredCount !== null && Number.isInteger(declaredCount) && declaredCount >= 0) { count += declaredCount; countKnown = true; }
+    else if (calls) { count += calls.length; countKnown = true; }
+    else countMissing = true;
+    if (calls && calls.length) {
+      const before = evidence.convergence.length;
+      calls.forEach((call) => addCall(call, fragment));
+      // Older grouped summaries can report aggregate convergence without a
+      // per-call flag. Preserve that evidence, but never override a failed call.
+      if (typeof detail.converged === 'boolean' && calls.every((call) => typeof (call || {}).converged !== 'boolean')) {
+        evidence.convergence.splice(before, evidence.convergence.length - before, detail.converged);
+      }
+    }
+    else evidence.convergence.push(detail.converged);
+    evidence.scfCalls.push(...(Array.isArray(detail.scf_calls) ? detail.scf_calls : []));
+    if (Object.hasOwn(detail, 'lambda_converged')) evidence.lambda.push(detail.lambda_converged);
+    else if (dmet.impurity_solver === 'ccsd' && !calls) evidence.lambda.push(undefined);
+    if (dmet.impurity_solver === 'block2_dmrg') evidence.blockSummaries.push(detail);
+  });
+  evidence.callCount = countKnown && !countMissing ? count : null;
+  return evidence;
+}
+
+function dmetCheckStatus(check) {
+  if (['passed', 'failed', 'invalid'].includes(check.status)) return check.status;
+  if (!check.id || !check.source || !['convergence', 'constraint'].includes(check.category)
+      || check.observed === null || typeof check.observed === 'undefined') return 'invalid';
+  const number = dmetFiniteNumber(check.observed), limit = dmetFiniteNumber(check.limit);
+  let passed;
+  if (check.operator === 'equal') {
+    const expected = check.expected;
+    if (expected === null || typeof expected !== typeof check.observed
+        || !['number', 'boolean', 'string'].includes(typeof expected)
+        || (typeof expected === 'number' && (number === null || dmetFiniteNumber(expected) === null))) return 'invalid';
+    passed = check.observed === expected;
+  } else if (check.operator === 'finite') passed = number !== null;
+  else if (number === null || limit === null) return 'invalid';
+  else if (check.operator === 'absolute_less_than') passed = Math.abs(number) < limit;
+  else if (check.operator === 'less_than') passed = number < limit;
+  else if (check.operator === 'less_than_or_equal') passed = number <= limit;
+  else if (check.operator === 'greater_than_or_equal') passed = number >= limit;
+  else return 'invalid';
+  return passed ? 'passed' : 'failed';
+}
+
+function appendDmetDiagnosticRows(dmet, appendRow) {
+  const missing = langText('Not recorded', '未记录');
+  const evidence = normalizeDmetSolverEvidence(dmet);
+  appendRow('DMET provider', dmet.provider || (dmet.provenance || {}).provider || missing);
+  appendRow('DMET impurity convergence', dmetEvidenceStatus(evidence.convergence));
+  appendRow('DMET impurity solves', evidence.callCount ?? missing);
+  const smearing = dmet.smearing || {};
+  const betaLabel = (value) => value === null ? '∞ (zero-temperature)' : String(value);
+  if (Object.hasOwn(smearing, 'beta')) {
+    appendRow('DMET β (lattice SCF / density fit)', betaLabel(smearing.beta));
+    appendRow('Fermi smearing width (model-energy units)', dmetFiniteNumber(smearing.sigma));
+  }
+  if (dmet.impurity_solver === 'ccsd') {
+    const betaCalls = evidence.scfCalls.filter((call) => Object.hasOwn(call, 'beta'));
+    const betas = [...new Set(betaCalls.map((call) => betaLabel(call.beta)))];
+    appendRow('CCSD impurity SCF β', betas.length
+      ? betas.join(', ') + (betaCalls.length < evidence.scfCalls.length ? ` (${langText('partial evidence', '部分证据')})` : '')
+      : missing);
+    const scfStatus = evidence.scfCalls.map((call) => call.accepted ?? call.converged);
+    evidence.calls.forEach((call) => {
+      if (call.scf_required !== false && !(Array.isArray(call.preliminary_scf) && call.preliminary_scf.length)) scfStatus.push(undefined);
+    });
+    appendRow('CCSD preliminary SCF', dmetEvidenceStatus(scfStatus));
+    const gradients = evidence.scfCalls.filter((call) => dmetFiniteNumber(call.gradient_norm) !== null);
+    appendRow('CCSD unshifted SCF gradient', gradients.length
+      ? `${langText('max', '最大')} ${Math.max(...gradients.map((call) => call.gradient_norm)).toExponential(3)}; ${gradients.length}/${evidence.scfCalls.length} ${langText('SCF calls recorded', '次 SCF 有记录')}` : missing);
+    const thresholds = [...new Set(gradients.map((call) => dmetFiniteNumber(call.gradient_tolerance)).filter((value) => value !== null))];
+    appendRow('CCSD SCF gradient tolerance', thresholds.length ? thresholds.map((value) => value.toExponential(3)).join(', ') : null);
+    const ratios = gradients.filter((call) => dmetFiniteNumber(call.gradient_tolerance) !== null && call.gradient_tolerance > 0)
+      .map((call) => call.gradient_norm / call.gradient_tolerance);
+    appendRow('CCSD SCF gradient / tolerance (max)', ratios.length ? Math.max(...ratios).toExponential(3) : null);
+    const diis = [...new Set(evidence.scfCalls.map((call) => call.diis).filter(Boolean))];
+    appendRow('CCSD impurity SCF DIIS', diis.length ? diis.join(', ') : null);
+    appendRow('CCSD lambda convergence', dmetEvidenceStatus(evidence.lambda));
+  }
+  if (dmet.impurity_solver === 'block2_dmrg') {
+    const summaries = evidence.blockSummaries;
+    const recorded = (key) => summaries.map((item) => dmetFiniteNumber((item.convergence || {})[key]))
+      .filter((value) => value !== null);
+    const weights = recorded('final_discarded_weight');
+    appendRow('DMRG impurity convergence', dmetEvidenceStatus(evidence.convergence));
+    appendRow('DMRG impurity solves', evidence.callCount ?? missing);
+    appendRow('DMRG energy convergence', dmetEvidenceStatus(summaries.map((item) => (item.convergence || {}).energy_converged)));
+    appendRow('DMRG discarded-weight convergence', dmetEvidenceStatus(summaries.map((item) => (item.convergence || {}).discarded_weight_converged)));
+    appendRow('DMRG final discarded weight', weights.length
+      ? `${Math.max(...weights).toExponential(3)} (${langText('worst reported solve', '已记录求解中的最大值')})` : missing);
+    const dimensions = summaries.map((item) => dmetFiniteNumber(((item.convergence || {}).adaptive_schedule || {}).final_bond_dimension)
+      ?? dmetFiniteNumber((item.bond_dimension_plan || {}).effective_max_bond_dimension)).filter((value) => value !== null);
+    appendRow('DMRG maximum bond dimension', dimensions.length ? Math.max(...dimensions) : missing);
+    const restartKnown = evidence.blockCalls.filter((call) => typeof call.restart_applied === 'boolean');
+    const continued = restartKnown.filter((call) => call.restart_applied).length;
+    const complete = evidence.callCount !== null && restartKnown.length === evidence.callCount;
+    appendRow('DMRG MPS continuations', complete ? continued
+      : (restartKnown.length ? `${continued} (${restartKnown.length}/${evidence.callCount ?? '?'} ${langText('calls recorded', '次调用有记录')})` : missing));
+  }
+  const muText = (value, infinite = false) => {
+    const one = (item) => dmetFiniteNumber(item) !== null ? String(item)
+      : (item === null && infinite ? langText('empty/full-sector limit', '空/满填充极限') : missing);
+    return Array.isArray(value) ? value.map(one).join(', ') : one(value);
+  };
+  if (Object.hasOwn(dmet, 'chemical_potential')) {
+    appendRow('Lattice Fermi level μ', muText(dmet.chemical_potential,
+      (dmet.chemical_potential_convention || {}).null_lattice_fermi_level === 'empty_or_full_sector_infinite_limit'));
+  }
+  if (Object.hasOwn(dmet, 'impurity_chemical_potential_shift')) {
+    appendRow('Impurity chemical-potential shift', muText(dmet.impurity_chemical_potential_shift));
+  }
+  const checks = Array.isArray(dmet.quality_checks) ? dmet.quality_checks
+    : (Array.isArray(dmet.scientific_checks) ? dmet.scientific_checks : []);
+  const required = checks.filter((check) => check && check.required !== false);
+  const failed = required.filter((check) => dmetCheckStatus(check) !== 'passed');
+  appendRow('DMET scientific checks', required.length
+    ? `${required.length - failed.length}/${required.length} ${langText('required checks passed', '项必要检查通过')}` : missing);
+  const labels = {dmet_energy_change: 'Energy change', dmet_mean_field_density_change: 'Mean-field density change',
+    dmet_all_impurity_calls_converged: 'Impurity solver convergence', dmet_spin_particle_error: 'Particle count',
+    dmet_spin_rdm2_contractions: '2RDM consistency', dmet_physical_energy_reconstruction: 'Energy accounting'};
+  const explain = (check) => {
+    const name = labels[check.id] || prettifyDiagnosticKey(check.id);
+    const relations = {absolute_less_than: '|value| <', less_than: '<', less_than_or_equal: '≤', greater_than_or_equal: '≥', equal: '='};
+    const bound = check.operator === 'equal' ? check.expected : check.limit;
+    const comparison = Object.hasOwn(relations, check.operator)
+      ? `; ${langText('requires', '要求')} ${relations[check.operator]} ${bound == null ? missing : String(bound)}` : '';
+    const invalid = dmetCheckStatus(check) === 'invalid' && check.observed != null
+      ? `${check.message || langText('invalid evidence', '无效证据')}; ` : '';
+    return `${name}: ${invalid}${check.observed == null ? missing : dmetEvidenceValue(check.observed)}${comparison}`;
+  };
+  const failures = failed.map(explain);
+  evidence.calls.forEach((call) => {
+    if (call.error) failures.push(`${call.fragment_id != null ? `${call.fragment_id}, ` : ''}${langText('solve', '求解')} ${call.call ?? '?'}: ${call.error}`);
+  });
+  if (dmet.message) failures.push(dmet.message);
+  appendRow('DMET failed / missing evidence', [...new Set(failures)].join('; ') || null);
+  const diagnostics = checks.filter((check) => check && check.required === false && dmetCheckStatus(check) !== 'passed');
+  appendRow('DMET diagnostics (not required for convergence)', diagnostics.map(explain).join('; ') || null);
 }
 
 function renderSummary(payload) {
@@ -1183,17 +1466,17 @@ function renderSummary(payload) {
           ? localObservables.coverage
           : {};
         const coveredValue = (value, count, total) => {
-          const numeric = Number(value);
-          if (!Number.isFinite(numeric)) return null;
-          const covered = Number(count);
-          const available = Number(total);
+          const numeric = dmetFiniteNumber(value);
+          if (numeric === null) return null;
+          const covered = dmetFiniteNumber(count);
+          const available = dmetFiniteNumber(total);
           const suffix = Number.isFinite(covered) && Number.isFinite(available) && available > 0
             ? ` (${covered}/${available} covered)`
             : '';
           return `${numeric.toFixed(6)}${suffix}`;
         };
         const density = Array.isArray(localObservables.density)
-          ? localObservables.density.map(Number).filter(Number.isFinite)
+          ? localObservables.density.map(dmetFiniteNumber).filter((value) => value !== null)
           : [];
         if (density.length) {
           appendRow(
@@ -1202,7 +1485,7 @@ function renderSummary(payload) {
           );
         }
         const magnetization = Array.isArray(localObservables.local_magnetization)
-          ? localObservables.local_magnetization.map((value) => Math.abs(Number(value))).filter(Number.isFinite)
+          ? localObservables.local_magnetization.map(dmetFiniteNumber).filter((value) => value !== null).map(Math.abs)
           : [];
         if (magnetization.length) {
           appendRow('Maximum |local magnetization|', Math.max(...magnetization).toFixed(6));
@@ -1245,13 +1528,13 @@ function renderSummary(payload) {
           : {};
         appendRow(
           'Sublattice charge imbalance',
-          Number.isFinite(Number(sublattice.charge_imbalance))
+          dmetFiniteNumber(sublattice.charge_imbalance) !== null
             ? Number(sublattice.charge_imbalance).toFixed(6)
             : null
         );
         appendRow(
           'Staggered magnetization',
-          Number.isFinite(Number(sublattice.staggered_magnetization))
+          dmetFiniteNumber(sublattice.staggered_magnetization) !== null
             ? Number(sublattice.staggered_magnetization).toFixed(6)
             : null
         );
@@ -1280,61 +1563,7 @@ function renderSummary(payload) {
           ? 'block2 DMRG'
           : (dmet.impurity_solver ? String(dmet.impurity_solver).toUpperCase() : null)
       );
-      if (dmet.smearing && dmet.smearing.beta != null) {
-        appendRow('CCSD / DMET β (SCF / density fit)', dmet.smearing.beta);
-        appendRow('Fermi smearing width (model-energy units)', dmet.smearing.sigma);
-      }
-      const impuritySolverDetails = Array.isArray(dmet.impurity_solver_details)
-        ? dmet.impurity_solver_details
-        : [];
-      if (dmet.impurity_solver === 'ccsd') {
-        const betas = [...new Set(impuritySolverDetails
-          .flatMap((details) => details.scf_calls || [])
-          .filter((call) => Object.hasOwn(call, 'beta'))
-          .map((call) => call.beta === null ? '∞ (zero-temperature)' : String(call.beta)))];
-        appendRow('CCSD impurity SCF β', betas.join(', ') || null);
-      }
-      if (dmet.impurity_solver === 'block2_dmrg' && impuritySolverDetails.length) {
-        const impurityCalls = impuritySolverDetails.reduce(
-          (total, details) => total + Number(details.call_count || 0),
-          0
-        );
-        const impurityConverged = impuritySolverDetails.every(
-          (details) => details.converged === true
-        );
-        const discardedWeights = impuritySolverDetails
-          .map((details) => Number((details.convergence || {}).final_discarded_weight))
-          .filter((value) => Number.isFinite(value));
-        const bondDimensions = impuritySolverDetails
-          .map((details) => {
-            const convergence = details.convergence || {};
-            const schedule = convergence.adaptive_schedule || {};
-            const plan = details.bond_dimension_plan || {};
-            return Number(
-              schedule.final_bond_dimension
-              || plan.effective_max_bond_dimension
-              || 0
-            );
-          })
-          .filter((value) => Number.isFinite(value) && value > 0);
-        const continuedCalls = impuritySolverDetails.reduce(
-          (total, details) => total + (Array.isArray(details.calls)
-            ? details.calls.filter((call) => call.restart_applied === true).length
-            : 0),
-          0
-        );
-        appendRow('DMRG impurity convergence', impurityConverged ? 'Converged' : 'Not converged');
-        appendRow('DMRG impurity solves', impurityCalls || null);
-        appendRow(
-          'DMRG final discarded weight',
-          discardedWeights.length ? Math.max(...discardedWeights) : null
-        );
-        appendRow(
-          'DMRG maximum bond dimension',
-          bondDimensions.length ? Math.max(...bondDimensions) : null
-        );
-        appendRow('DMRG MPS continuations', continuedCalls);
-      }
+      appendDmetDiagnosticRows(dmet, appendRow);
       const dmetBath = dmet.bath && typeof dmet.bath === 'object' ? dmet.bath : {};
       appendRow('DMET bath interactions', dmetBath.interacting_bath === true
         ? 'Interacting'
@@ -1367,10 +1596,10 @@ function renderSummary(payload) {
       const dmetSpinReference = dmet.spin_reference && typeof dmet.spin_reference === 'object'
         ? dmet.spin_reference
         : {};
-      const dmetLibdmetSz = Number(dmetSpinReference.libdmet_sz);
-      const dmetPhysicalSz = Number(dmetSpinReference.total_sz);
-      const dmetNalpha = Number(dmetSpinReference.nalpha);
-      const dmetNbeta = Number(dmetSpinReference.nbeta);
+      const dmetLibdmetSz = dmetFiniteNumber(dmetSpinReference.libdmet_sz);
+      const dmetPhysicalSz = dmetFiniteNumber(dmetSpinReference.total_sz);
+      const dmetNalpha = dmetFiniteNumber(dmetSpinReference.nalpha);
+      const dmetNbeta = dmetFiniteNumber(dmetSpinReference.nbeta);
       if (Number.isFinite(dmetLibdmetSz) && Number.isFinite(dmetPhysicalSz)) {
         const particleSector = Number.isFinite(dmetNalpha) && Number.isFinite(dmetNbeta)
           ? `Nalpha=${dmetNalpha}, Nbeta=${dmetNbeta}; `
@@ -1394,9 +1623,9 @@ function renderSummary(payload) {
           const spin = fragment.spin_population && typeof fragment.spin_population === 'object'
             ? fragment.spin_population
             : {};
-          const alpha = Number(spin.alpha_electron_count);
-          const beta = Number(spin.beta_electron_count);
-          const maximum = Number(spin.maximum_absolute_local_magnetization);
+          const alpha = dmetFiniteNumber(spin.alpha_electron_count);
+          const beta = dmetFiniteNumber(spin.beta_electron_count);
+          const maximum = dmetFiniteNumber(spin.maximum_absolute_local_magnetization);
           if (![alpha, beta, maximum].every(Number.isFinite)) return null;
           return `${label}: Nalpha=${alpha.toFixed(4)}, Nbeta=${beta.toFixed(4)}, max |nalpha-nbeta|=${maximum.toFixed(4)}`;
         }).filter(Boolean).join('; ');
@@ -1407,8 +1636,8 @@ function renderSummary(payload) {
         appendRow('DMET iterations', dmet.iteration_history.iteration_count);
         const convergence = dmet.iteration_history.convergence_contract;
         if (convergence && typeof convergence === 'object') {
-          const energyTolerance = Number(convergence.energy_tolerance);
-          const densityTolerance = Number(convergence.density_tolerance);
+          const energyTolerance = dmetFiniteNumber(convergence.energy_tolerance);
+          const densityTolerance = dmetFiniteNumber(convergence.density_tolerance);
           if (Number.isFinite(energyTolerance) && Number.isFinite(densityTolerance)) {
             appendRow(
               'DMET convergence criteria',
@@ -1421,8 +1650,8 @@ function renderSummary(payload) {
           : [];
         const finalRecord = records.length ? records[records.length - 1] : null;
         if (finalRecord) {
-          const energyChange = Number(finalRecord.energy_change);
-          const densityChange = Number(finalRecord.mean_field_rdm1_change_max_abs);
+          const energyChange = dmetFiniteNumber(finalRecord.energy_change);
+          const densityChange = dmetFiniteNumber(finalRecord.mean_field_rdm1_change_max_abs);
           if (Number.isFinite(energyChange) && Number.isFinite(densityChange)) {
             appendRow(
               'Final DMET changes',
@@ -1434,6 +1663,13 @@ function renderSummary(payload) {
     }
   }
   if (taskType === 'periodic' && payload.structured_results) {
+    const periodicDmet = payload.structured_results.periodic_dmet;
+    if (periodicDmet && typeof periodicDmet === 'object') {
+      appendRow('DMET impurity solver', periodicDmet.impurity_solver ? String(periodicDmet.impurity_solver).toUpperCase() : null);
+      appendRow('DMET converged', periodicDmet.converged === true ? 'yes' : (periodicDmet.converged === false ? 'no' : null));
+      appendRow('DMET iterations', (periodicDmet.iteration_history || {}).iteration_count);
+      appendDmetDiagnosticRows(periodicDmet, appendRow);
+    }
     const gw = payload.structured_results.gw_result;
     if (gw && typeof gw === 'object') {
       appendRow('GW status', gw.status || 'completed');
@@ -1514,6 +1750,7 @@ function renderSummary(payload) {
     const hasDmftResult = taskType === 'periodic'
       && payload.structured_results.dmft_result
       && typeof payload.structured_results.dmft_result === 'object';
+    const hasPeriodicDmet = taskType === 'periodic' && payload.structured_results.periodic_dmet;
     const hasGwResult = taskType === 'periodic'
       && payload.structured_results.gw_result
       && typeof payload.structured_results.gw_result === 'object';
@@ -1523,7 +1760,7 @@ function renderSummary(payload) {
       ? langText('Solver converged', '求解器收敛')
       : (isMolecularCas
         ? `${String(method.name).toUpperCase()} ${langText('converged', '收敛')}`
-        : ((hasDmftResult || hasGwResult) ? null : `SCF ${langText('converged', '收敛')}`));
+        : ((hasDmftResult || hasGwResult || hasPeriodicDmet) ? null : `SCF ${langText('converged', '收敛')}`));
     if (convergenceLabel) {
       appendRow(convergenceLabel, payload.structured_results.converged ? langText('yes', '是') : langText('no', '否'));
     }
@@ -1608,6 +1845,7 @@ function renderSummary(payload) {
   renderAttempts(payload);
   renderRawOutputs(payload);
   setAnalyzeState(false);
+  renderWikiExtractionControls();
 }
 
 function renderPreparationState(payload) {

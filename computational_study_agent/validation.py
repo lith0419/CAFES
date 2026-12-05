@@ -260,12 +260,20 @@ def validate_study_spec(spec: Any, registry: StudyCapabilityView = None) -> List
         except ValueError as exc:
             issues.append(_issue('error', 'invalid_model_parameter_updates', str(exc), 'case_design'))
     from computational_study_agent.grid.refinement import normalize_policy, validate_source
+    from . import lattice_size_convergence as size_check
     try:
         policy = normalize_policy(study_spec.grid_refinement)
         if not has_errors(issues):
             validate_source(study_spec, policy)
     except (ValueError, TypeError) as exc:
         issues.append(_issue('error', 'invalid_grid_refinement', str(exc), 'grid_refinement'))
+    size_policy = {}
+    try:
+        size_policy = size_check.normalize_policy(study_spec.lattice_size_convergence)
+        if not has_errors(issues):
+            size_check.validate_source(study_spec, size_policy)
+    except (ValueError, TypeError) as exc:
+        issues.append(_issue('error', 'invalid_lattice_size_convergence', str(exc), 'lattice_size_convergence'))
     system_type = normalize_system_type(study_spec.system_type)
     study_mode = normalize_study_mode(study_spec.study_mode)
     if system_type not in ('molecular', 'model_hamiltonian'):
@@ -309,6 +317,8 @@ def validate_study_spec(spec: Any, registry: StudyCapabilityView = None) -> List
             raw_base_solver, _base_solver_options = solver_contract(study_spec.base_model_spec.get('solver'))
             if raw_base_solver:
                 base_solver = raw_base_solver.lower()
+        if size_policy and isinstance(study_spec.base_task, dict) and not study_spec.base_task.get('solver'):
+            base_solver = size_check.SOLVER_ID
         has_solver_sweep = isinstance(study_spec.sweep, dict) and isinstance(study_spec.sweep.get('solver'), list) and bool(study_spec.sweep.get('solver'))
         if base_solver is None and not has_solver_sweep:
             issues.append(_issue(
@@ -333,10 +343,15 @@ def validate_study_plan(plan: Any, registry: StudyCapabilityView = None) -> List
     except Exception as exc:
         return [_issue('error', 'invalid_study_plan', 'StudyPlan is invalid: {0}'.format(exc), '')]
     from computational_study_agent.grid.refinement import validate_plan_contract
+    from . import lattice_size_convergence as size_check
     try:
         validate_plan_contract(study_plan)
     except (ValueError, TypeError) as exc:
         issues.append(_issue('error', 'invalid_grid_refinement', str(exc), 'grid_refinement'))
+    try:
+        size_check.validate_plan_contract(study_plan)
+    except (ValueError, TypeError) as exc:
+        issues.append(_issue('error', 'invalid_lattice_size_convergence', str(exc), 'lattice_size_convergence'))
     system_type = normalize_system_type(study_plan.system_type)
     if not study_plan.cases:
         issues.append(_issue('error', 'empty_study_plan', 'StudyPlan must contain at least one case', 'cases'))
@@ -352,6 +367,13 @@ def validate_study_plan(plan: Any, registry: StudyCapabilityView = None) -> List
             issues.append(_issue('error', 'invalid_case_request', 'Each case must contain a request object', path + '.request'))
             continue
         if system_type == 'molecular':
+            from .task_input import prepare_molecular_task
+
+            _task_spec, task_errors = prepare_molecular_task(
+                case, refresh=True, deferred_case_ids=seen_case_ids - {case.case_id},
+            )
+            issues.extend(_issue('error', error['code'], error['message'], path + '.request')
+                          for error in task_errors)
             raw_method = case.request.get('method') or 'hf'
             method = capability_registry.canonical_molecular_method(raw_method)
             if not method:
@@ -375,13 +397,23 @@ def validate_study_plan(plan: Any, registry: StudyCapabilityView = None) -> List
                     issues.append(_issue('error', 'invalid_case_model_spec', message, path + '.request.model_hamiltonian.spec'))
                 if solver == 'dmet':
                     from pyscf_agent.providers.libdmet import validate_dmet_model_request
-
-                    dmet_errors, _configuration = validate_dmet_model_request(
-                        model_spec,
-                        _solver_options,
-                    )
+                    provider = (case.request.get('embedding') or {}).get('provider', 'libdmet')
+                    if provider == 'libdmet2':
+                        from pyscf_agent.providers.libdmet2.model_contracts import validate_model_dmet_request
+                        dmet_errors, _configuration = validate_model_dmet_request(model_spec, _solver_options)
+                    elif provider == 'libdmet':
+                        dmet_errors, _configuration = validate_dmet_model_request(model_spec, _solver_options)
+                    else:
+                        dmet_errors = ['Unsupported model DMET provider: ' + str(provider)]
                     for message in dmet_errors:
                         dmet_issue_cases.setdefault(message, []).append(case.case_id)
+                elif solver == size_check.SOLVER_ID:
+                    from pyscf_agent.backend.model_hamiltonian.kuhf import prepare_kuhf_model
+
+                    try:
+                        prepare_kuhf_model(model_spec, _solver_options)
+                    except (ValueError, TypeError) as exc:
+                        issues.append(_issue('error', 'invalid_kuhf_case_request', str(exc), path + '.request'))
                 estimate = estimate_case_cost(case, system_type)
                 if estimate.get('full_diagonalization') and estimate.get('full_diagonalization_supported') is False:
                     issues.append(_issue(

@@ -72,7 +72,7 @@ function syncSavedStudyControls() {
   document.getElementById('saved-study-id').value = saved ? currentSavedStudy.studyId : '';
   if (!saved) {
     stopSavedStudyPolling();
-    setStatus('saved-study-status', 'Draft. Select Build Plan to save a Study.');
+    setStatus('saved-study-status', '');
   }
 }
 
@@ -96,42 +96,65 @@ async function listSavedStudies() {
     const payload = await postJson('/api/study-list', {
       work_dir: executionWorkDir(), execution_target: selectedExecutionTarget(),
     });
-    const select = document.getElementById('saved-study-list');
-    select.replaceChildren(new Option('Select a Study', ''));
-    payload.studies.forEach((study) => {
+    const options = payload.studies.map((study) => {
       const duplicate = payload.studies.filter(item => item.study_id === study.study_id).length > 1;
       const location = duplicate ? ` · ${study.work_dir}` : '';
       const option = new Option(`${study.study_id} · ${study.name || ''} · ${study.status}${location}`, study.study_id);
+      option.dataset.kind = 'study';
       option.dataset.workDir = study.work_dir || executionWorkDir();
-      select.add(option);
+      return option;
     });
-    setStatus('saved-study-status', `${payload.studies.length} saved Studies. Select one to open.`);
+    document.getElementById('saved-study-group').replaceChildren(...options);
+    syncSelectedStudyButton();
+    setStatus('saved-study-status', `${options.length} saved Studies in this work directory.`);
   } catch (error) {
     setStatus('saved-study-status', error.message, 'error');
   }
 }
 
 async function loadReportExamples() {
-  const select = document.getElementById('report-example-select');
+  const group = document.getElementById('report-example-group');
   try {
     const payload = await postJson('/api/study-examples', {});
-    select.replaceChildren(new Option('Select an example', ''));
-    (payload.examples || []).forEach(item => select.add(new Option(item.name, item.study_id)));
+    group.replaceChildren(...(payload.examples || []).map((item) => {
+      const option = new Option(item.name, item.study_id);
+      option.dataset.kind = 'example';
+      return option;
+    }));
     if (!(payload.examples || []).length) {
-      setStatus('report-example-status', 'Report examples are available in the source checkout.');
+      setStatus('saved-study-status', 'Report examples are available in the source checkout.');
     }
   } catch (error) {
-    select.replaceChildren(new Option('Examples unavailable', ''));
-    setStatus('report-example-status', error.message, 'error');
+    group.replaceChildren();
+    setStatus('saved-study-status', error.message, 'error');
   }
 }
 
-async function openReportExample() {
-  const studyId = document.getElementById('report-example-select').value;
+function selectedStudyOption() {
+  const select = document.getElementById('saved-study-select');
+  return select.value && select.selectedOptions ? select.selectedOptions[0] : null;
+}
+
+function syncSelectedStudyButton() {
+  document.getElementById('open-selected-study').disabled = !document.getElementById('saved-study-select').value;
+}
+
+function listSavedStudiesIfShown() {
+  return document.getElementById('saved-studies-panel').open ? listSavedStudies() : Promise.resolve();
+}
+
+async function openSelectedStudy() {
+  const option = selectedStudyOption();
+  if (!option) return;
+  if (option.dataset.kind === 'example') return openReportExample(option.value);
+  return openSavedStudy({studyId: option.value, workDir: option.dataset.workDir});
+}
+
+async function openReportExample(studyId) {
   if (!studyId) return;
-  const button = document.getElementById('open-report-example');
+  const button = document.getElementById('open-selected-study');
   button.disabled = true;
-  setStatus('report-example-status', 'Opening example…');
+  setStatus('saved-study-status', 'Generating example figures from saved results…');
   try {
     await executionTargetsReady;
     const imported = await postJson('/api/study-example-import', {
@@ -140,11 +163,11 @@ async function openReportExample() {
     const opened = await openSavedStudy({studyId: imported.study_id, workDir: imported.work_dir,
       executionTarget: imported.execution_target});
     if (!opened) throw new Error('The example could not be opened. See the Saved Study status.');
-    setStatus('report-example-status', 'Example loaded. Saved results and figures are ready to inspect.');
+    setStatus('saved-study-status', 'Example loaded. Figures were generated from saved results.');
   } catch (error) {
-    setStatus('report-example-status', error.message, 'error');
+    setStatus('saved-study-status', error.message, 'error');
   } finally {
-    button.disabled = !document.getElementById('report-example-select').value;
+    syncSelectedStudyButton();
   }
 }
 
@@ -236,6 +259,7 @@ async function refreshSavedStudy(loaded = null, reconcileCompletedReview = true)
       document.getElementById('dataset-seed-status').textContent = `${plan.cases.length} seed molecules are saved in this Study plan.`;
     }
     if (report) renderReport(report);
+    else invalidateStudyAnalysis();
     // An approved subset is a saved review, not a replacement Study.
     if (pending) {
       // Keep the complete plan and the report object installed by renderReport.
@@ -263,13 +287,14 @@ async function refreshSavedStudy(loaded = null, reconcileCompletedReview = true)
     document.getElementById('collect-saved-study').disabled = !execution.can_collect || Boolean(pending);
     syncStudyStopButton(execution);
     const running = execution.agent && execution.agent.running;
+    if (running) invalidateStudyAnalysis();
     // A retry can finish between reading the report and reading its status.
     // Re-read once when that status confirms the saved review was consumed.
     if (reconcileCompletedReview && pending && !running && execution.study_status
         && !execution.pending_review && execution.agent && execution.agent.finished_at) {
       return await refreshSavedStudy(null, false);
     }
-    if (running || (!pending && ['running', 'interrupted', 'connection_interrupted', 'submission_unknown'].includes(execution.status))) {
+    if (!currentReviewGate && (running || (!pending && ['running', 'interrupted', 'connection_interrupted', 'submission_unknown'].includes(execution.status)))) {
       currentExecution = { studyId: identity.studyId, workDir: identity.workDir,
         executionTarget: identity.executionTarget, mode: saved.mode, savedStudy: true };
       renderExecutionRecovery(execution);
@@ -296,10 +321,12 @@ async function startSavedStudy() {
     return;
   }
   if (!currentSavedStudy || currentReviewGate) return;
+  invalidateStudyAnalysis();
+  snapshotCurrentTaskSession();
   document.getElementById('run-study').disabled = true;
   try {
     const result = await postJson('/api/study-start', savedStudyRequest());
-    setStatus('run-status', result.started ? 'Agent started. You can close this page and reopen the Study from Saved Studies.' : 'Agent is already running.', 'ok');
+    setStatus('run-status', result.started ? 'Agent started. You can close this page and reopen the Study later under "Open a saved Study or example".' : 'Agent is already running.', 'ok');
     await refreshSavedStudy();
   } catch (error) {
     renderReturnedCostReview(error, currentStudyMode() === 'adaptive' ? 'initial' : 'static');

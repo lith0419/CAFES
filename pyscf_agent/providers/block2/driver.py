@@ -10,7 +10,7 @@ from typing import Any, Dict, Optional, Tuple
 from ...backend.electronic_hamiltonian import ElectronicHamiltonian
 from .availability import block2_availability
 from .bond_dimension import apply_bond_dimension_plan, exact_bond_dimension_plan
-from .checkpoint import read_checkpoint_manifest
+from .checkpoint import is_rebuildable_environment_file, read_checkpoint_manifest
 from .config import (
     Block2DMRGConfig,
     MAX_NPDM_ORDER,
@@ -362,6 +362,9 @@ def _prepare_restart_files(
         relative_path = str(item.get('relative_path') or '').strip()
         if not relative_path:
             continue
+        # Older manifests included regenerable sweep environments in the MPS.
+        if is_rebuildable_environment_file(relative_path):
+            continue
         source = source_directory / relative_path
         target = scratch / relative_path
         if not source.is_file():
@@ -689,6 +692,8 @@ def _checkpoint_manifest(
     files = []
     if scratch.exists() and config.save_mps:
         for path in sorted(item for item in scratch.rglob('*') if item.is_file()):
+            if is_rebuildable_environment_file(path.name):
+                continue
             if any(marker in path.name for marker in ('@ENT-SZ', '@ORB-ENT-TMP')):
                 continue
             files.append({

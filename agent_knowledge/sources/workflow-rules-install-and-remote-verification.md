@@ -19,6 +19,36 @@ scientific dependencies while installing `pyscf-agent` only from the wheel.
 Supplying `--wheelhouse` creates a fully isolated offline installation using
 only that dependency bundle.
 
+Optional libDMET2 is a user-built GPL runtime, installed separately from CAFES.
+CAFES wheels, source distributions, release snapshots and offline bundles do not
+include upstream libDMET/libDMET2 sources or runtime wheels. Bridge extras do
+not download or build the runtime. Keep a user-built wheel outside the CAFES
+offline wheelhouse and transfer/install it separately on each execution host.
+
+From a CAFES source checkout, run the repository utility
+`python tools/package_libdmet2_namespace.py --source-root PATH --output DIR`
+against a separately obtained pinned upstream checkout. The builder is not an
+installed `pyscf_agent` module. Install the exact returned `cafes-libdmet2`
+namespace.2 wheel with `pip install --no-deps` using the execution host's Python.
+The wheel uses the true `libdmet2` namespace, preserves upstream source identity,
+license text and per-file copyright/license notices, and declares
+`License-Expression: GPL-3.0-only`. Namespace rewriting does not change upstream
+licensing. It leaves the original checkout and legacy `libdmet` unchanged.
+
+Both namespaces may coexist in one interpreter; use serial numerical execution
+and isolated scratch directories, or separate processes for concurrent runs.
+The provider imports only `libdmet2`. A namespace migration changes installed
+source identity and requires new periodic subspace preparation and review.
+Compatibility evidence covers the documented model and restricted periodic
+HF/IAO+PAO/FCI/CCSD routes, not every upstream solver. The original requirements
+pin older PySCF/NumPy versions and must not replace the agent's tested dependencies.
+
+## Optional Runtime Payload Checks
+
+distribution/check_optional_payloads.py enforces the optional-runtime release policy. Source packaging checks its staged tree; offline scripts check requirements before resolution/download, inspect built/downloaded wheels, and recheck the wheelhouse before installation. Runtime paths, namespace manifests, nested archives and distribution metadata are checked, including renamed wheels. CAFES provider adapters, task examples and documentation remain allowed.
+
+After a formal python -m build, explicitly run python distribution/check_optional_payloads.py on the actual CAFES wheel and sdist before publishing; that build command does not itself run the guard. Unexpected libDMET/libdmet2 payloads fail the check rather than deleting user files. This release-policy check is not a general archive-security scanner or scientific runtime test.
+
 ## Remote Cluster Contract
 
 The remote route is stateless. `SshSlurmExecutor` invokes the installed

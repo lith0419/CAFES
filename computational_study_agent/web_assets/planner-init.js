@@ -12,6 +12,7 @@ document.getElementById('run-study').addEventListener('click', runStudy);
 document.getElementById('stop-saved-study').addEventListener('click', stopSavedStudy);
 document.getElementById('review-gate').addEventListener('click', handleReviewGateAction);
 document.getElementById('analyze-study-results').addEventListener('click', analyzeStudyResults);
+document.getElementById('extract-study-wiki-candidates').addEventListener('click', () => extractStudyWikiCandidates());
 document.getElementById('suggest-plots').addEventListener('click', suggestPostprocessPlots);
 document.getElementById('generate-default-plots').addEventListener('click', () => runPostprocessing([], { inferDefault: true }));
 document.getElementById('generate-selected-plots').addEventListener('click', () => runPostprocessing());
@@ -28,6 +29,10 @@ document.getElementById('study-system').addEventListener('change', handleStudySy
 document.getElementById('planner-template').addEventListener('change', handlePlannerTemplateChange);
 document.getElementById('study-mode').addEventListener('change', handleStudyModeChange);
 document.getElementById('planner-grid-refinement').addEventListener('change', handleGridRefinementChange);
+document.getElementById('lattice-scan-expanded').addEventListener('change', handleLatticeSizeScan);
+['lattice-scan-Lx', 'lattice-scan-Ly'].forEach(id => {
+  document.getElementById(id).addEventListener('change', handleLatticeSizeScan);
+});
 document.getElementById('dataset-seed-file').addEventListener('change', handleDatasetSeedFileChange);
 [
   'dataset-id',
@@ -53,6 +58,7 @@ document.getElementById('open-model-builder').addEventListener('click', openMode
 document.getElementById('preview-model-hamiltonian').addEventListener('click', previewModelHamiltonianStructure);
 [
   'planner-model-solver',
+  'planner-dmet-provider',
   'planner-dmet-execution-mode',
   'planner-dmet-fragment-definition',
   'planner-dmet-impurity-shape',
@@ -65,6 +71,9 @@ document.getElementById('preview-model-hamiltonian').addEventListener('click', p
   'planner-dmet-reference-density',
   'planner-dmet-interacting-bath',
   'planner-dmet-max-iterations',
+  'planner-dmet-mixing',
+  'planner-dmet-seed-bias',
+  'planner-dmet-bath-policy',
   'planner-dmet-energy-tolerance',
   'planner-dmet-density-tolerance',
 ].forEach((id) => {
@@ -107,18 +116,16 @@ const initialTaskSession = createTaskSession({
   inheritWorkDir: true,
 });
 document.getElementById('open-saved-study').addEventListener('click', () => openSavedStudy());
-document.getElementById('report-example-select').addEventListener('change', event => {
-  document.getElementById('open-report-example').disabled = !event.target.value;
-});
-document.getElementById('open-report-example').addEventListener('click', openReportExample);
+document.getElementById('saved-study-select').addEventListener('change', syncSelectedStudyButton);
+document.getElementById('open-selected-study').addEventListener('click', openSelectedStudy);
+// Saved Studies are listed only when the panel is shown, and again when the
+// work directory or execution target that defines the list changes.
+document.getElementById('saved-studies-panel').addEventListener('toggle', listSavedStudiesIfShown);
+document.getElementById('work-dir').addEventListener('change', listSavedStudiesIfShown);
+document.getElementById('execution-target').addEventListener('change', listSavedStudiesIfShown);
 loadReportExamples();
-document.getElementById('refresh-saved-studies').addEventListener('click', listSavedStudies);
 document.getElementById('refresh-saved-study').addEventListener('click', () => refreshSavedStudy());
 document.getElementById('collect-saved-study').addEventListener('click', collectSavedStudy);
-document.getElementById('saved-study-list').addEventListener('change', (event) => {
-  if (event.target.value) openSavedStudy({ studyId: event.target.value,
-    workDir: event.target.selectedOptions[0].dataset.workDir });
-});
 executionTargetsReady.then(() => {
   if (savedStudyLocation && activeTaskSession() === initialTaskSession) {
     return openSavedStudy(savedStudyLocation);

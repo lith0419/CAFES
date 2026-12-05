@@ -20,6 +20,126 @@ from computational_study_agent.wiki_retriever import build_wiki_evidence_pack, l
 
 
 class PlannerLlmAndWikiTests(StudyAgentTestCase):
+    def test_predefined_size_check_can_be_drafted_from_a_periodic_dmet_scan(self):
+        from tests.pyscf_agent.test_libdmet_dmet import _periodic_honeycomb_spec
+
+        model = _periodic_honeycomb_spec(4, 4)
+        seed = {
+            'name': 'production', 'objective': 'Periodic honeycomb DMET',
+            'system_type': 'model_hamiltonian', 'base_model_spec': model,
+            'base_task': {'solver': 'dmet'},
+            'sweep': {'U': [1, 8], 'V': [1]}, 'observables': ['energy'],
+        }
+        preflight = {
+            'name': 'periodic size preflight', 'objective': 'Periodic KUHF lattice-size check',
+            'system_type': 'model_hamiltonian', 'base_model_spec': model,
+            'base_task': {'solver': 'kuhf'}, 'observables': ['energy'],
+            'lattice_size_convergence': {
+                'enabled': True, 'parameter_points': [{'U': 1, 'V': 1}, {'U': 8, 'V': 1}],
+            },
+        }
+
+        def post(_url, body, _headers, _timeout):
+            context = json_loads(body['messages'][1]['content'].encode())
+            schema = context['study_spec_schema']['properties']
+            self.assertIn('lattice_size_convergence', schema)
+            contracts = context['registry_contracts']
+            self.assertIn('kuhf', [row['id'] for row in contracts['model_hamiltonian.solver']])
+            self.assertIn('lattice_size_convergence', [row['id'] for row in contracts['study.policy']])
+            self.assertIn('finite k-mesh convergence', context['wiki_evidence'])
+            self.assertEqual(context['seed_study_spec']['base_task'], {'solver': 'dmet'})
+            return {'choices': [{'message': {'parsed': preflight}}]}
+
+        with unittest.mock.patch.dict('os.environ', {
+            'PYSCF_AGENT_LLM_BASE_URL': 'https://periodic-size-check.test/v1',
+            'PYSCF_AGENT_LLM_MODEL': 'test',
+        }):
+            draft = build_study_spec_from_goal(
+                'Check finite k-mesh convergence with periodic KUHF before the periodic DMET scan.',
+                seed_spec=seed, http_post=post,
+            )
+        self.assertTrue(draft['lattice_size_convergence']['enabled'])
+        self.assertEqual(
+            draft['lattice_size_convergence']['parameter_points'],
+            preflight['lattice_size_convergence']['parameter_points'],
+        )
+        self.assertFalse(draft.get('sweep'))
+
+    def test_libdmet2_translated_v_prompt_retains_provider_and_shared_constraints(self):
+        from tests.pyscf_agent.test_libdmet_dmet import _periodic_honeycomb_spec
+
+        seed = {
+            'name': 'libdmet2-translated-v', 'objective': 'Scan U and V with translated DMET',
+            'system_type': 'model_hamiltonian',
+            'base_model_spec': _periodic_honeycomb_spec(4, 4),
+            'base_task': {'embedding': {'provider': 'libdmet2'},
+                          'solver': {'name': 'dmet', 'options': {
+                              'execution_mode': 'translational', 'interacting_bath': False,
+                              'impurity_shape': [1, 2],
+                          }}},
+            'sweep': {'U': [2, 4], 'V': [0.5, 1]}, 'observables': ['energy'],
+        }
+
+        def post(_url, body, _headers, _timeout):
+            context = json_loads(body['messages'][1]['content'].encode())
+            evidence = context['wiki_evidence']
+            self.assertIn('[Wiki Page: LibDMET2 Model DMET Workflow]', evidence)
+            self.assertIn('share the full registered libdmet Hubbard request contract', evidence)
+            self.assertIn('embedding.provider=libdmet2', evidence)
+            self.assertIn('translation-equivalent Builder U+V', evidence)
+            self.assertIn('interacting_bath=false', evidence)
+            self.assertIn('Interacting-bath V', evidence)
+            self.assertIn('Omitted mode retains finite_graph for nonzero V', evidence)
+            self.assertNotIn('no_intersite_interaction', evidence)
+            self.assertEqual(context['seed_study_spec']['base_task'], seed['base_task'])
+            return {'choices': [{'message': {'parsed': seed}}]}
+
+        with unittest.mock.patch.dict('os.environ', {
+            'PYSCF_AGENT_LLM_BASE_URL': 'https://libdmet2-translated-v.test/v1',
+            'PYSCF_AGENT_LLM_MODEL': 'test',
+        }):
+            draft = build_study_spec_from_goal(
+                'Keep translational DMET and a noninteracting bath; scan U and V.',
+                seed_spec=seed, http_post=post,
+            )
+        self.assertEqual(draft['base_task'], seed['base_task'])
+
+    def test_translated_v_prompt_uses_current_registry_and_published_wiki(self):
+        from tests.pyscf_agent.test_libdmet_dmet import _periodic_honeycomb_spec
+
+        seed = {
+            'name': 'translated-v', 'objective': 'Scan U and V with translated DMET',
+            'system_type': 'model_hamiltonian',
+            'base_model_spec': _periodic_honeycomb_spec(4, 4),
+            'base_task': {'solver': {'name': 'dmet', 'options': {
+                'execution_mode': 'translational', 'interacting_bath': False,
+                'impurity_shape': [1, 2],
+            }}}, 'sweep': {'U': [2, 4], 'V': [0.5, 1]}, 'observables': ['energy'],
+        }
+
+        def post(_url, body, _headers, _timeout):
+            context = json_loads(body['messages'][1]['content'].encode())
+            evidence = context['wiki_evidence']
+            self.assertIn('translation-equivalent Builder U+V', evidence)
+            self.assertIn('interacting_bath=false', evidence)
+            self.assertNotIn('no_intersite_interaction', evidence)
+            self.assertNotIn('DMET with intersite V requires', evidence)
+            contracts = json_dumps_text(context['registry_contracts']).decode()
+            self.assertIn('Omitted mode retains finite_graph for nonzero V', contracts)
+            self.assertIn('Preserve an explicitly selected DMET execution_mode', body['messages'][0]['content'])
+            self.assertEqual(context['seed_study_spec']['base_task'], seed['base_task'])
+            return {'choices': [{'message': {'parsed': seed}}]}
+
+        with unittest.mock.patch.dict('os.environ', {
+            'PYSCF_AGENT_LLM_BASE_URL': 'https://translated-v.test/v1',
+            'PYSCF_AGENT_LLM_MODEL': 'test',
+        }):
+            draft = build_study_spec_from_goal(
+                'Keep translational DMET and a noninteracting bath; scan U and V.',
+                seed_spec=seed, http_post=post,
+            )
+        self.assertEqual(draft['base_task'], seed['base_task'])
+
     def test_gateway_unavailable_response_format_falls_back_and_returns_full_plan(self):
         from pyscf_agent.request_builder.constants import _STRUCTURED_OUTPUT_SUPPORT
         from pyscf_agent.request_builder.llm import LLMHTTPError
@@ -695,7 +815,7 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
                         'geometry': 'N 0 0 0; N 0 0 $(bond_factor * 1.09768)',
                         'basis': 'sto-3g',
                         'method': 'hf',
-                        'reference': 'rhf',
+                        'restricted': True,
                         'charge': 0,
                         'spin': 0,
                     },
@@ -1352,3 +1472,47 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
             solver_support,
         )
         self.assertIn('keep the top-level solver as `dmet`', solver_support)
+
+
+class PlannerWikiRetrievalSwitchTests(StudyAgentTestCase):
+    """The planner's wiki retrieval can be switched off for ablation studies."""
+
+    seed = {'name': 'test', 'objective': 'test', 'system_type': 'molecular',
+            'base_task': {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g'},
+            'observables': ['energy']}
+
+    def _plan(self, top_k):
+        from computational_study_agent.llm_planner import build_study_spec_from_goal_with_evidence
+        from pyscf_agent.request_builder.constants import _STRUCTURED_OUTPUT_SUPPORT
+        post = unittest.mock.Mock(return_value={'choices': [{'message': {'parsed': self.seed}}]})
+        env = {'PYSCF_AGENT_LLM_BASE_URL': 'https://switch.test/v1', 'PYSCF_AGENT_LLM_MODEL': 'test',
+               'PYSCF_AGENT_LLM_STRUCTURED_OUTPUT': 'false'}
+        if top_k is not None:
+            env['PYSCF_AGENT_PLANNER_WIKI_TOP_K'] = top_k
+        with unittest.mock.patch.dict('os.environ', env), \
+                unittest.mock.patch.dict(_STRUCTURED_OUTPUT_SUPPORT, {}, clear=True):
+            result = build_study_spec_from_goal_with_evidence('N2 dissociation curve with DMRG reference', http_post=post)
+        import json
+        prompt = json.dumps(post.call_args.args[1])
+        return result, prompt
+
+    def test_default_retrieves_wiki_pages(self):
+        result, prompt = self._plan(None)
+        self.assertTrue(result['wiki_evidence']['pages'])
+        self.assertNotIn('No local wiki rules were retrieved.', prompt)
+
+    def test_zero_disables_retrieval_and_says_so_in_prompt(self):
+        result, prompt = self._plan('0')
+        self.assertEqual(result['wiki_evidence']['pages'], [])
+        self.assertIn('No local wiki rules were retrieved.', prompt)
+
+    def test_invalid_value_is_rejected(self):
+        from computational_study_agent.llm_planner import planner_wiki_top_k
+        for value in ('-1', 'all'):
+            with self.subTest(value=value), unittest.mock.patch.dict(
+                    'os.environ', {'PYSCF_AGENT_PLANNER_WIKI_TOP_K': value}):
+                with self.assertRaises(ValueError):
+                    planner_wiki_top_k()
+
+    def test_evidence_pack_with_zero_pages_is_empty(self):
+        self.assertEqual(build_wiki_evidence_pack('DMET honeycomb', top_k=0)['pages'], [])

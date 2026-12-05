@@ -1,0 +1,1740 @@
+{
+  "source": {
+    "figure": "Figure S5",
+    "figure_data_sha256": "a85eea7328891460b5bb9f52588d390c9fc7a6d54a66e6c9edc940227d75f9a7",
+    "protocol_sha256": "440c15a62308bb7d52099529b753928722d908ee4d75d1216bcc67e23ed5bd1f",
+    "archived_solver_sha256": "a86ba4d84e37cbff4e60a8c3fbb3a6347fb6802cac7339268b183194bffa5537"
+  },
+  "verification_tolerances": {
+    "energy_per_site": 5e-09,
+    "mean_double_occupancy": 5e-08,
+    "absolute_charge_imbalance": 5e-08,
+    "absolute_staggered_magnetization": 5e-08
+  },
+  "reference_size": [
+    64,
+    64
+  ],
+  "square_candidates": [
+    [
+      16,
+      16
+    ],
+    [
+      64,
+      64
+    ]
+  ],
+  "expected_common_square": [
+    16,
+    16
+  ],
+  "archived_groups": [
+    {
+      "U": 1,
+      "V": 1,
+      "seed": "af",
+      "cases": [
+        {
+          "size": [
+            2,
+            64
+          ],
+          "energy_per_site": -0.022061309767940296,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 4.440892098500626e-16,
+          "absolute_staggered_magnetization": 1.942890293094024e-16,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            4,
+            64
+          ],
+          "energy_per_site": -0.03883075941119407,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 1.2212453270876722e-15,
+          "absolute_staggered_magnetization": 4.0023540037736893e-14,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            8,
+            64
+          ],
+          "energy_per_site": -0.03158528654043047,
+          "mean_double_occupancy": 0.24999999999999997,
+          "absolute_charge_imbalance": 1.1102230246251565e-16,
+          "absolute_staggered_magnetization": 8.343326030058051e-14,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            12,
+            64
+          ],
+          "energy_per_site": -0.0308197196024802,
+          "mean_double_occupancy": 0.24999999999999994,
+          "absolute_charge_imbalance": 6.472600233564663e-14,
+          "absolute_staggered_magnetization": 6.514233596988106e-14,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            2
+          ],
+          "energy_per_site": -0.022060865807199903,
+          "mean_double_occupancy": 0.24999999999999994,
+          "absolute_charge_imbalance": 1.2101430968414206e-14,
+          "absolute_staggered_magnetization": 9.43689570931383e-16,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            4
+          ],
+          "energy_per_site": -0.03881223647207177,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 4.884981308350689e-15,
+          "absolute_staggered_magnetization": 3.8441472227646045e-14,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            8
+          ],
+          "energy_per_site": -0.03154716625934051,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 9.547918011776346e-15,
+          "absolute_staggered_magnetization": 6.120104423246175e-14,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            12
+          ],
+          "energy_per_site": -0.031086695401360664,
+          "mean_double_occupancy": 0.24999999999999994,
+          "absolute_charge_imbalance": 6.5503158452884236e-15,
+          "absolute_staggered_magnetization": 2.836264556549395e-11,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            16
+          ],
+          "energy_per_site": -0.03142549675486328,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 2.7755575615628914e-17,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            24
+          ],
+          "energy_per_site": -0.031305981983980935,
+          "mean_double_occupancy": 0.24999999999999994,
+          "absolute_charge_imbalance": 1.9373391779708982e-14,
+          "absolute_staggered_magnetization": 3.5723368707607506e-12,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            32
+          ],
+          "energy_per_site": -0.0312954275966979,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 1.4271916981556387e-13,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            48
+          ],
+          "energy_per_site": -0.031305172957411864,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 5.551115123125783e-17,
+          "absolute_staggered_magnetization": 1.2145839889399213e-13,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            64
+          ],
+          "energy_per_site": -0.031304235092874055,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 2.220446049250313e-16,
+          "absolute_staggered_magnetization": 1.199873533863638e-13,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            24,
+            64
+          ],
+          "energy_per_site": -0.03116726872550557,
+          "mean_double_occupancy": 0.24999999999999994,
+          "absolute_charge_imbalance": 2.220446049250313e-16,
+          "absolute_staggered_magnetization": 3.608224830031759e-16,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            32,
+            64
+          ],
+          "energy_per_site": -0.0312183440258631,
+          "mean_double_occupancy": 0.24999999999999994,
+          "absolute_charge_imbalance": 2.3314683517128287e-15,
+          "absolute_staggered_magnetization": 1.540712002423561e-13,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            48,
+            64
+          ],
+          "energy_per_site": -0.031208211556486454,
+          "mean_double_occupancy": 0.24999999999999992,
+          "absolute_charge_imbalance": 3.885780586188048e-16,
+          "absolute_staggered_magnetization": 6.637190796965342e-13,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            64,
+            64
+          ],
+          "energy_per_site": -0.031213144932291215,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 7.194245199571014e-13,
+          "final_state": "near-unordered",
+          "converged": true
+        }
+      ]
+    },
+    {
+      "U": 1,
+      "V": 1,
+      "seed": "cdw",
+      "cases": [
+        {
+          "size": [
+            2,
+            64
+          ],
+          "energy_per_site": -0.14666940292085417,
+          "mean_double_occupancy": 0.37648609465801697,
+          "absolute_charge_imbalance": 0.7112976723089081,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            4,
+            64
+          ],
+          "energy_per_site": -0.1623084907229957,
+          "mean_double_occupancy": 0.37083037314486395,
+          "absolute_charge_imbalance": 0.6952132712912291,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            8,
+            64
+          ],
+          "energy_per_site": -0.1621559663552785,
+          "mean_double_occupancy": 0.3711486298581505,
+          "absolute_charge_imbalance": 0.696128234905468,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            12,
+            64
+          ],
+          "energy_per_site": -0.16215609052202162,
+          "mean_double_occupancy": 0.3711481110254639,
+          "absolute_charge_imbalance": 0.6961267442799881,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            2
+          ],
+          "energy_per_site": -0.14666940284029195,
+          "mean_double_occupancy": 0.3764860950375334,
+          "absolute_charge_imbalance": 0.7112976733760161,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            4
+          ],
+          "energy_per_site": -0.16230849062418384,
+          "mean_double_occupancy": 0.3708303736977084,
+          "absolute_charge_imbalance": 0.6952132728816626,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            8
+          ],
+          "energy_per_site": -0.16215596625965034,
+          "mean_double_occupancy": 0.3711486303545302,
+          "absolute_charge_imbalance": 0.6961282363315828,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            12
+          ],
+          "energy_per_site": -0.1621560905211039,
+          "mean_double_occupancy": 0.3711481110435536,
+          "absolute_charge_imbalance": 0.6961267443319605,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            16
+          ],
+          "energy_per_site": -0.16215609034456668,
+          "mean_double_occupancy": 0.3711481121240432,
+          "absolute_charge_imbalance": 0.6961267474362489,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            24
+          ],
+          "energy_per_site": -0.16215609034519862,
+          "mean_double_occupancy": 0.37114811211895554,
+          "absolute_charge_imbalance": 0.6961267474216324,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            32
+          ],
+          "energy_per_site": -0.16215609034519707,
+          "mean_double_occupancy": 0.3711481121189554,
+          "absolute_charge_imbalance": 0.6961267474216327,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            48
+          ],
+          "energy_per_site": -0.1621560903452106,
+          "mean_double_occupancy": 0.37114811211895704,
+          "absolute_charge_imbalance": 0.6961267474216347,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            64
+          ],
+          "energy_per_site": -0.16215609034520795,
+          "mean_double_occupancy": 0.3711481121189574,
+          "absolute_charge_imbalance": 0.696126747421635,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            24,
+            64
+          ],
+          "energy_per_site": -0.16215609034551526,
+          "mean_double_occupancy": 0.3711481121164137,
+          "absolute_charge_imbalance": 0.6961267474143278,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            32,
+            64
+          ],
+          "energy_per_site": -0.1621560903455228,
+          "mean_double_occupancy": 0.3711481121164115,
+          "absolute_charge_imbalance": 0.6961267474143261,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            48,
+            64
+          ],
+          "energy_per_site": -0.16215609034550948,
+          "mean_double_occupancy": 0.3711481121164092,
+          "absolute_charge_imbalance": 0.6961267474143225,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            64,
+            64
+          ],
+          "energy_per_site": -0.16215609034549594,
+          "mean_double_occupancy": 0.3711481121164132,
+          "absolute_charge_imbalance": 0.6961267474143261,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        }
+      ]
+    },
+    {
+      "U": 8,
+      "V": 1,
+      "seed": "af",
+      "cases": [
+        {
+          "size": [
+            2,
+            64
+          ],
+          "energy_per_site": 1.0945418389827624,
+          "mean_double_occupancy": 0.05185550225610182,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.8902684937565719,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            4,
+            64
+          ],
+          "energy_per_site": 1.0895865578541475,
+          "mean_double_occupancy": 0.05362917124175574,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.8862749658164658,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            8,
+            64
+          ],
+          "energy_per_site": 1.089583781810965,
+          "mean_double_occupancy": 0.0536300649939435,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.8862729489408052,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            12,
+            64
+          ],
+          "energy_per_site": 1.0895837818766776,
+          "mean_double_occupancy": 0.05363006486705266,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.8862729492271499,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            2
+          ],
+          "energy_per_site": 1.0945418389827632,
+          "mean_double_occupancy": 0.05185550225610089,
+          "absolute_charge_imbalance": 5.551115123125783e-17,
+          "absolute_staggered_magnetization": 0.8902684937565719,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            4
+          ],
+          "energy_per_site": 1.0895865578541424,
+          "mean_double_occupancy": 0.053629171241758394,
+          "absolute_charge_imbalance": 1.1102230246251565e-16,
+          "absolute_staggered_magnetization": 0.8862749658164599,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            8
+          ],
+          "energy_per_site": 1.0895837818109593,
+          "mean_double_occupancy": 0.05363006499187377,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.8862729489454733,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            12
+          ],
+          "energy_per_site": 1.089583781876661,
+          "mean_double_occupancy": 0.05363006486498351,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.8862729492318185,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            16
+          ],
+          "energy_per_site": 1.0895837818766654,
+          "mean_double_occupancy": 0.053630064864986726,
+          "absolute_charge_imbalance": 5.551115123125783e-17,
+          "absolute_staggered_magnetization": 0.8862729492318113,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            24
+          ],
+          "energy_per_site": 1.0895837818766734,
+          "mean_double_occupancy": 0.05363006486498643,
+          "absolute_charge_imbalance": 1.1102230246251565e-16,
+          "absolute_staggered_magnetization": 0.8862729492318125,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            32
+          ],
+          "energy_per_site": 1.089583781876661,
+          "mean_double_occupancy": 0.053630064867056085,
+          "absolute_charge_imbalance": 1.1102230246251565e-16,
+          "absolute_staggered_magnetization": 0.8862729492271446,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            48
+          ],
+          "energy_per_site": 1.0895837818766732,
+          "mean_double_occupancy": 0.05363006486705599,
+          "absolute_charge_imbalance": 5.551115123125783e-17,
+          "absolute_staggered_magnetization": 0.8862729492271413,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            64
+          ],
+          "energy_per_site": 1.0895837818766654,
+          "mean_double_occupancy": 0.053630064868094005,
+          "absolute_charge_imbalance": 5.551115123125783e-17,
+          "absolute_staggered_magnetization": 0.8862729492247976,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            24,
+            64
+          ],
+          "energy_per_site": 1.0895837818766696,
+          "mean_double_occupancy": 0.05363006486809416,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.8862729492248,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            32,
+            64
+          ],
+          "energy_per_site": 1.0895837818766383,
+          "mean_double_occupancy": 0.053630064868718214,
+          "absolute_charge_imbalance": 1.1102230246251565e-16,
+          "absolute_staggered_magnetization": 0.8862729492233885,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            48,
+            64
+          ],
+          "energy_per_site": 1.0895837818766814,
+          "mean_double_occupancy": 0.05363006486913434,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.8862729492224485,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            64,
+            64
+          ],
+          "energy_per_site": 1.0895837818767002,
+          "mean_double_occupancy": 0.05363006487122084,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.8862729492177348,
+          "final_state": "AF-like",
+          "converged": true
+        }
+      ]
+    },
+    {
+      "U": 8,
+      "V": 1,
+      "seed": "cdw",
+      "cases": [
+        {
+          "size": [
+            2,
+            64
+          ],
+          "energy_per_site": 1.7279386902320524,
+          "mean_double_occupancy": 0.24999999999999994,
+          "absolute_charge_imbalance": 1.9018120411828932e-13,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            4,
+            64
+          ],
+          "energy_per_site": 1.7111692405887953,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            8,
+            64
+          ],
+          "energy_per_site": 1.7184147134595742,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 9.192646643896296e-14,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            12,
+            64
+          ],
+          "energy_per_site": 1.7191802803975147,
+          "mean_double_occupancy": 0.24999999999999992,
+          "absolute_charge_imbalance": 6.724565349003342e-12,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            2
+          ],
+          "energy_per_site": 1.7279391341927999,
+          "mean_double_occupancy": 0.24999999999999997,
+          "absolute_charge_imbalance": 2.087774397807607e-13,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            4
+          ],
+          "energy_per_site": 1.7111877635279307,
+          "mean_double_occupancy": 0.24999999999999997,
+          "absolute_charge_imbalance": 3.291811268013589e-14,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            8
+          ],
+          "energy_per_site": 1.7184528337406588,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 2.042810365310288e-13,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            12
+          ],
+          "energy_per_site": 1.7189133045986427,
+          "mean_double_occupancy": 0.24999999999999992,
+          "absolute_charge_imbalance": 3.0843660958623786e-12,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            16
+          ],
+          "energy_per_site": 1.7185745032451438,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 2.0605739337042905e-13,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            24
+          ],
+          "energy_per_site": 1.7186940180160224,
+          "mean_double_occupancy": 0.24999999999999994,
+          "absolute_charge_imbalance": 6.833422716567839e-13,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            32
+          ],
+          "energy_per_site": 1.7187045724033,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 1.2472245458639009e-12,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            48
+          ],
+          "energy_per_site": 1.7186948270425717,
+          "mean_double_occupancy": 0.2499999999999999,
+          "absolute_charge_imbalance": 1.4210854715202004e-14,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            64
+          ],
+          "energy_per_site": 1.7186957649071364,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 4.9960036108132044e-14,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            24,
+            64
+          ],
+          "energy_per_site": 1.7188327312744949,
+          "mean_double_occupancy": 0.2499999999999999,
+          "absolute_charge_imbalance": 4.263256414560601e-13,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            32,
+            64
+          ],
+          "energy_per_site": 1.7187816559741078,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 2.220446049250313e-15,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            48,
+            64
+          ],
+          "energy_per_site": 1.7187917884435138,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 6.66355859380019e-13,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            64,
+            64
+          ],
+          "energy_per_site": 1.7187868550677292,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "near-unordered",
+          "converged": true
+        }
+      ]
+    },
+    {
+      "U": 2,
+      "V": 6,
+      "seed": "af",
+      "cases": [
+        {
+          "size": [
+            2,
+            64
+          ],
+          "energy_per_site": 6.677812974195321,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 2.7700508553607506e-11,
+          "absolute_staggered_magnetization": 1.3069267890131187e-11,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            4,
+            64
+          ],
+          "energy_per_site": 6.6685357497996804,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 5.874689623652785e-11,
+          "absolute_staggered_magnetization": 3.13915560212763e-14,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            8,
+            64
+          ],
+          "energy_per_site": 6.684804149581451,
+          "mean_double_occupancy": 0.25000000000000006,
+          "absolute_charge_imbalance": 1.4335532760867409e-11,
+          "absolute_staggered_magnetization": 3.4833247397614286e-14,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            12,
+            64
+          ],
+          "energy_per_site": 6.6865175129814975,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 5.966671601242979e-12,
+          "absolute_staggered_magnetization": 2.478572902475662e-14,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            2
+          ],
+          "energy_per_site": 6.677828973966848,
+          "mean_double_occupancy": 0.25000000000000006,
+          "absolute_charge_imbalance": 1.3360867967548984e-10,
+          "absolute_staggered_magnetization": 7.685518887967646e-14,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            4
+          ],
+          "energy_per_site": 6.668551436370601,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 7.824690895219533e-11,
+          "absolute_staggered_magnetization": 1.1640688413194766e-13,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            8
+          ],
+          "energy_per_site": 6.684877956417285,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 5.95665738956086e-11,
+          "absolute_staggered_magnetization": 9.4840801878604e-14,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            12
+          ],
+          "energy_per_site": 6.685925824687011,
+          "mean_double_occupancy": 0.24999999999999994,
+          "absolute_charge_imbalance": 8.765210779415611e-14,
+          "absolute_staggered_magnetization": 2.784550368062355e-12,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            16
+          ],
+          "energy_per_site": 6.685285602673043,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 8.533795892162743e-11,
+          "absolute_staggered_magnetization": 1.1102230246251565e-16,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            24
+          ],
+          "energy_per_site": 6.685518486417644,
+          "mean_double_occupancy": 0.2499999999999999,
+          "absolute_charge_imbalance": 2.4424906541753444e-15,
+          "absolute_staggered_magnetization": 6.281086761816823e-14,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            32
+          ],
+          "energy_per_site": 6.685538439166341,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 8.715250743307479e-12,
+          "absolute_staggered_magnetization": 9.850453785986701e-14,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            48
+          ],
+          "energy_per_site": 6.685521581200724,
+          "mean_double_occupancy": 0.25,
+          "absolute_charge_imbalance": 4.440892098500626e-16,
+          "absolute_staggered_magnetization": 2.6059709945513987e-13,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            64
+          ],
+          "energy_per_site": 6.685523083310173,
+          "mean_double_occupancy": 0.24999999999999994,
+          "absolute_charge_imbalance": 1.1102230246251565e-16,
+          "absolute_staggered_magnetization": 2.0913826226376386e-13,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            24,
+            64
+          ],
+          "energy_per_site": 6.685811349969945,
+          "mean_double_occupancy": 0.2499999999999999,
+          "absolute_charge_imbalance": 7.534567414424487e-11,
+          "absolute_staggered_magnetization": 1.1102230246251565e-16,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            32,
+            64
+          ],
+          "energy_per_site": 6.685707273931417,
+          "mean_double_occupancy": 0.24999999999999997,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 1.2861933740282439e-13,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            48,
+            64
+          ],
+          "energy_per_site": 6.685728505487069,
+          "mean_double_occupancy": 0.24999999999999997,
+          "absolute_charge_imbalance": 6.785072503845413e-12,
+          "absolute_staggered_magnetization": 1.8490764475131982e-13,
+          "final_state": "near-unordered",
+          "converged": true
+        },
+        {
+          "size": [
+            64,
+            64
+          ],
+          "energy_per_site": 6.685718681163706,
+          "mean_double_occupancy": 0.24999999999999994,
+          "absolute_charge_imbalance": 1.4089618360912937e-11,
+          "absolute_staggered_magnetization": 4.637373818283663e-12,
+          "final_state": "near-unordered",
+          "converged": true
+        }
+      ]
+    },
+    {
+      "U": 2,
+      "V": 6,
+      "seed": "cdw",
+      "cases": [
+        {
+          "size": [
+            2,
+            64
+          ],
+          "energy_per_site": 0.8932950048360986,
+          "mean_double_occupancy": 0.4962227676402978,
+          "absolute_charge_imbalance": 0.9924167826881982,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            4,
+            64
+          ],
+          "energy_per_site": 0.8931866421343524,
+          "mean_double_occupancy": 0.4962106550036638,
+          "absolute_charge_imbalance": 0.9923923720054774,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            8,
+            64
+          ],
+          "energy_per_site": 0.8931866413042397,
+          "mean_double_occupancy": 0.49621065479598836,
+          "absolute_charge_imbalance": 0.992392371586939,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            12,
+            64
+          ],
+          "energy_per_site": 0.89318664130425,
+          "mean_double_occupancy": 0.4962106547959878,
+          "absolute_charge_imbalance": 0.9923923715869385,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            2
+          ],
+          "energy_per_site": 0.8932950048360985,
+          "mean_double_occupancy": 0.4962227676402995,
+          "absolute_charge_imbalance": 0.9924167826881999,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            4
+          ],
+          "energy_per_site": 0.8931866421343505,
+          "mean_double_occupancy": 0.496210655003665,
+          "absolute_charge_imbalance": 0.9923923720054785,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            8
+          ],
+          "energy_per_site": 0.8931866413042477,
+          "mean_double_occupancy": 0.49621065479598603,
+          "absolute_charge_imbalance": 0.9923923715869367,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            12
+          ],
+          "energy_per_site": 0.8931866413042499,
+          "mean_double_occupancy": 0.4962106547959859,
+          "absolute_charge_imbalance": 0.9923923715869366,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            16
+          ],
+          "energy_per_site": 0.893186641304246,
+          "mean_double_occupancy": 0.4962106547959855,
+          "absolute_charge_imbalance": 0.9923923715869362,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            24
+          ],
+          "energy_per_site": 0.8931866413042423,
+          "mean_double_occupancy": 0.49621065479598514,
+          "absolute_charge_imbalance": 0.9923923715869358,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            32
+          ],
+          "energy_per_site": 0.8931866413042444,
+          "mean_double_occupancy": 0.4962106547959876,
+          "absolute_charge_imbalance": 0.9923923715869383,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            48
+          ],
+          "energy_per_site": 0.8931866413042494,
+          "mean_double_occupancy": 0.4962106547959899,
+          "absolute_charge_imbalance": 0.9923923715869406,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            64
+          ],
+          "energy_per_site": 0.893186641304249,
+          "mean_double_occupancy": 0.4962106547959879,
+          "absolute_charge_imbalance": 0.9923923715869386,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            24,
+            64
+          ],
+          "energy_per_site": 0.8931866413042455,
+          "mean_double_occupancy": 0.4962106547959859,
+          "absolute_charge_imbalance": 0.9923923715869366,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            32,
+            64
+          ],
+          "energy_per_site": 0.8931866413042437,
+          "mean_double_occupancy": 0.496210654795988,
+          "absolute_charge_imbalance": 0.9923923715869387,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            48,
+            64
+          ],
+          "energy_per_site": 0.8931866413042352,
+          "mean_double_occupancy": 0.4962106547959846,
+          "absolute_charge_imbalance": 0.9923923715869353,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            64,
+            64
+          ],
+          "energy_per_site": 0.8931866413042218,
+          "mean_double_occupancy": 0.49621065479598825,
+          "absolute_charge_imbalance": 0.9923923715869389,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        }
+      ]
+    },
+    {
+      "U": 6,
+      "V": 2,
+      "seed": "af",
+      "cases": [
+        {
+          "size": [
+            2,
+            64
+          ],
+          "energy_per_site": 2.3647962418162223,
+          "mean_double_occupancy": 0.11638477519696541,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.731068327321146,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            4,
+            64
+          ],
+          "energy_per_site": 2.3482225474450305,
+          "mean_double_occupancy": 0.12222074187759123,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.7149244942577011,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            8,
+            64
+          ],
+          "energy_per_site": 2.34834815168045,
+          "mean_double_occupancy": 0.12196522086676663,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.7156389568301424,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            12,
+            64
+          ],
+          "energy_per_site": 2.348348079958808,
+          "mean_double_occupancy": 0.1219655189557112,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.715638123758896,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            2
+          ],
+          "energy_per_site": 2.364796241865583,
+          "mean_double_occupancy": 0.11638477496898508,
+          "absolute_charge_imbalance": 1.1102230246251565e-16,
+          "absolute_staggered_magnetization": 0.7310683279448373,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            4
+          ],
+          "energy_per_site": 2.3482225474926723,
+          "mean_double_occupancy": 0.12222074163874316,
+          "absolute_charge_imbalance": 5.551115123125783e-17,
+          "absolute_staggered_magnetization": 0.7149244949258813,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            8
+          ],
+          "energy_per_site": 2.3483481517283407,
+          "mean_double_occupancy": 0.12196522063342735,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.7156389574822564,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            12
+          ],
+          "energy_per_site": 2.34834807995829,
+          "mean_double_occupancy": 0.12196551895348529,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.7156381237651184,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            16
+          ],
+          "energy_per_site": 2.348348080031231,
+          "mean_double_occupancy": 0.12196551849986094,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.7156381250328666,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            24
+          ],
+          "energy_per_site": 2.348348080031065,
+          "mean_double_occupancy": 0.12196551850140311,
+          "absolute_charge_imbalance": 2.220446049250313e-16,
+          "absolute_staggered_magnetization": 0.7156381250285551,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            32
+          ],
+          "energy_per_site": 2.3483480800310703,
+          "mean_double_occupancy": 0.12196551850140291,
+          "absolute_charge_imbalance": 5.551115123125783e-17,
+          "absolute_staggered_magnetization": 0.7156381250285555,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            48
+          ],
+          "energy_per_site": 2.348348080031048,
+          "mean_double_occupancy": 0.12196551850140316,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.7156381250285577,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            64
+          ],
+          "energy_per_site": 2.3483480800310805,
+          "mean_double_occupancy": 0.12196551850140276,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.715638125028557,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            24,
+            64
+          ],
+          "energy_per_site": 2.348348080030986,
+          "mean_double_occupancy": 0.12196551850217394,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.7156381250264036,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            32,
+            64
+          ],
+          "energy_per_site": 2.348348080031008,
+          "mean_double_occupancy": 0.12196551850217299,
+          "absolute_charge_imbalance": 0.0,
+          "absolute_staggered_magnetization": 0.7156381250263985,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            48,
+            64
+          ],
+          "energy_per_site": 2.348348080030994,
+          "mean_double_occupancy": 0.12196551850217376,
+          "absolute_charge_imbalance": 1.1102230246251565e-16,
+          "absolute_staggered_magnetization": 0.715638125026401,
+          "final_state": "AF-like",
+          "converged": true
+        },
+        {
+          "size": [
+            64,
+            64
+          ],
+          "energy_per_site": 2.348348080030931,
+          "mean_double_occupancy": 0.12196551850217421,
+          "absolute_charge_imbalance": 5.551115123125783e-17,
+          "absolute_staggered_magnetization": 0.7156381250264006,
+          "final_state": "AF-like",
+          "converged": true
+        }
+      ]
+    },
+    {
+      "U": 6,
+      "V": 2,
+      "seed": "cdw",
+      "cases": [
+        {
+          "size": [
+            2,
+            64
+          ],
+          "energy_per_site": 2.364796241816239,
+          "mean_double_occupancy": 0.38361522480305826,
+          "absolute_charge_imbalance": 0.7310683273212116,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            4,
+            64
+          ],
+          "energy_per_site": 2.34822254744503,
+          "mean_double_occupancy": 0.3777792581224061,
+          "absolute_charge_imbalance": 0.7149244942577011,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            8,
+            64
+          ],
+          "energy_per_site": 2.34834815168045,
+          "mean_double_occupancy": 0.37803477913323386,
+          "absolute_charge_imbalance": 0.7156389568301424,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            12,
+            64
+          ],
+          "energy_per_site": 2.348348079958808,
+          "mean_double_occupancy": 0.37803448104428766,
+          "absolute_charge_imbalance": 0.7156381237588961,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            2
+          ],
+          "energy_per_site": 2.364796241865581,
+          "mean_double_occupancy": 0.3836152250309843,
+          "absolute_charge_imbalance": 0.7310683279447534,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            4
+          ],
+          "energy_per_site": 2.3482225474926794,
+          "mean_double_occupancy": 0.3777792583668003,
+          "absolute_charge_imbalance": 0.7149244949413895,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            8
+          ],
+          "energy_per_site": 2.3483481517283487,
+          "mean_double_occupancy": 0.37803477936038454,
+          "absolute_charge_imbalance": 0.715638957464962,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            12
+          ],
+          "energy_per_site": 2.3483480799582894,
+          "mean_double_occupancy": 0.3780344810465148,
+          "absolute_charge_imbalance": 0.7156381237651186,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            16
+          ],
+          "energy_per_site": 2.348348080031231,
+          "mean_double_occupancy": 0.37803448150013935,
+          "absolute_charge_imbalance": 0.7156381250328665,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            24
+          ],
+          "energy_per_site": 2.348348080031063,
+          "mean_double_occupancy": 0.378034481498596,
+          "absolute_charge_imbalance": 0.715638125028555,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            32
+          ],
+          "energy_per_site": 2.3483480800310708,
+          "mean_double_occupancy": 0.3780344814985961,
+          "absolute_charge_imbalance": 0.7156381250285554,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            48
+          ],
+          "energy_per_site": 2.348348080031049,
+          "mean_double_occupancy": 0.3780344814985979,
+          "absolute_charge_imbalance": 0.7156381250285577,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            16,
+            64
+          ],
+          "energy_per_site": 2.348348080031079,
+          "mean_double_occupancy": 0.378034481498597,
+          "absolute_charge_imbalance": 0.7156381250285568,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            24,
+            64
+          ],
+          "energy_per_site": 2.3483480800309864,
+          "mean_double_occupancy": 0.3780344814978272,
+          "absolute_charge_imbalance": 0.7156381250264037,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            32,
+            64
+          ],
+          "energy_per_site": 2.348348080031008,
+          "mean_double_occupancy": 0.3780344814978225,
+          "absolute_charge_imbalance": 0.7156381250263985,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            48,
+            64
+          ],
+          "energy_per_site": 2.348348080030994,
+          "mean_double_occupancy": 0.3780344814978253,
+          "absolute_charge_imbalance": 0.7156381250264013,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        },
+        {
+          "size": [
+            64,
+            64
+          ],
+          "energy_per_site": 2.34834808003093,
+          "mean_double_occupancy": 0.3780344814978256,
+          "absolute_charge_imbalance": 0.7156381250264009,
+          "absolute_staggered_magnetization": 0.0,
+          "final_state": "CDW-like",
+          "converged": true
+        }
+      ]
+    }
+  ],
+  "figure_series": [
+    {
+      "axis": "Ly",
+      "fixed_size": 16,
+      "reference_size": [
+        16,
+        64
+      ]
+    },
+    {
+      "axis": "Lx",
+      "fixed_size": 64,
+      "reference_size": [
+        64,
+        64
+      ]
+    }
+  ]
+}

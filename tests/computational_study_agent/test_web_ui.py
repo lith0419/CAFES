@@ -12,6 +12,68 @@ from computational_study_agent.web_ui import build_study_index_html
 
 class PlannerWebUiTests(StudyAgentTestCase):
     @unittest.skipUnless(shutil.which('node'), 'node is not installed')
+    def test_initial_scan_receipt_does_not_hide_refined_active_space_review(self):
+        assets = Path(__file__).resolve().parents[2] / 'computational_study_agent' / 'web_assets'
+        source = '\n'.join((assets / name).read_text() for name in (
+            'planner-adaptive-decisions.js', 'planner-adaptive-review.js',
+            'planner-rendering.js',
+        ))
+        script = source + """
+          const assert = require('node:assert/strict');
+          let currentReviewGate = null;
+          let currentExecution = {};
+          const elements = {};
+          const document = {getElementById: id => elements[id] ||= {}};
+          function currentStudyMode() { return 'adaptive'; }
+          function deepCopy(value) { return JSON.parse(JSON.stringify(value)); }
+          function escapeHtml(value) { return String(value); }
+          function plannerSolverName(solver) { return solver && solver.name || ''; }
+          function costEstimateRequiresApproval() { return false; }
+          function renderReviewGate(gate) { currentReviewGate = gate; }
+          function executionStatusSummary() { return '12/12 terminal'; }
+          const report = {status: 'pending_review',
+            comparison_table: [{case_id: 'case-0006', method: 'hf', status: 'succeeded'}],
+            adaptive: {
+              initial_scan_plan: {system_type: 'molecular', cases: [
+                {case_id: 'case-0006', request: {task_type: 'molecular', method: 'hf'}}]},
+              refined_plan: {system_type: 'molecular', cases: [
+                {case_id: 'case-0006', request: {task_type: 'molecular', method: 'casscf',
+                  solver: {name: 'fci'}, active_space: {ncas: 6, nelecas: 6, approved: false}}}]},
+              refined_report: null,
+              decision_log: [{case_id: 'case-0006', recommended_method: 'casscf', level: 'strong'}],
+              workflow: {stage: 'active_space_review_required', active_plan_kind: 'refined',
+                pending_case_ids: ['case-0006'],
+                allowed_actions: [{id: 'approve_active_space', label: 'Approve Active Space'}]},
+            }};
+          assert.deepEqual(adaptiveRefinedRows(report), []);
+          assert.deepEqual(planMethodList(report.adaptive.refined_plan), ['CASSCF']);
+          const gate = reviewGateForStudyReport(report);
+          assert.equal(gate.kind, 'active_space_approval');
+          assert.equal(gate.items[0].status, 'approval required');
+          assert.equal(gate.actions[0].id, 'approve_active_space');
+          renderReviewGate(gate);
+          renderExecutionRecovery({status: 'interrupted', can_collect: true});
+          assert.equal(currentReviewGate, gate);
+          renderAdaptiveState(report);
+          const markup = elements['adaptive-summary'].innerHTML;
+          assert(markup.includes('approval required'));
+          assert(!markup.includes('Final status'));
+          assert.equal((markup.match(/>complete</g) || []).length, 1);
+          // Static and completed adaptive reports still expose actual results,
+          // including merged recovery rows at the top level.
+          const finalRows = [{case_id: 'case-0006', method: 'casscf', status: 'succeeded'}];
+          assert.deepEqual(adaptiveRefinedRows({comparison_table: finalRows}), finalRows);
+          report.adaptive.refined_report = {comparison_table: finalRows};
+          report.comparison_table = finalRows;
+          assert.deepEqual(adaptiveRefinedRows(report), finalRows);
+          currentReviewGate = null;
+          renderExecutionRecovery({status: 'interrupted', can_collect: true});
+          assert.equal(currentReviewGate.kind, 'execution_recovery');
+        """
+        result = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'node is not installed')
     def test_recovery_guidance_uses_report_errors_and_backend_actions_for_static_studies(self):
         assets = Path(__file__).resolve().parents[2] / 'computational_study_agent' / 'web_assets'
         source = '\n'.join((assets / name).read_text() for name in (
@@ -57,7 +119,7 @@ class PlannerWebUiTests(StudyAgentTestCase):
           assert.equal(adaptiveUnresolvedSuggestion({status: 'failed', solver: 'block2_dmrg',
             dmrg_recovery_summary: 'Select a larger memory profile.'}), 'Select a larger memory profile.');
         """
-        subprocess.run(['node', '-e', script], check=True, capture_output=True, text=True)
+        subprocess.run(['node', '--input-type=commonjs', '-'], input=script, check=True, capture_output=True, text=True)
 
     def test_web_ui_contains_study_controls(self):
         html = planner_ui_source(build_study_index_html())
@@ -90,14 +152,14 @@ class PlannerWebUiTests(StudyAgentTestCase):
             'id="model-hamiltonian-setup"',
             'id="planner-model-solver" aria-label="Model Hamiltonian method"',
             'DMET Configuration',
-            '<option value="dmet">libDMET DMET</option>',
+            '<option value="dmet">DMET</option>',
             'id="planner-dmet-controls"',
             'id="planner-dmet-impurity-solver"',
             'id="planner-dmet-fragment-definition"',
             '<option value="">Automatic</option>',
             'function plannerDmetOptionsFromControls()',
             'if (executionMode) options.execution_mode = executionMode;',
-            'if (fragmentDefinition) options.fragment_definition = fragmentDefinition;',
+            'const loadedFragmentDefinition = plannerDmetFragmentDefinition(plannerDmetSavedOptions);',
             'function applyPlannerModelSolverToSpec(spec)',
             'id="study-mode-control"',
             'id="adaptive-initial-scan-control"',
@@ -440,7 +502,7 @@ class PlannerWebUiTests(StudyAgentTestCase):
             throw new Error('Preview did not prefer the resolved planned case.');
           }
         """ % preview_source
-        subprocess.run(['node', '-e', script], check=True, capture_output=True, text=True)
+        subprocess.run(['node', '--input-type=commonjs', '-'], input=script, check=True, capture_output=True, text=True)
 
     def test_build_and_run_use_saved_study_endpoints(self):
         html = planner_ui_source(build_study_index_html())
@@ -478,7 +540,7 @@ class PlannerWebUiTests(StudyAgentTestCase):
             throw new Error('The frontend did not consume the static study workflow object directly.');
           }
         """ % workflow_source
-        subprocess.run(['node', '-e', script], check=True, capture_output=True, text=True)
+        subprocess.run(['node', '--input-type=commonjs', '-'], input=script, check=True, capture_output=True, text=True)
 
     @unittest.skipUnless(shutil.which('node'), 'node is not installed')
     def test_planner_correlation_level_is_evidence_driven(self):
@@ -527,7 +589,8 @@ class PlannerWebUiTests(StudyAgentTestCase):
         """ % correlation_source
 
         completed = subprocess.run(
-            [shutil.which('node'), '-e', script],
+            [shutil.which('node'), '--input-type=commonjs', '-'],
+            input=script,
             check=True,
             capture_output=True,
             text=True,

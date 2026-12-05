@@ -51,6 +51,7 @@ from pyscf_agent.providers.libdmet.translation import audit_builder_translation
 from pyscf_agent.registry import default_registry
 from pyscf_agent.registry.platform import artifact_kind_is_registered
 from pyscf_agent.result_quality import evaluate_quality_checks
+from tests.pyscf_agent.libdmet_fixture import LegacyLibDmetTestCase
 from pyscf_agent.workflow_modules import WorkflowCompilationError, compile_task_workflow
 
 
@@ -654,6 +655,28 @@ class LibDmetContractTests(unittest.TestCase):
                 'restricted',
                 np,
             )
+
+    def test_noninteracting_ensemble_keeps_fixed_spin_particle_counts(self):
+        from pyscf_agent.providers.libdmet.noninteracting_ensemble import RestrictedNoninteractingEnsemble
+
+        hamiltonian = SimpleNamespace(
+            norb=4, restricted=True, H0=0.5, ovlp=np.eye(4),
+            H1={'cd': np.array([np.diag([-2.0, 0.0, 0.0, 0.0])])},
+            H2={'ccdd': np.zeros((1, 4, 4, 4, 4))},
+        )
+        solver = RestrictedNoninteractingEnsemble(impurity_orbital_count=4)
+        density, energy = solver.run(hamiltonian, nelec=4)
+        np.testing.assert_allclose(density[0], np.diag([1.0, 1/3, 1/3, 1/3]))
+        self.assertAlmostEqual(energy, -3.5)
+        self.assertAlmostEqual(solver.twopdm[0, 0, 0, 1, 1], 1/3)
+        self.assertAlmostEqual(solver.twopdm[0, 1, 1, 2, 2], 0.0)
+        self.assertAlmostEqual(solver.twopdm[2, 1, 1, 2, 2], 1/9)
+        np.testing.assert_allclose(np.einsum('pqrr->pq', solver.twopdm[0]), density[0])
+
+        hamiltonian.H1['cd'][0] = np.diag([-2.0, 0.0, 1e-8, 2e-8])
+        density, energy = solver.run(hamiltonian, nelec=4)
+        np.testing.assert_allclose(density[0], np.diag([1.0, 1.0, 0.0, 0.0]))
+        self.assertAlmostEqual(energy, -3.5)
 
     def test_native_convergence_uses_energy_and_mean_field_rdm1_only(self):
         configuration = normalize_dmet_options()
@@ -1266,9 +1289,14 @@ class LibDmetContractTests(unittest.TestCase):
             'embedding.operation.iterate_dmet_self_consistency',
             'embedding.method.dmet',
             'embedding.impurity_solver.block2_dmrg',
-            'model_hamiltonian.solver.dmet',
         ):
             self.assertIn(capability, implemented)
+        # Solver capability ownership is shared; provider activation is selected
+        # independently through embedding.provider.
+        self.assertEqual(
+            registry.module_for_capability('model_hamiltonian.solver.dmet').module_id,
+            'core.execution',
+        )
         bindings = [
             entry.contract
             for entry in registry.entries_for(kind='binding')
@@ -1390,7 +1418,7 @@ class LibDmetContractTests(unittest.TestCase):
 
 
 @unittest.skipUnless(libdmet_availability()['available'], 'optional libDMET provider is unavailable')
-class LibDmetExecutionTests(unittest.TestCase):
+class LibDmetExecutionTests(LegacyLibDmetTestCase):
 
     def test_shared_beta_reaches_scf_fitting_and_impurity_in_both_modes(self):
         from libdmet.dmet import Hubbard as dmet
@@ -2013,6 +2041,12 @@ class LibDmetExecutionTests(unittest.TestCase):
             6,
         )
         self.assertEqual(first_iteration['embedding_orbital_count'], 12)
+        self.assertEqual(first_iteration['impurity_electron_count'], 12)
+        self.assertEqual(first_iteration['electron_count_selection']['fractional_occupation_count'], 6)
+        self.assertAlmostEqual(first_iteration['fragment_electron_count'], 4.0, places=10)
+        self.assertAlmostEqual(first_iteration['impurity_chemical_potential_shift'], 0.0, places=10)
+        self.assertEqual(dmet_result['impurity_solver_details'][0]['implementation'],
+                         'exact_noninteracting_ground_state_ensemble')
         self.assertIn('eig', dmet_result['bath']['basis_kinds_used'])
         self.assertTrue(dmet_result['converged'])
         self.assertAlmostEqual(result['energy_per_site'], -1.5, places=3)
@@ -2121,6 +2155,30 @@ class LibDmetExecutionTests(unittest.TestCase):
         self.assertFalse(result['dmet_result']['bath']['interacting_bath'])
         self.assertFalse(result['dmet_result']['configuration']['interacting_bath'])
         self.assertTrue(math.isfinite(result['energy_per_site']))
+
+    def test_translated_v_energy_stopping_is_per_cell_not_full_lattice(self):
+        spec = _periodic_honeycomb_spec(2, 2)
+        for site in spec['sites']:
+            site['U'] = 2.0
+        for bond in spec['bonds']:
+            bond['V'] = bond['effective_V'] = 0.4
+        with tempfile.TemporaryDirectory() as scratch, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            result = run_model_hamiltonian_solver(
+                spec, solver_name='dmet', outputs=['energy'],
+                solver_options={
+                    'execution_mode': 'translational', 'impurity_shape': [1, 2],
+                    'reference': 'unrestricted', 'reference_density_guess': 'af',
+                    'reference_density_bias': 0.2, 'impurity_solver': 'fci',
+                    'interacting_bath': False, 'bath_spin_dimension_policy': 'max',
+                    'impurity_solver_options': {'beta': 1000., 'smearing': True},
+                    'max_iterations': 1, 'solver_max_memory_mb': 1000,
+                }, scratch_directory=scratch,
+            )
+        raw = result['dmet_result']
+        history = raw['iteration_history']
+        self.assertEqual(history['convergence_contract']['energy_measure'], 'energy_per_cell')
+        self.assertAlmostEqual(history['records'][0]['energy_change'], raw['energy_per_site'] * 4)
+        self.assertAlmostEqual(raw['energy'], raw['energy_per_site'] * 8)
 
     def test_open_nonuniform_builder_graph_executes_with_explicit_fragments(self):
         spec = _ring_spec(4)

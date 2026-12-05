@@ -6,6 +6,7 @@ export COPYFILE_DISABLE=1
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+PAYLOAD_CHECK="$ROOT_DIR/distribution/check_optional_payloads.py"
 OUTPUT_DIR="$ROOT_DIR/dist"
 PYTHON_COMMAND="${PYTHON:-python3}"
 PACKAGE_NAME=""
@@ -98,12 +99,16 @@ if ! (
   exit 2
 fi
 LOCK_FILE="distribution/offline/requirements-linux-x86_64-py${TARGET_PYTHON}.lock"
-for path in distribution/package.sh distribution/offline/install.sh distribution/offline/generate-locks.sh distribution/offline/requirements-linux-x86_64.in "$LOCK_FILE" pyscf_agent/resources/templates/llm.env pyscf_agent/resources/templates/remote.ini pyscf_agent/resources/templates/server-slurm.ini pyproject.toml; do
+for path in distribution/package.sh distribution/check_optional_payloads.py distribution/offline/install.sh distribution/offline/generate-locks.sh distribution/offline/requirements-linux-x86_64.in "$LOCK_FILE" pyscf_agent/resources/templates/llm.env pyscf_agent/resources/templates/remote.ini pyscf_agent/resources/templates/server-slurm.ini pyproject.toml; do
   [[ -f "$ROOT_DIR/$path" ]] || {
     echo "[offline-package] missing required file: $path" >&2
     exit 2
   }
 done
+
+"$PYTHON_COMMAND" "$PAYLOAD_CHECK" \
+  --requirements "$SCRIPT_DIR/requirements-linux-x86_64.in" \
+  --requirements "$ROOT_DIR/$LOCK_FILE" "$ROOT_DIR/pyproject.toml"
 
 VERSION="$(awk -F '"' '/^version = / { print $2; exit }' "$ROOT_DIR/pyproject.toml")"
 VERSION="${VERSION:-0.0.0}"
@@ -145,7 +150,7 @@ trap cleanup EXIT
 
 SOURCE_NAME="pyscf-agent-${VERSION}-source"
 echo "[offline-package] creating source archive"
-"$ROOT_DIR/distribution/package.sh" \
+PYTHON="$PYTHON_COMMAND" "$ROOT_DIR/distribution/package.sh" \
   --output-dir "$SOURCE_DIR" \
   --name "$SOURCE_NAME"
 
@@ -162,6 +167,8 @@ echo "[offline-package] building pyscf-agent wheel"
     "$BUILD_ROOT/$SOURCE_NAME"
 )
 
+"$PYTHON_COMMAND" "$PAYLOAD_CHECK" "$WHEELHOUSE"
+
 echo "[offline-package] downloading Linux CPython $TARGET_PYTHON_VERSION wheels"
 "$PYTHON_COMMAND" -m pip download \
   --dest "$WHEELHOUSE" \
@@ -175,6 +182,8 @@ echo "[offline-package] downloading Linux CPython $TARGET_PYTHON_VERSION wheels"
   --abi none \
   --requirement "$ROOT_DIR/$LOCK_FILE"
 
+"$PYTHON_COMMAND" "$PAYLOAD_CHECK" "$WHEELHOUSE"
+
 for pattern in pyscf_agent-*.whl pyscf-*.whl h5py-*.whl spglib-*.whl pillow-*.whl ase-*.whl seekpath-*.whl matplotlib-*.whl langgraph-*.whl; do
   if ! compgen -G "$WHEELHOUSE/$pattern" >/dev/null; then
     echo "[offline-package] required wheel was not downloaded: $pattern" >&2
@@ -183,6 +192,7 @@ for pattern in pyscf_agent-*.whl pyscf-*.whl h5py-*.whl spglib-*.whl pillow-*.wh
 done
 
 cp "$SCRIPT_DIR/install.sh" "$BUNDLE_ROOT/install_offline.sh"
+cp "$PAYLOAD_CHECK" "$BUNDLE_ROOT/check_optional_payloads.py"
 cp "$ROOT_DIR/$LOCK_FILE" "$BUNDLE_ROOT/offline-requirements.lock"
 cat > "$BUNDLE_ROOT/BUNDLE_TARGET.env" <<EOF
 python_version=$TARGET_PYTHON_VERSION
@@ -205,6 +215,7 @@ Working tree: $TREE_STATE
 Target platform: Linux x86_64, $TARGET_PLATFORM_LABEL
 Target interpreter: CPython $TARGET_PYTHON_VERSION
 Wheel count: $WHEEL_COUNT
+Optional libDMET/libdmet2 runtime payloads: excluded; install separately
 
 This bundle installs without network access and without invoking a Conda
 solver. Run ./install_offline.sh --help after extracting it.

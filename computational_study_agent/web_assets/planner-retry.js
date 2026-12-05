@@ -103,6 +103,8 @@ async function confirmPendingRetry() {
   const action = plannerState.pendingAction;
   const identity = plannerState.savedStudy;
   if (!action || action.status !== 'prepared' || !identity) return;
+  invalidateStudyAnalysis();
+  snapshotCurrentTaskSession();
   document.getElementById('confirm-retry').disabled = true;
   try {
     const response = await postJson('/api/study-retry-start', {

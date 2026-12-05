@@ -231,7 +231,7 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
             request = json.loads(request_text)
             run_id = kwargs['run_id']
             if run_id == 'case-0001':
-                self.assertNotIn('initial_state', request)
+                self.assertEqual(request['initial_state']['mode'], 'none')
                 artifact = {
                     'kind': 'one_particle_state',
                     'path': '/tmp/generated-case-0001.npz',
@@ -334,8 +334,8 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
         self.assertTrue(estimate['approval_required'])
         self.assertFalse(estimate['can_execute'])
         self.assertGreater(estimate['cases'][0]['determinant_count'], 1_000_000)
-        with self.assertRaises(CostApprovalRequired):
-            run_study(plan)
+        with tempfile.TemporaryDirectory() as tmpdir, self.assertRaises(CostApprovalRequired):
+            run_study(plan, work_dir=tmpdir)
 
     def test_explicit_resource_approval_allows_a_cost_gated_plan_to_reach_execution(self):
         model_spec = {

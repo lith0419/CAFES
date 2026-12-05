@@ -1,0 +1,18 @@
+{
+  "libdmet_preview": {
+    "distribution": "libdmet",
+    "version": "0.5",
+    "upstream": "https://github.com/gkclab/libdmet_preview",
+    "amarel_source_sha256": "079a0f4aa10752056ddb814de99de928cdfa2e16df9ff4492d292160c5aa9168",
+    "amarel_source_scope": "204 installed libdmet Python source files",
+    "amarel_digest_format": "Sorted module-relative UTF-8 POSIX path, null byte, raw source bytes, null byte, repeated for every .py file"
+  },
+  "libdmet2": {
+    "distribution": "cafes-libdmet2",
+    "version": "0.5+namespace.2.fdb8b3e42bf3",
+    "upstream_version": "0.5",
+    "upstream": "https://github.com/zhcui/libdmet2",
+    "source_sha256": "fdb8b3e42bf3c6f13dedcd66b0a72b6f0b9af2e1f875b5004fb4afedae41a704",
+    "wheel_sha256": "6c2213ca6f65a9b719957d4ccb09c5cadb0f92bb9e32a531786b8cea9b778d3f"
+  }
+}

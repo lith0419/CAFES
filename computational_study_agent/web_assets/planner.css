@@ -44,6 +44,12 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .layout > .stack, .panel, .stack { min-width: 0; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 0.5rem; padding: 1.1rem; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05); }
 fieldset.panel { margin: 0; }
+#planner-lattice-size-scan,
+#planner-grid-refinement { min-width: 0; border: 0; margin: 0; padding: 0; }
+#planner-lattice-size-scan > label,
+#planner-grid-refinement > label { display: block; }
+#planner-lattice-size-scan input[type="checkbox"],
+#planner-grid-refinement input[type="checkbox"] { width: auto; margin: 0 6px 0 0; vertical-align: middle; }
 .stack { display: grid; gap: 1rem; }
 .section-title { margin: 0 0 0.65rem; font-size: 1.05rem; }
 label { display: grid; gap: 0.35rem; font-weight: 750; }
@@ -64,6 +70,7 @@ textarea, input, select, option { font-weight: 400; }
 .hidden { display: none !important; }
 .hidden-state { display: none; }
 .hint { color: var(--muted); font-size: 0.86rem; margin: 0.25rem 0 0; line-height: 1.4; }
+#saved-study-status:empty { display: none; }
 .button-row { display: flex; gap: 0.7rem; flex-wrap: wrap; }
 .status { min-height: 1.35rem; color: var(--muted); font-size: 0.9rem; }
 .status.error { color: #b91c1c; }
@@ -177,14 +184,15 @@ th { color: #334155; background: #f8fafc; position: sticky; top: 0; }
 }
 
 /* Compact controls for adaptive sampling within the model setup column. */
-#planner-grid-refinement { min-width: 0; border: 1px solid #d8dee6; border-radius: 8px; padding: 12px; }
-#planner-grid-refinement input[type="checkbox"] { width: auto; margin: 0 6px 0 0; vertical-align: middle; }
-#planner-grid-refinement > label { display: block; }
 #planner-grid-refinement .table-wrap { overflow-x: auto; }
 #planner-grid-refinement table { width: 100%; min-width: 420px; }
-#planner-grid-refinement td, #planner-grid-refinement th { padding: 6px; font-size: 12px; }
-#planner-grid-refinement td input[type="number"] { min-width: 64px; width: 76px; padding: 6px; }
-#planner-grid-refinement td label { display: block; font-size: 12px; }
+#planner-grid-refinement td, #planner-grid-refinement th { padding: 8px; font-size: 0.95rem; }
+#planner-grid-refinement td input[type="number"] { min-width: 80px; width: 96px; padding: 6px; }
+#planner-grid-refinement td label { display: block; font-size: inherit; }
 
 button.stop-calculation { color: #b42318; border-color: #d92d20; }
 button.stop-calculation:disabled { opacity: 0.5; }
+.saved-studies > summary { cursor: pointer; font-weight: 700; font-size: 1.05rem; }
+.saved-studies[open] > summary { margin-bottom: 0.85rem; }
+.open-row { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 0.6rem; align-items: center; }
+.open-row select, .open-row input { min-width: 0; }

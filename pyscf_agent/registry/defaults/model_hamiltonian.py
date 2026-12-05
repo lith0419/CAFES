@@ -123,11 +123,17 @@ def build_model_hamiltonian_families(
             ),
             _capability(
                 'dmet',
-                'libDMET DMET',
+                'DMET',
                 'model_hamiltonian.solver',
-                required_provider_ids=('provider.libdmet',),
                 metadata={
                     'aliases': ['libdmet', 'density matrix embedding theory'],
+                    'provider_selector': 'embedding.provider',
+                    'default_provider': 'libdmet',
+                    'supported_providers': ['libdmet', 'libdmet2'],
+                    'provider_capabilities': {
+                        'libdmet': 'embedding.method.dmet',
+                        'libdmet2': 'embedding.method.model_dmet_libdmet2',
+                    },
                     'requires_representation': 'finite_cluster',
                     'solver_options': {
                         'impurity_solver': {
@@ -183,8 +189,8 @@ def build_model_hamiltonian_families(
                         'execution_mode': {
                             'type': 'string',
                             'enum': ['translational', 'finite_graph'],
-                            'resolution_policy': 'translational_if_eligible_else_finite_graph',
-                            'meaning': 'Use one translated representative impurity or preserve the complete Builder graph as an explicit fragment partition.',
+                            'resolution_policy': 'translational_if_eligible_and_no_intersite_v_else_finite_graph',
+                            'meaning': 'Use one translated representative impurity or preserve the complete Builder graph as an explicit fragment partition. Explicit translational supports translation-equivalent Builder U+V graphs with interacting_bath=false; validate supported_intersite_interaction and graph equivalence. Omitted mode retains finite_graph for nonzero V. Preserve an explicitly chosen mode; invalid translational requests are rejected, not silently converted.',
                         },
                         'fragment_definition': {
                             'type': 'string',
@@ -207,7 +213,7 @@ def build_model_hamiltonian_families(
                             'type': 'string',
                             'enum': ['pm', 'af', 'fm', 'cdw'],
                             'default': 'pm',
-                            'meaning': 'Select only the initial reference-density seed (spin or sublattice-charge bias); vcor remains zero.',
+                            'meaning': 'Select only the initial reference-density seed (spin or sublattice-charge bias); the auxiliary correction defaults to zero unless an explicit supported correlation source is supplied.',
                         },
                         'reference_density_source': {
                             'type': 'object', 'default': None,
@@ -216,9 +222,18 @@ def build_model_hamiltonian_families(
                                 'source_run_id': {'type': 'string'},
                                 'path': {'type': 'string'},
                                 'sha256': {'type': 'string'},
+                                'allow_beta_change': {'type': 'boolean', 'default': False,
+                                    'meaning': 'Explicitly allow a different positive finite beta for a density-only warm start; both source and target must enable Fermi smearing. All other compatibility checks remain strict.'},
                             },
                             'additionalProperties': False,
-                            'meaning': 'Finite-graph warm start from a converged DMET mean-field density. Specify a Study source_case_id or an absolute artifact path with sha256. Overrides the analytic density seed; target U/V rebuild the physical baseline and the auxiliary correction starts at zero.',
+                            'meaning': 'Finite-graph or translational warm start from a converged DMET mean-field density in the same execution mode and basis. Specify a Study source_case_id or an absolute artifact path with sha256. Overrides the analytic density seed; target U/V rebuild the physical baseline and the auxiliary correction defaults to zero. Translated sources must preserve the impurity-supercell symmetry; their target HF baseline is projected to the existing cell-local potential.',
+                        },
+                        'correlation_potential_source': {
+                            'type': 'object', 'default': None,
+                            'properties': {name: {'type': 'string'} for name in
+                                           ('path', 'sha256', 'source_run_id', 'source_case_id')},
+                            'additionalProperties': False,
+                            'meaning': 'libDMET2 translational only: pinned auxiliary-correction archive paired with reference_density_source from the same converged Run. Overrides the zero auxiliary seed, subtracts the source HF baseline, and rebuilds the target HF baseline. No CI or DIIS history is transferred.',
                         },
                         'reference_density_bias': {
                             'type': 'number',
@@ -246,7 +261,7 @@ def build_model_hamiltonian_families(
                             'type': 'number',
                             'exclusiveMinimum': 0,
                             'default': 1e-6,
-                            'meaning': 'Native libDMET threshold for the DMET energy change.',
+                            'meaning': 'Absolute DMET energy-change threshold in the model energy unit: per representative impurity cell for translational calculations, or total graph energy for finite-graph calculations. Independent of the translational lattice size.',
                         },
                         'density_tolerance': {
                             'type': 'number',
@@ -268,7 +283,11 @@ def build_model_hamiltonian_families(
                         'solver_max_cycle': {'type': 'integer', 'minimum': 1, 'default': 200},
                         'bath_spin_dimension_policy': {
                             'type': 'string', 'enum': ['native', 'max'], 'default': 'native',
-                            'meaning': 'For finite-graph noninteracting eigenvalue baths, complete the smaller spin bath to the larger dimension with omitted orthonormal environment eigenvectors.',
+                            'meaning': 'For noninteracting eigenvalue baths in finite-graph or translational execution, complete the smaller spin bath to the larger dimension with omitted orthonormal environment eigenvectors.',
+                        },
+                        'bath_construction': {
+                            'type': 'string', 'enum': ['native', 'fixed_svd'], 'default': 'native',
+                            'meaning': 'native uses the libDMET eigenvalue bath when the lattice mean field has fractional occupations and the SVD bath otherwise. fixed_svd always uses the SVD bath with as many bath orbitals as impurity orbitals and stops if that dimension is not obtained; available for translational libDMET2 execution with a noninteracting bath.',
                         },
                         'impurity_scf_diis': {
                             'type': 'boolean',
@@ -292,10 +311,10 @@ def build_model_hamiltonian_families(
                     'Nonzero-spin execution currently requires one translated representative fragment.',
                     'Ground-state DMET only; excited-state requests are not supported.',
                     'Interacting Schmidt baths are the default; the noninteracting-bath approximation must be requested explicitly.',
-                    'The initial auxiliary correlation potential is fixed to zero; PM, AF, and FM affect only the self-consistent reference density.',
-                    'Self-consistency requires representative-fragment energy, mean-field 1RDM, and density-fit residual convergence; correlation-potential changes remain diagnostic only.',
+                    'The auxiliary correlation potential defaults to zero. Translational libDMET2 supports an explicit pinned correlation_potential_source paired with the same donor density. PM, AF, FM and CDW select the analytic reference density only.',
+                    'Self-consistency requires energy and mean-field 1RDM convergence; density-fit residual and correlation-potential changes are diagnostic only. Energy stopping uses the finite-graph total or the representative impurity-cell energy in translational execution.',
                     'Uniform chain/ring and square presets use the native translated lattice path. Periodic Builder graphs with complete primitive-cell metadata may use a translation-audited representative impurity, including multi-site cells.',
-                    'Open, nonuniform, locally edited, extended-Hubbard, or translation-inequivalent Builder graphs preserve the original Hamiltonian through an explicit finite-graph fragment partition.',
+                    'Open or translation-inequivalent Builder graphs require an explicit finite-graph fragment partition. Translation-equivalent Builder intersite V supports explicitly requested translational execution with a noninteracting bath; interacting-bath V requires finite_graph. Automatic mode retains finite_graph for V.',
                     'Builder primitive-cell metadata defines the default fragment for multi-site cells; impurity_shape and impurity_size are alternative selectors, not simultaneous inputs.',
                     'block2 DMRG uses a ground-state impurity solve with mandatory 1- and 2-RDMs and internal MPS continuation between DMET iterations.',
                 ],
@@ -349,6 +368,8 @@ def build_model_hamiltonian_families(
             _capability('square_octagon', 'Square-octagon lattice', 'model_hamiltonian.builder_template'),
         ],
         'model_hamiltonian_parameters': [
+            _capability('Lx', 'Primitive cells along x', 'model_hamiltonian.parameter', metadata={'scopes': ['sweep'], 'constraint': 'Integer 2–64; translation-equivalent 2D periodic Builder lattice; preserves spin-resolved filling; static scan only.'}),
+            _capability('Ly', 'Primitive cells along y', 'model_hamiltonian.parameter', metadata={'scopes': ['sweep'], 'constraint': 'Integer 2–64; translation-equivalent 2D periodic Builder lattice; preserves spin-resolved filling; static scan only.'}),
             _capability('t', 'Hopping t', 'model_hamiltonian.parameter', metadata={'scopes': ['bond', 'global', 'sweep']}),
             _capability('U', 'On-site U', 'model_hamiltonian.parameter', metadata={'scopes': ['site', 'global', 'sweep']}),
             _capability('V', 'Intersite V', 'model_hamiltonian.parameter', metadata={'scopes': ['bond', 'global', 'sweep']}),
@@ -430,6 +451,44 @@ def build_model_hamiltonian_families(
             _capability('change_nelec', 'Change electron count', 'model_hamiltonian.operation'),
             _capability('change_boundary', 'Change boundary', 'model_hamiltonian.operation'),
             _capability('change_solver', 'Change solver', 'model_hamiltonian.operation'),
+            _capability(
+                'kuhf',
+                'Periodic collinear k-point UHF',
+                'model_hamiltonian.solver',
+                metadata={
+                    'aliases': ['k-point uhf', 'kpoint_uhf'],
+                    'requires_representation': 'finite_cluster',
+                    'solver_options': {
+                        'reference_density_guess': {'enum': ['af', 'cdw'], 'default': 'af'},
+                        'kmesh': {
+                            'type': 'array',
+                            'meaning': 'Two integers from 2 to 64. When omitted, use the Builder repetitions.',
+                        },
+                    },
+                    'numerics': {
+                        'beta': 1000.0,
+                        'max_cycle': 500,
+                        'energy_tolerance_per_primitive_cell': 1e-10,
+                        'orbital_gradient_tolerance': 1e-8,
+                        'fixed_point_density_tolerance_max': 1e-8,
+                        'spin_filling_tolerance': 1e-9,
+                        'seed_bias': 0.2,
+                        'damping': 0.2,
+                        'diis_start_cycle': 4,
+                        'diis_space': 8,
+                        'order_parameter_threshold': 1e-3,
+                    },
+                    'result_fields': [
+                        'energy_per_site', 'mean_double_occupancy', 'absolute_charge_imbalance',
+                        'absolute_staggered_magnetization', 'final_state',
+                    ],
+                },
+                limitations=[
+                    'Requires a translation-equivalent two-sublattice periodic 2D Builder model at half filling.',
+                    'Tests finite k-mesh convergence at fixed smearing in the primitive collinear sector.',
+                    'The seed selects an initial density; this does not establish global Hartree–Fock stability.',
+                ],
+            ),
         ],
         'model_hamiltonian_observables': [
             _capability(
@@ -463,11 +522,11 @@ def build_model_hamiltonian_families(
                 'model_hamiltonian.observable',
                 metadata={
                     'result_field': 'energy_per_site',
-                    'requires_solver': ['dmet'],
+                    'requires_solver': ['dmet', 'kuhf'],
                     'result_shape': 'scalar',
                     'unit': 'energy_per_site',
                     'supports_plot': ['line_plot', 'scatter_plot', 'heatmap'],
-                    'generated_output_rule': 'DMET reports its size-normalized energy alongside the total lattice energy.',
+                    'generated_output_rule': 'DMET and KUHF report size-normalized energy alongside the total lattice energy.',
                 },
             ),
             _capability(

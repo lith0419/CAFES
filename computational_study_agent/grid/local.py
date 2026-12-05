@@ -67,6 +67,7 @@ def assess_cells(plan, report, cells):
         return metric_sample(records.get(case.case_id), metric, case, rows.get(case.case_id, {})) if case else None
     candidates, assessments = [], []
     for cell in cells:
+        local_round = cell['depth'] + 1
         corners, probes = cell_points(cell, axes)
         centre = probes[0][0]
         has_centre = key(centre) in points
@@ -102,14 +103,15 @@ def assess_cells(plan, report, cells):
             status = 'satisfied'
         elif not can_probe:
             status = 'min_spacing_reached'
-        elif cell['depth'] >= policy['max_rounds'] or (has_centre and cell['depth'] + 1 >= policy['max_rounds']):
+        elif (local_round > policy.get('max_local_round', policy['max_rounds'])
+              or (has_centre and local_round >= policy['max_rounds'])):
             status = 'max_rounds_reached'
         else:
             action = 'split_cell' if has_centre else 'probe_center'
             variables = ([p[0] for p in probes[1:]] if has_centre else [centre])
             variables = [p for p in variables if key(p) not in points]
             candidates.append({**base, 'action': action, 'axis': ','.join(axes),
-                               'round': cell['depth'] + 1,
+                               'round': local_round,
                                'reason': ('max_interval' if force and ratio <= 1 else 'interpolation_error') if has_centre else 'center_probe',
                                'max_error_ratio': ratio, 'variables': variables, 'point_count': len(variables)})
             status = 'needs_refinement' if has_centre else 'needs_probe'

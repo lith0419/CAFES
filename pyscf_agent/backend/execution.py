@@ -32,11 +32,16 @@ from .correlation.strong import (
     run_cas_method,
     state_target_configuration,
 )
+from .correlation.molecular import follow_internal_scf_instability, recover_scf_with_second_order
 from .model_hamiltonian.solver import generate_model_hamiltonian_input_script, run_model_hamiltonian_solver
 from ..contracts import DEFAULT_ANALYSIS, InitialStateSpec, TaskReport, TaskSpec, task_spec_from_dict, task_spec_to_dict
 from .one_particle_state import capture_reference_1rdm, projected_initial_density
 from .periodic.solver import run_periodic_task
-from .result_artifacts import _model_energy_levels_table as _model_energy_levels_table, write_result_artifacts
+from .result_artifacts import (
+    _model_energy_levels_table as _model_energy_levels_table,
+    register_model_dmet_provider_files,
+    write_result_artifacts,
+)
 from .runtime_context import discard_runtime_context, store_runtime_context
 from .script_helpers import _collect_result_payload, _extract_homo_lumo as _extract_homo_lumo, _format_script_output as _format_script_output, _safe_to_list as _safe_to_list
 from .state import (
@@ -136,6 +141,15 @@ def _molecular_task_converged(
     )
 
 
+def _probe_follows_scf_instability(task_spec: TaskSpec) -> bool:
+    """Only correlation probes move to a lower SCF solution; requested methods keep their reference."""
+
+    if 'molecular.active_space_probe' not in set(task_spec.workflow.modules or []):
+        return False
+    configuration = task_spec.workflow.module_config.get('molecular.active_space_probe', {})
+    return bool(configuration.get('follow_scf_instability', False)) and not task_spec.method.restricted
+
+
 def _apply_single_electron_exact_limit(
     mol: Any,
     post_hf: Any,
@@ -158,6 +172,7 @@ def generate_input_script(task_spec: TaskSpec) -> str:
             outputs=_normalized_outputs(task_spec),
             solver_options=task_spec.solver.options,
             runtime=task_spec.runtime,
+            embedding_provider=task_spec.embedding.provider,
         )
     task_payload = task_spec_to_dict(task_spec)
     active_space_probe = 'molecular.active_space_probe' in set(task_spec.workflow.modules or [])
@@ -167,7 +182,7 @@ def generate_input_script(task_spec: TaskSpec) -> str:
         or (
             task_spec.task_type == 'periodic'
             and str(task_spec.solver.name or '').strip().lower().replace('-', '_')
-            in ('gw', 'hf_dmft', 'gw_dmft')
+            in ('gw', 'hf_dmft', 'gw_dmft', 'dmet')
         )
     ):
         return '''from __future__ import annotations
@@ -249,6 +264,8 @@ MODEL_NUMERICAL_MODULES = frozenset({
 
 PERIODIC_NUMERICAL_MODULES = frozenset({
     'periodic.band_analysis',
+    'embedding.libdmet2.prepare_subspace',
+    'embedding.libdmet2.dmet',
     'embedding.fcdmft.periodic_gw',
     'embedding.fcdmft.prepare_subspace',
     'embedding.fcdmft.gw_double_counting',
@@ -257,6 +274,8 @@ PERIODIC_NUMERICAL_MODULES = frozenset({
 })
 
 TERMINAL_DEFERRED_NUMERICAL_MODULES = frozenset({
+    'embedding.libdmet2.prepare_subspace',
+    'embedding.libdmet2.dmet',
     'embedding.fcdmft.periodic_gw',
     'embedding.fcdmft.prepare_subspace',
     'embedding.fcdmft.hf_dmft',
@@ -289,6 +308,7 @@ def _run_pyscf_task(
             solver_options=task_spec.solver.options,
             runtime=task_spec.runtime,
             scratch_directory=solver_scratch,
+            embedding_provider=task_spec.embedding.provider,
         )
     if task_spec.task_type == 'periodic':
         return run_periodic_task(task_spec, deferred_modules=deferred_modules)
@@ -342,6 +362,10 @@ def _run_pyscf_task(
 
     initial_density, initial_state_summary = projected_initial_density(task_spec, mol)
     reference_energy = mf.kernel(dm0=initial_density) if initial_density is not None else mf.kernel()
+    if _probe_follows_scf_instability(task_spec):
+        if mf.converged is False and task_spec.runtime.scf_algorithm != 'newton':
+            mf = recover_scf_with_second_order(mf)
+        reference_energy = follow_internal_scf_instability(mf)
     energy = reference_energy
     correlation_energy = None
     triples_correction = None
@@ -434,6 +458,7 @@ def _run_pyscf_task(
         cas_result['initial_reference'] = initial_reference_label
         cas_result['cas_reference'] = reference_label
         dmrg_arrays = cas_result.pop('_transient_dmrg_arrays', None)
+        casscf_orbitals = cas_result.pop('_transient_casscf_orbitals', None)
         post_cas_results = cas_result.pop('post_cas_results', {})
         post_hf = type('CASResultProxy', (), {'converged': cas_result.get('converged', True)})()
         energy = cas_result['energy']
@@ -574,6 +599,8 @@ def _run_pyscf_task(
                         audit['entanglement_expansion_recommendation'] = copy.deepcopy(recommendation)
         if isinstance(dmrg_arrays, dict) and dmrg_arrays:
             result['_transient_dmrg_arrays'] = dmrg_arrays
+        if isinstance(casscf_orbitals, dict) and casscf_orbitals:
+            result['_transient_casscf_orbitals'] = casscf_orbitals
         result['cas_ncas'] = cas_result.get('ncas')
         result['cas_nelecas'] = cas_result.get('nelecas')
         result['energy_kind'] = 'cas_energy'
@@ -772,7 +799,8 @@ def runner(state: Dict[str, Any]) -> Dict[str, Any]:
         if solver_name == 'block2_dmrg':
             from ..providers.block2 import classify_block2_exception
             recovery = classify_block2_exception(exc)
-        if solver_name == 'dmet':
+        if (solver_name == 'dmet' and task_spec.task_type == 'model_hamiltonian'
+                and task_spec.embedding.provider == 'libdmet'):
             from ..providers.libdmet.recovery import dmet_scf_recovery
             recovery = dmet_scf_recovery(
                 task_spec.solver.options, exception_type=type(exc).__name__,
@@ -785,6 +813,23 @@ def runner(state: Dict[str, Any]) -> Dict[str, Any]:
                 mime_type='text/plain; charset=utf-8',
                 description='Complete libDMET provider stdout and stderr log from the failed run',
             )
+        if (solver_name == 'dmet' and task_spec.task_type == 'model_hamiltonian'
+                and task_spec.embedding.provider == 'libdmet2'):
+            from ..providers.libdmet2.recovery import dmet_scf_recovery
+            recovery = dmet_scf_recovery(
+                task_spec.solver.options, exception_type=type(exc).__name__,
+                traceback_text=traceback.format_exc(),
+            )
+            provider_log = getattr(exc, 'provider_log', None)
+            if isinstance(provider_log, dict) and provider_log.get('path'):
+                log_path = Path(str(provider_log['path'])).expanduser().resolve()
+                if log_path.is_relative_to(get_run_dir(state).resolve()):
+                    register_existing_artifact(
+                        state, 'dmet_output_log', log_path,
+                        mime_type='text/plain; charset=utf-8',
+                        description='Complete libDMET2 model provider output from the failed run',
+                    )
+            register_model_dmet_provider_files(state, getattr(exc, 'provider_files', None))
         error = _make_error(
             'execution',
             'resource_memory_exhausted' if recovery and recovery.get('failure_class') == 'memory_exhausted' else 'execution_exception',
@@ -794,6 +839,7 @@ def runner(state: Dict[str, Any]) -> Dict[str, Any]:
                 'solver': solver_name or None,
                 'recovery_recommendation': copy.deepcopy(recovery),
                 **({'molecular_dynamics': md_failure} if md_failure is not None else {}),
+                **({'provider_stage': exc.stage} if getattr(exc, 'stage', None) else {}),
             },
             exception_type=type(exc).__name__,
         )
@@ -1136,6 +1182,8 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
         return state
 
     if results.get('task_type') == 'periodic':
+        periodic_dmet = results.get('periodic_dmet') if isinstance(results.get('periodic_dmet'), dict) else {}
+        is_periodic_dmet = bool(periodic_dmet)
         dmft_result = results.get('dmft_result') if isinstance(results.get('dmft_result'), dict) else {}
         dmft_method = str(
             dmft_result.get('method')
@@ -1146,7 +1194,8 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
         is_dmft = dmft_method in ('hf_dmft', 'gw_dmft')
         is_gw = dmft_method in ('gw', 'gw_dmft') or isinstance(results.get('gw_result'), dict)
         method_label = (
-            'GW+DMFT' if dmft_method == 'gw_dmft'
+            'DMET' if is_periodic_dmet
+            else 'GW+DMFT' if dmft_method == 'gw_dmft'
             else 'HF+DMFT' if dmft_method == 'hf_dmft'
             else 'GW' if is_gw
             else str(results.get('method') or 'SCF').upper()
@@ -1168,7 +1217,17 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
                 pieces.append('spacegroup={0}'.format(standardization['spacegroup_international']))
         if results.get('kmesh'):
             pieces.append('kmesh={0}'.format(tuple(results['kmesh'])))
-        if is_dmft:
+        if is_periodic_dmet:
+            pieces.append('DMET_converged={0}'.format(
+                yes_no(locale, bool(periodic_dmet.get('converged')))
+            ))
+            if results.get('reference_energy') is not None:
+                pieces.append('HF_reference_energy={0} Ha/cell'.format(results['reference_energy']))
+            if results.get('energy') is not None:
+                pieces.append('DMET_energy={0} Ha/cell'.format(results['energy']))
+            if periodic_dmet.get('impurity_solver'):
+                pieces.append('impurity_solver={0}'.format(periodic_dmet['impurity_solver']))
+        elif is_dmft:
             reference_label = 'DFT_GW' if dmft_method == 'gw_dmft' else 'HF'
             pieces.append('{0}_reference_completed={1}'.format(reference_label,
                 yes_no(locale, bool(results.get('reference_converged')))
@@ -1585,7 +1644,10 @@ def _correlated_subspace_approval_contract(
         return None
     solver_patch = patch.get('solver') if isinstance(patch.get('solver'), dict) else {}
     target_solver = str(solver_patch.get('name') or task_spec.solver.name or '').strip().lower().replace('-', '_')
-    if target_solver not in ('hf_dmft', 'gw_dmft'):
+    provider = str(embedding_patch.get('provider') or task_spec.embedding.provider)
+    if target_solver not in ('hf_dmft', 'gw_dmft') and not (
+        target_solver == 'dmet' and provider == 'libdmet2'
+    ):
         return None
     target_method = 'dft' if target_solver == 'gw_dmft' else 'hf'
     return {
@@ -1597,7 +1659,7 @@ def _correlated_subspace_approval_contract(
         'target_solver': target_solver,
         'task_spec_patch': copy.deepcopy(patch),
         'correlated_subspace_review': {
-            'provider': preparation.get('provider') or 'fcdmft',
+            'provider': preparation.get('provider') or provider,
             'localization_method': preparation.get('localization_method'),
             'localized_orbital_count': preparation.get('localized_orbital_count'),
             'estimated_eri_memory_mb': preparation.get('estimated_eri_memory_mb'),
@@ -1616,14 +1678,23 @@ def _task_approval_contract(
     )
 
 
+def _report_task_spec(state: Dict[str, Any]) -> Optional[TaskSpec]:
+    # A rejected shorthand request has never become a canonical TaskSpec.
+    # Preserve its original diagnostic instead of failing again while reporting.
+    if any(error.get('code') == 'invalid_task_input' for error in state.get('errors', [])):
+        return None
+    return task_spec_from_dict(state['task_spec'])
+
+
 def _build_task_report(state: Dict[str, Any]) -> Dict[str, Any]:
-    task_spec = task_spec_from_dict(state['task_spec'])
+    task_spec = _report_task_spec(state)
     return TaskReport(
         run_id=state.get('run_id'),
         work_dir=str(state.get('work_dir') or ''),
         channel=str(state.get('channel') or ''),
         calculation_role=str(state.get('calculation_role') or 'calculation'),
-        task_spec=task_spec_to_dict(task_spec),
+        task_spec=task_spec_to_dict(task_spec) if task_spec is not None else {},
+        rejected_input=copy.deepcopy(state['task_spec']) if task_spec is None else {},
         generated_input=state.get('generated_input'),
         execution_status=str(state.get('execution_status') or 'pending'),
         structured_results=copy.deepcopy(state.get('structured_results')),
@@ -1635,7 +1706,7 @@ def _build_task_report(state: Dict[str, Any]) -> Dict[str, Any]:
         applied_defaults=copy.deepcopy(state.get('applied_defaults', [])),
         validation_errors=list(state.get('validation_errors', [])),
         clarification_questions=list(state.get('clarification_questions', [])),
-        approval=_task_approval_contract(state, task_spec),
+        approval=_task_approval_contract(state, task_spec) if task_spec is not None else None,
         raw_stdout=str(state.get('raw_stdout') or ''),
         raw_scf_output=str(state.get('raw_scf_output') or ''),
         analysis_text=str(state.get('analysis_text') or ''),
@@ -1676,8 +1747,8 @@ def task_reporter(state: Dict[str, Any]) -> Dict[str, Any]:
     from .artifacts import get_run_dir
 
     state = compact_task_payload(state, get_run_dir(state))
-    task_spec = task_spec_from_dict(state['task_spec'])
-    approval = _task_approval_contract(state, task_spec)
+    task_spec = _report_task_spec(state)
+    approval = _task_approval_contract(state, task_spec) if task_spec is not None else None
     lifecycle = ensure_lifecycle(
         state.get('lifecycle'),
         'task',

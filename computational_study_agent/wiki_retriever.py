@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
@@ -42,6 +42,10 @@ class WikiPage:
     aliases: List[str]
     links: List[str]
     path: str
+    origin: str = 'builtin'
+    revision: int = 0
+    scope: Dict[str, Any] = field(default_factory=dict)
+    evidence: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def search_text(self) -> str:
@@ -94,6 +98,9 @@ def build_study_wiki_query(goal: str, seed_spec: Optional[Dict[str, Any]] = None
     terms = [goal, str(seed.get('objective') or '')]
     terms.append(str(seed.get('system_type') or '').replace('_', ' '))
     terms.extend(_scientific_values(seed.get('observables')))
+    size_check = seed.get('lattice_size_convergence')
+    if isinstance(size_check, dict) and size_check.get('enabled') is True:
+        terms.append('lattice size convergence periodic KUHF finite k-mesh')
     model = seed.get('base_model_spec') or {}
     if isinstance(model, dict):
         for field in ('model', 'preset', 'boundary'):
@@ -139,7 +146,40 @@ def build_study_wiki_query(goal: str, seed_spec: Optional[Dict[str, Any]] = None
                 if field != 'solver':
                     terms.append(field)
                 terms.extend(_scientific_values(value, parameter_names=True))
+        embedding = request.get('embedding')
+        solver = request.get('solver')
+        model_dmet = (solver.get('name') if isinstance(solver, dict) else solver) == 'dmet'
+        if isinstance(embedding, dict) and (model_dmet or embedding.get('enabled') is True):
+            # Model DMET selects its runtime here even with embedding.enabled=false.
+            # Retain the provider so retrieval can distinguish its native API.
+            terms.extend(_scientific_values(embedding.get('provider')))
     return '\n'.join(dict.fromkeys(term.strip() for term in terms if term.strip()))
+
+
+def build_analysis_wiki_query(analysis_package: Dict[str, Any], report: Optional[Dict[str, Any]] = None) -> str:
+    """Search context for result interpretation: the study, its methods, and what the diagnostics found."""
+    package = analysis_package or {}
+    terms = [str(package.get(field) or '') for field in ('objective', 'name', 'summary')]
+    terms.append(str(package.get('system_type') or '').replace('_', ' '))
+    for case in (report or {}).get('cases') or []:
+        request = case.get('request') if isinstance(case, dict) else None
+        if not isinstance(request, dict):
+            continue
+        for field in ('method', 'basis', 'reference', 'post_cas'):
+            terms.extend(_scientific_values(request.get(field)))
+        solver = request.get('solver')
+        if solver:
+            terms.extend(_scientific_values(solver, parameter_names=True))
+        status = (case.get('task_report') or {}).get('execution_status')
+        if status and status != 'succeeded':
+            terms.append(str(status))
+    diagnostics = package.get('scan_path_diagnostics') or {}
+    if isinstance(diagnostics, dict):
+        terms.append(str(diagnostics.get('summary') or ''))
+        for anomaly in diagnostics.get('anomalies') or []:
+            if isinstance(anomaly, dict):
+                terms.extend(_scientific_values(anomaly.get('kind')))
+    return '\n'.join(dict.fromkeys(term.strip() for term in terms if term and term.strip()))
 
 
 def _clip_passage(text: str, *, max_chars: int, weights: Dict[str, float]) -> str:
@@ -254,6 +294,11 @@ def _pages_from_export_payload(payload: Dict[str, Any]) -> List[WikiPage]:
             aliases=[str(value) for value in item.get('aliases') or []],
             links=[str(value) for value in item.get('links') or []],
             path=str(item.get('path') or ''),
+            origin=str(item.get('origin') or 'builtin'),
+            revision=int(item.get('revision') or 0),
+            scope=item.get('scope') or {},
+            evidence=(item['evidence'][0] if isinstance(item.get('evidence'), list) and item['evidence']
+                      else item.get('evidence') if isinstance(item.get('evidence'), dict) else {}),
         ))
     return [page for page in pages if page.slug]
 
@@ -293,7 +338,8 @@ def _load_pages_from_markdown(wiki_root: Path) -> List[WikiPage]:
 
 def load_wiki_pages(wiki_root: Optional[Path] = None) -> List[WikiPage]:
     if wiki_root is None:
-        return _load_pages_from_packaged_export()
+        from pyscf_agent.knowledge.service import KnowledgeService
+        return _pages_from_export_payload({'pages': KnowledgeService().effective_pages()})
     return _load_pages_from_markdown(Path(wiki_root))
 
 
@@ -345,29 +391,93 @@ def retrieve_wiki_pages(
     query_tokens = sorted(set(_tokenize(prompt)))
     if not pages or not query_tokens:
         return []
-    frequencies = _document_frequencies(pages)
+    # Approved experience must not change the IDF/ranking of the built-in rules.
+    baseline = [page for page in pages if page.origin != 'local']
+    experience = [page for page in pages if page.origin == 'local']
+    scope_tokens = set(query_tokens)
+    if re.search(r'\bmodel[\s_-]+hamiltonian\b', prompt, flags=re.IGNORECASE):
+        scope_tokens.add('model_hamiltonian')
+
+    def matches_scope(page: WikiPage) -> bool:
+        if page.origin == 'builtin':
+            return True
+        for key in ('provider', 'system_type'):
+            value = str(page.scope.get(key) or '').lower()
+            choices = ({'libdmet', 'libdmet2', 'fcdmft'} if key == 'provider'
+                       else {'molecular', 'periodic', 'model_hamiltonian'})
+            requested = choices.intersection(scope_tokens)
+            if value in choices and requested and value not in requested:
+                return False
+        return True
+
+    frequencies = _document_frequencies(baseline)
     hits = [
-        _score_page(page, query_tokens, frequencies, len(pages))
-        for page in pages
+        _score_page(page, query_tokens, frequencies, len(baseline))
+        for page in baseline
     ]
-    hits = [hit for hit in hits if hit.score > 0]
+    hits = [hit for hit in hits if hit.score > 0 and matches_scope(hit.page)]
     hits.sort(key=lambda hit: (-hit.score, hit.page.title))
     primary = hits[:max(1, top_k)]
+    local_frequencies = _document_frequencies(experience)
+    local_hits = [_score_page(page, query_tokens, local_frequencies, len(experience)) for page in experience]
+    # Scope travels with every excerpt. Prefer experience matching explicit
+    # scientific identifiers; never retrieve a different provider/system solely
+    # because generic words in its analysis matched the query.
+    local_hits = sorted((hit for hit in local_hits if hit.score > 0 and matches_scope(hit.page)),
+                        key=lambda hit: (-hit.score, hit.page.title))
     if not include_neighbors:
-        return primary
+        return (primary + local_hits[:2])[:max(1, top_k)]
+    # Reuse two of the existing neighbor slots instead of increasing the prompt
+    # budget or removing the primary capability/limitation pages.
+    primary = primary + local_hits[:2]
     by_slug = {page.slug: page for page in pages}
-    by_title = {page.title.lower(): page for page in pages}
+    # A local page may intentionally reuse a title. It must not silently replace
+    # the destination of a built-in rule's title links; its slug remains usable.
+    by_title: Dict[str, WikiPage] = {}
+    for page in baseline + experience:
+        by_title.setdefault(page.title.lower(), page)
     selected = {hit.page.slug for hit in primary}
     expanded = list(primary)
+    local_count = sum(hit.page.origin == 'local' for hit in expanded)
     for hit in primary:
         for link in hit.page.links:
             linked_page = by_slug.get(link) or by_title.get(link.lower())
-            if linked_page and linked_page.slug not in selected:
+            if (linked_page and linked_page.slug not in selected and matches_scope(linked_page)
+                    and (linked_page.origin != 'local' or local_count < 2)):
                 selected.add(linked_page.slug)
                 expanded.append(WikiHit(page=linked_page, score=hit.score * 0.35, reasons=['linked']))
+                local_count += linked_page.origin == 'local'
                 if len(expanded) >= top_k + 3:
                     return expanded
     return expanded
+
+
+def _local_prompt_excerpt(page: WikiPage, *, max_chars: int, query_tokens: Sequence[str]) -> str:
+    """Charge editable metadata and provenance to the same budget as the body."""
+    budget = max(0, max_chars)
+    scope = json.dumps(page.scope or {}, ensure_ascii=False)
+    scope_budget = min(600, budget // 3)
+    scope_complete = len(scope) <= scope_budget
+    if not scope_complete:
+        scope = scope[:scope_budget] + ' [...]'
+    parts = [
+        '[Wiki Page: {0}]'.format(page.title[:min(200, budget // 5)]),
+        'Human-reviewed local knowledge, revision {0}; applicability: {1}'.format(page.revision, scope),
+    ]
+    if scope_complete:
+        parts.insert(1, 'Summary: ' + page.summary[:min(280, budget // 5)])
+    if page.evidence.get('analysis_id'):
+        parts.append('Source analysis: ' + str(page.evidence['analysis_id'])[:100])
+    if not scope_complete:
+        # Omitting conditions while retaining conclusions could broaden a rule.
+        # Keep only a pointer to this page when its applicability cannot fit.
+        parts.append('Applicability is incomplete. Read the full page before applying this knowledge; '
+                     'the finding is omitted from this excerpt.')
+    prefix = '\n'.join(parts)[:budget]
+    if not scope_complete:
+        return prefix
+    content = _compact_body(page.body, max_chars=budget - len(prefix) - 1, query_tokens=query_tokens)
+    return prefix + ('\n' + content if content else '')
 
 
 def build_wiki_evidence_pack(
@@ -377,6 +487,8 @@ def build_wiki_evidence_pack(
     wiki_root: Optional[Path] = None,
     max_chars_per_page: int = 1800,
 ) -> Dict[str, Any]:
+    if top_k <= 0:  # retrieval disabled: the planner receives no wiki evidence
+        return {'query': prompt, 'pages': []}
     hits = retrieve_wiki_pages(prompt, top_k=top_k, wiki_root=wiki_root)
     return {
         'query': prompt,
@@ -388,8 +500,15 @@ def build_wiki_evidence_pack(
                 'score': round(hit.score, 4),
                 'reasons': hit.reasons,
                 'path': hit.page.path,
+                'origin': hit.page.origin,
+                'revision': hit.page.revision,
+                'scope': hit.page.scope,
+                'analysis_id': hit.page.evidence.get('analysis_id'),
                 'content': _compact_body(hit.page.body, max_chars=max_chars_per_page,
                                          query_tokens=_tokenize(prompt)),
+                **({'prompt_excerpt': _local_prompt_excerpt(
+                    hit.page, max_chars=max_chars_per_page, query_tokens=_tokenize(prompt),
+                )} if hit.page.origin in ('local', 'override') else {}),
             }
             for hit in hits
         ],
@@ -407,8 +526,16 @@ def format_wiki_evidence_for_prompt(pack: Dict[str, Any]) -> str:
         'Distinguish implemented behavior from heuristics, roadmap proposals, and archived evidence.',
     ]
     for page in pages:
+        if 'prompt_excerpt' in page:
+            blocks.append(str(page['prompt_excerpt']))
+            continue
         blocks.append('\n[Wiki Page: {0}]'.format(page.get('title')))
         if page.get('summary'):
             blocks.append('Summary: {0}'.format(page.get('summary')))
+        if page.get('origin') in ('local', 'override'):
+            blocks.append('Human-reviewed local knowledge, revision {0}; applicability: {1}'.format(
+                page.get('revision'), json.dumps(page.get('scope') or {}, ensure_ascii=False)))
+            if page.get('analysis_id'):
+                blocks.append('Source analysis: ' + str(page['analysis_id']))
         blocks.append(str(page.get('content') or '').strip())
     return '\n'.join(blocks).strip()

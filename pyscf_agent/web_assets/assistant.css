@@ -27,7 +27,9 @@ a.ghost-link { margin-top: 0; min-height: 2.75rem; padding: 0 1.2rem; border-rad
 .page { max-width: 1360px; margin: 0 auto; padding: 2rem; }
 .hero { margin-bottom: 1.5rem; padding: 1.25rem 1.5rem; border-radius: 0.5rem; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05); }
 .hero-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
-.hero-actions { display: flex; gap: 0.75rem; flex-wrap: wrap; justify-content: flex-end; }
+.hero-actions { display: flex; flex-direction: row; flex-wrap: wrap; justify-content: flex-end; gap: 0.75rem; align-items: center; }
+#wiki-extraction-controls button { margin-left: 0; }
+#wiki-extraction-links { display: flex; flex-direction: column; gap: 0.4rem; }
 .hero p, .page-subtitle { margin: 0; max-width: 60rem; color: var(--muted); font-size: 0.95rem; line-height: 1.45; }
 .task-context-panel { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid rgba(148, 163, 184, 0.24); display: grid; gap: 1rem; }
 .task-context-panel select, .task-context-panel input, .task-context-panel button { height: 2.75rem; min-height: 2.75rem; padding-top: 0; padding-bottom: 0; box-sizing: border-box; }

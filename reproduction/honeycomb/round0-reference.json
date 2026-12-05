@@ -1,0 +1,399 @@
+{
+  "source": "Archived honeycomb snapshot 2026-10-30, original-seed points in local round 0",
+  "study_ids": {
+    "afm": "20261029-141213-6e43aad3",
+    "cdw": "20261029-141213-7b3e1cfd"
+  },
+  "absolute_tolerances": {
+    "energy_per_site": 0.0005,
+    "mean_double_occupancy": 0.0005
+  },
+  "afm": [
+    {
+      "variables": {
+        "U": 1,
+        "V": 0
+      },
+      "energy_per_site": -1.339419819716866,
+      "mean_double_occupancy": 0.2281058613064398,
+      "source_sha256": {
+        "result-dmet.json": "7dc0ba22b703783766b2ba8cce2d980a693325f33445bf0f70cac8372b36ecb3",
+        "job-task-report.json": "8d366e7ec4299572083f2098e7412aeb9e8e1cfa1693b205b249ef67e8d9be31"
+      }
+    },
+    {
+      "variables": {
+        "U": 1,
+        "V": 1
+      },
+      "energy_per_site": -0.047106475139673254,
+      "mean_double_occupancy": 0.24519420811937848,
+      "source_sha256": {
+        "result-dmet.json": "169bc89c21560650e0a18ffa952315c1ebf6c61d04a9f414afc51b4271a8a87c",
+        "job-task-report.json": "86075a24253ede257b322cbf50b754e001bf85f9ea7817b668d24d3a816536b6"
+      }
+    },
+    {
+      "variables": {
+        "U": 1,
+        "V": 2
+      },
+      "energy_per_site": 0.20057323440161795,
+      "mean_double_occupancy": 0.475843899691387,
+      "source_sha256": {
+        "result-dmet.json": "1dd44b6a554bb7180bcc03875cbc210e8754f8a81ce48af76516d869dea74557",
+        "job-task-report.json": "8df82577dec5b7f35b99770d7008fac8ab576c58ff45fbae5765afa263677792"
+      }
+    },
+    {
+      "variables": {
+        "U": 1,
+        "V": 4
+      },
+      "energy_per_site": 0.3547650307944662,
+      "mean_double_occupancy": 0.4934563544588569,
+      "source_sha256": {
+        "result-dmet.json": "d9f199f453d0070cb375078445e2d5d3066273601d196136cd5d66b88301f35d",
+        "job-task-report.json": "25716a3d22158be710f6fc7c2b1457c7ee63d1f83951e16e34db3c0ff091b7d2"
+      }
+    },
+    {
+      "variables": {
+        "U": 2,
+        "V": 0
+      },
+      "energy_per_site": -1.1328268338589267,
+      "mean_double_occupancy": 0.2067185237540465,
+      "source_sha256": {
+        "result-dmet.json": "357bff6a7eccc013c23ca3152dd9a0f7e6d9bbc32961d9b0c3e4792d4c41d0ee",
+        "job-task-report.json": "95f96ef4088a221fedd90aa23dfb22a009f58f6f58625ffb96acf4d30b08b511"
+      }
+    },
+    {
+      "variables": {
+        "U": 2,
+        "V": 1
+      },
+      "energy_per_site": 0.24820713186917365,
+      "mean_double_occupancy": 0.20755629449560645,
+      "source_sha256": {
+        "result-dmet.json": "3c29d1db487044f2b9dbb6d324c5d3390451f6e78ed6ce23600d73ef423629cd",
+        "job-task-report.json": "bab9d95f3e7e631e49ae21843bf956b6ca26b816b012acddcabb1b00ccec6766"
+      }
+    },
+    {
+      "variables": {
+        "U": 2,
+        "V": 2
+      },
+      "energy_per_site": 0.6675127142471358,
+      "mean_double_occupancy": 0.4706229677978429,
+      "source_sha256": {
+        "result-dmet.json": "4f3f671df60377e94117720802d440fded686fc4aadfac2f0666c792786021a6",
+        "job-task-report.json": "315fb62d3b2a4fa5f3ab0bbd49b21bc06f1722e3967ac8fee0e462ccbba11aa2"
+      }
+    },
+    {
+      "variables": {
+        "U": 2,
+        "V": 4
+      },
+      "energy_per_site": 0.848559453475546,
+      "mean_double_occupancy": 0.4936247976294268,
+      "source_sha256": {
+        "result-dmet.json": "8085c701ab38fbdb3ff8ee1cecd1f63158fa5e20f1d229fc030bfbc29782035f",
+        "job-task-report.json": "1e9107e336feeb040e80d6bc90e9cdb7e0692cae6aac4f8011ce37c7811d2b4f"
+      }
+    },
+    {
+      "variables": {
+        "U": 4,
+        "V": 0
+      },
+      "energy_per_site": -0.7947976648231919,
+      "mean_double_occupancy": 0.15927577537459137,
+      "source_sha256": {
+        "result-dmet.json": "8a81735738c2bb71dafcf8a9ffa2fe2b1f2e0266475caf6ed722aa6600da78d6",
+        "job-task-report.json": "d710f5c94e3381f24a0a3690ba1f7e74902165fc746eb58f82aef246429d3d0c"
+      }
+    },
+    {
+      "variables": {
+        "U": 4,
+        "V": 1
+      },
+      "energy_per_site": 0.6875926280757783,
+      "mean_double_occupancy": 0.12266519452878094,
+      "source_sha256": {
+        "result-dmet.json": "4d367f9a60c863af85747fd2a5acd791697784477bf8f0be5f1bea2e26419d3c",
+        "job-task-report.json": "a88ae941ae6e8496e8bf66c2725abdbc50a9b2ac46d123793687184549792455"
+      }
+    },
+    {
+      "variables": {
+        "U": 4,
+        "V": 2
+      },
+      "energy_per_site": 2.0312831491514,
+      "mean_double_occupancy": 0.15678295500604675,
+      "source_sha256": {
+        "result-dmet.json": "9dd4ab3758e2d20a2b143565e0472a63b2579cc112d3e924f4e3bed25b8cdeb8",
+        "job-task-report.json": "831d939f1cd94399436508e5dcb62f08ac1cb2e0b9a9ab419a76b6e4777586f3"
+      }
+    },
+    {
+      "variables": {
+        "U": 4,
+        "V": 4
+      },
+      "energy_per_site": 1.8286610517590227,
+      "mean_double_occupancy": 0.4905931357996114,
+      "source_sha256": {
+        "result-dmet.json": "d42750fb7724937170f788a29acdb8f9f9470c96593470f9b56cd67abd52bace",
+        "job-task-report.json": "603c492aa2782ad36e0df3c01c239b3ac83563b951becb77053be1d8b80b3a5d"
+      }
+    },
+    {
+      "variables": {
+        "U": 8,
+        "V": 0
+      },
+      "energy_per_site": -0.4170839834207748,
+      "mean_double_occupancy": 0.06319454916233938,
+      "source_sha256": {
+        "result-dmet.json": "4f58798b5fe41988d1bf2ce214ebd3b95b37cb8bbcec60f627b3cd325240c83e",
+        "job-task-report.json": "5b034a841e5512f2a44df0cd6d8d9ba008791fd233fab889c97d887ec47c7cc4"
+      }
+    },
+    {
+      "variables": {
+        "U": 8,
+        "V": 1
+      },
+      "energy_per_site": 1.037520175298896,
+      "mean_double_occupancy": 0.05957082748128253,
+      "source_sha256": {
+        "result-dmet.json": "f5adb42a4104c6e99bfc1b06c7e390501515850ef6f12b1125d8811cbde0d8bf",
+        "job-task-report.json": "a646c91e11d76f40a03773e2b3cff94c3ca96573b0dffe11ce2bf40a8e445605"
+      }
+    },
+    {
+      "variables": {
+        "U": 8,
+        "V": 2
+      },
+      "energy_per_site": 2.4758055893626008,
+      "mean_double_occupancy": 0.07588181799228917,
+      "source_sha256": {
+        "result-dmet.json": "6a6dae4d6f2f7c5ca107afe933c7a6bacda58cb6bc3d23aa73a8f13e24437e7f",
+        "job-task-report.json": "46fa9d8872313b63a76cefcf94b5d0924a41db19c8506a3e390b27aeeb78cdea"
+      }
+    },
+    {
+      "variables": {
+        "U": 8,
+        "V": 4
+      },
+      "energy_per_site": 5.342846830710667,
+      "mean_double_occupancy": 0.08877984895132207,
+      "source_sha256": {
+        "result-dmet.json": "9d5ddcbb255c24e1f6b2483688d94372f32eb8e21c4be130390ee1cb48171bc8",
+        "job-task-report.json": "14bec167bba984aa28d862241ab7769402c3bf430ccc3ebef64b963b7175e88e"
+      }
+    }
+  ],
+  "cdw": [
+    {
+      "variables": {
+        "U": 1,
+        "V": 0
+      },
+      "energy_per_site": -1.339468331400582,
+      "mean_double_occupancy": 0.2281190893636421,
+      "source_sha256": {
+        "result-dmet.json": "6b335c7258cf35ef30959e332da6c0db80db460d56ac63a82e22299613d9da13",
+        "job-task-report.json": "4a63e39b41aa85435a9e4530ae4b7ad790900e39ad693a59329be62f49358f21"
+      }
+    },
+    {
+      "variables": {
+        "U": 1,
+        "V": 1
+      },
+      "energy_per_site": -0.15315218140850673,
+      "mean_double_occupancy": 0.3915377023673914,
+      "source_sha256": {
+        "result-dmet.json": "250b733d0e7e7a17f251ec3e803d130c0f9bf682df504e7e3d5fe1fae8ad3e8b",
+        "job-task-report.json": "00bc6c25027679bc34c61aee8761b4a44fe20907e43bcbd8af4510559876abdc"
+      }
+    },
+    {
+      "variables": {
+        "U": 1,
+        "V": 2
+      },
+      "energy_per_site": 0.18614303842668822,
+      "mean_double_occupancy": 0.47302391577399944,
+      "source_sha256": {
+        "result-dmet.json": "c1823726a76c96f700d7f9ad25e9ae2ffafe02b03c410282511380958e54f7a8",
+        "job-task-report.json": "d00c482287e3946006c0b353da12493ffd70181151b7cd82e6ff9d51122a6118"
+      }
+    },
+    {
+      "variables": {
+        "U": 1,
+        "V": 4
+      },
+      "energy_per_site": 0.35259138550306984,
+      "mean_double_occupancy": 0.4918193815291014,
+      "source_sha256": {
+        "result-dmet.json": "8001e5557e54b4f752cee383d36f4e15edcc217448e1ce9d44f71ee1b2d7df37",
+        "job-task-report.json": "0c307d523f7a58039cadf6c66e9618f19913b14b71e74c12e31adcc0246cedfe"
+      }
+    },
+    {
+      "variables": {
+        "U": 2,
+        "V": 0
+      },
+      "energy_per_site": -1.1328326366762556,
+      "mean_double_occupancy": 0.20672962364810324,
+      "source_sha256": {
+        "result-dmet.json": "47b6cfebe0971a7c5b2f808dc514430c2a748b25f308bc436ebe81df498c9cf0",
+        "job-task-report.json": "c2a4891ac11b4beef4288c300ca1d9cd5ffacab600b04f3ce89fd4ceff7bd5c7"
+      }
+    },
+    {
+      "variables": {
+        "U": 2,
+        "V": 1
+      },
+      "energy_per_site": 0.16479506373617503,
+      "mean_double_occupancy": 0.29201934927405543,
+      "source_sha256": {
+        "result-dmet.json": "8daf928728d0e835917b1993b63d845e98f0a7840bec5c123f55d2cda1808afc",
+        "job-task-report.json": "ab2472bed2a05bfeda86b7ebcd8ac47869158bd151e4c7afcf29a0a9388141b1"
+      }
+    },
+    {
+      "variables": {
+        "U": 2,
+        "V": 2
+      },
+      "energy_per_site": 0.649158179473019,
+      "mean_double_occupancy": 0.4661634167754851,
+      "source_sha256": {
+        "result-dmet.json": "30e35133d7ad7c833e14669bc781e9155974873123bf1616441283a15f55351a",
+        "job-task-report.json": "fde6429ba53bf27b51ef50f10bfe559fc1c63401c199080ddf6e7788ee64dedb"
+      }
+    },
+    {
+      "variables": {
+        "U": 2,
+        "V": 4
+      },
+      "energy_per_site": 0.8416692902689035,
+      "mean_double_occupancy": 0.4914610327794602,
+      "source_sha256": {
+        "result-dmet.json": "c5c8144fa0d088c23bb587b1d9780e86098845e92ee5dec8cec2c8b9dc7ed8f3",
+        "job-task-report.json": "d1977e83265dda50f68ee7e6e7a75dbffd817362062dcd99ce157ad917bfbaa5"
+      }
+    },
+    {
+      "variables": {
+        "U": 4,
+        "V": 0
+      },
+      "energy_per_site": -0.7984979402166803,
+      "mean_double_occupancy": 0.16673579685427495,
+      "source_sha256": {
+        "result-dmet.json": "0b5e6394a0ed651d0931cd611c46d98e1a967ebcc7dbfd30e613e670fdd132f8",
+        "job-task-report.json": "31d413b9daa5e9e3a802c1ab2fd0f9bfd8b08e1a5f04f4be926fb32dde2fb504"
+      }
+    },
+    {
+      "variables": {
+        "U": 4,
+        "V": 1
+      },
+      "energy_per_site": 0.6089796931807141,
+      "mean_double_occupancy": 0.20299197040307956,
+      "source_sha256": {
+        "result-dmet.json": "38ed136135ff09a6d08dab55c2534a5cffd43ad6c337ba9116cb4377c6f6b9d7",
+        "job-task-report.json": "e32337726627637d7b9304eff0039380f2facae3621fffb611eb4f021f193654"
+      }
+    },
+    {
+      "variables": {
+        "U": 4,
+        "V": 2
+      },
+      "energy_per_site": 1.5423039529448568,
+      "mean_double_occupancy": 0.44416373225779765,
+      "source_sha256": {
+        "result-dmet.json": "0834b0f1153e0aad7f814e3e2f29c2cfc7a2146f18d8c229a055c140c882e6be",
+        "job-task-report.json": "1ff75fda4ad2d2edce937c76c274ee1262ab15155f489a5c423c486bb74db0b2"
+      }
+    },
+    {
+      "variables": {
+        "U": 4,
+        "V": 4
+      },
+      "energy_per_site": 1.8233915916569376,
+      "mean_double_occupancy": 0.4889174462263539,
+      "source_sha256": {
+        "result-dmet.json": "d3152214f5537ef5a5679bb361240099f9088273a22d51d7465158c368b71a42",
+        "job-task-report.json": "f986a630d2c0711524f85ca02cc54289bf4b201dc3f92e3b1aa9393626fe3846"
+      }
+    },
+    {
+      "variables": {
+        "U": 8,
+        "V": 0
+      },
+      "energy_per_site": -0.38989100859338766,
+      "mean_double_occupancy": 0.10264904529233751,
+      "source_sha256": {
+        "result-dmet.json": "4751d82fbbd7c532b4093a79e85be33ed77b0a95bf4e31b5258092034fcdd183",
+        "job-task-report.json": "c135888537abff66097be364ab6f644556e09eb7c6cd038591ca068f20886ce2"
+      }
+    },
+    {
+      "variables": {
+        "U": 8,
+        "V": 1
+      },
+      "energy_per_site": 1.1055251610792776,
+      "mean_double_occupancy": 0.12834551641707073,
+      "source_sha256": {
+        "result-dmet.json": "048a820e07290b1811b9f4dadaf5000295b5848c02afccb6adcd0ff64cc34422",
+        "job-task-report.json": "5ba08f2c9902d59d1bd9775c597785c8e03a9391194c44b668c6ad6566678d07"
+      }
+    },
+    {
+      "variables": {
+        "U": 8,
+        "V": 2
+      },
+      "energy_per_site": 2.559672285726581,
+      "mean_double_occupancy": 0.15750444363627963,
+      "source_sha256": {
+        "result-dmet.json": "3b2ef359f0a4814fd11b3a9c84fd2a803de23c41c2b08953cd64dd008fd11b6a",
+        "job-task-report.json": "70813dccf1a87676577f20eb780aeb9e24392ef56d7bd07fd3901a209f7e8f72"
+      }
+    },
+    {
+      "variables": {
+        "U": 8,
+        "V": 4
+      },
+      "energy_per_site": 3.7612336281606162,
+      "mean_double_occupancy": 0.48238794440552246,
+      "source_sha256": {
+        "result-dmet.json": "7411f84aba8e0bf9d3e6dd1b664e3484a94510d1a6b34e21da96ef2579773f86",
+        "job-task-report.json": "b936af2b896c26d415551118bbce053de434acc17f725fb8dd379c1b2ae3bfea"
+      }
+    }
+  ]
+}

@@ -383,8 +383,9 @@ function renderAdaptiveState(payload) {
   }
   target.className = 'adaptive-decision-list';
   const recoveryCount = Array.isArray(adaptive.recovery_decisions) ? adaptive.recovery_decisions.length : 0;
-  const refinedResultsAvailable = Boolean(adaptive.refined_report || (Array.isArray(payload.comparison_table) && payload.comparison_table.length));
   const refinedRows = adaptiveRefinedRows(payload);
+  const refinedResultsAvailable = refinedRows.length > 0;
+  const pendingRefinedApproval = activeSpaceApprovalRows(payload, 'refined').length > 0;
   const recoveryByCaseId = adaptiveRecoveryDecisionMap(payload);
   const finalLevels = refinedRows.map((row) => {
     if (!row || !row.case_id) {
@@ -405,7 +406,7 @@ function renderAdaptiveState(payload) {
   ].filter(Boolean);
   target.innerHTML = [
     adaptivePhaseCard('Step 1: Initial scan', `${initialScanCases || initialScanDecisions.length} planned case(s); ${initialScanDetail}.`, '', 'complete'),
-    adaptivePhaseCard('Step 2: Refined calculation', `${refinedCases || refinedDecisions.length || decisions.length} refined case(s); ${methodLabel}=${(refinedMethods.length ? refinedMethods : recommendedMethods).join(', ') || 'selected by diagnostics'}`, recoveryCount ? `${recoveryCount} fallback recovery case(s) applied.` : '', recoveryCount ? 'recovered' : (refinedResultsAvailable ? 'complete' : 'ready')),
+    adaptivePhaseCard('Step 2: Refined calculation', `${refinedCases || refinedDecisions.length || decisions.length} refined case(s); ${methodLabel}=${(refinedMethods.length ? refinedMethods : recommendedMethods).join(', ') || 'selected by diagnostics'}`, pendingRefinedApproval ? 'Review and approve the proposed active spaces before running the refined plan.' : recoveryCount ? `${recoveryCount} fallback recovery case(s) applied.` : '', pendingRefinedApproval ? 'approval required' : recoveryCount ? 'recovered' : (refinedResultsAvailable ? 'complete' : 'ready')),
     summaryLines.length ? adaptivePhaseCard('Selection summary', summaryLines[0], summaryLines.slice(1), 'summary') : '',
   ].join('');
 }

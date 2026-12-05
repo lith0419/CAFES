@@ -15,6 +15,28 @@ def build_embedding_families(
     return {
         'embedding_providers': [
             _capability(
+                'libdmet2',
+                'libDMET2 embedding provider',
+                'embedding.backend',
+                description='Runs periodic IAO+PAO ab initio DMET and the registered single-band Hubbard model-DMET contract.',
+                required_provider_ids=('provider.libdmet2',),
+                limitations=[
+                    'Uses the independent libdmet2 namespace; legacy libdmet can remain installed.',
+                    'Periodic ab initio supports restricted HF with FCI/CCSD. Model DMET supports RHF/UHF with FCI, CCSD, or the optional block2 bridge.',
+                ],
+                metadata={
+                    'optional_dependency': 'libdmet2',
+                    'system_types': ['periodic', 'model_hamiltonian'],
+                    'supported_stages': ['hf_reference', 'localization', 'subspace_audit', 'dmet_self_consistency'],
+                    'artifact_kinds': [
+                        'embedding_reference', 'localized_subspace', 'localized_hamiltonian',
+                        'correlated_subspace_audit', 'periodic_dmet_result',
+                        'periodic_dmet_iteration_history', 'periodic_dmet_arrays', 'periodic_dmet_output_log',
+                        'periodic_dmet_checkpoint',
+                    ],
+                },
+            ),
+            _capability(
                 'libdmet',
                 'libDMET embedding provider',
                 'embedding.backend',
@@ -304,12 +326,39 @@ def build_embedding_families(
         ],
         'embedding_methods': [
             _capability(
+                'model_dmet_libdmet2',
+                'libDMET2 model DMET',
+                'embedding.method',
+                required_provider_ids=('provider.libdmet2',),
+                limitations=[
+                    'Requires explicit embedding.provider=libdmet2; default model DMET keeps legacy libdmet.',
+                    'Shares the registered libdmet single-band Hubbard request contract: translated representatives or complete finite-graph partitions, restricted/fixed-spin unrestricted references, variable filling, FCI/CCSD/block2 impurities and interacting/noninteracting baths.',
+                    'Nonzero spin requires a translated representative fragment. Translated intersite V requires a translation-audited Builder graph and a noninteracting bath; use finite_graph for interacting-bath V.',
+                    'PM/AF/FM/CDW seeds obey the common spin constraints. FCI smearing is opt-in, CCSD shares its default beta, and qualified density-only warm starts are supported.',
+                    'Ground-state DMET only; full native checkpoint restart is unsupported. block2 requires its separately installed runtime.',
+                ],
+                metadata={
+                    'embedding_provider': 'libdmet2',
+                    'availability_field': 'model_dmet_available',
+                    'request_contract': 'model_hamiltonian.solver.dmet',
+                    'impurity_solvers': ['fci', 'ccsd', 'block2_dmrg'],
+                    'references': ['restricted', 'unrestricted'],
+                    'execution_modes': ['translational', 'finite_graph'],
+                    'bath_modes': ['interacting', 'noninteracting'],
+                    'default_bath_mode': 'interacting',
+                    'reference_density_guesses': ['pm', 'af', 'fm', 'cdw'],
+                    'conditional_providers': {'impurity_solver=block2_dmrg': ['provider.block2']},
+                    'artifact_kinds': ['dmet_result', 'dmet_iteration_history', 'dmet_numerical_arrays',
+                                       'dmet_mean_field_state', 'dmet_output_log', 'dmet_checkpoint'],
+                },
+            ),
+            _capability(
                 'dmet',
                 'Density matrix embedding theory',
                 'embedding.method',
                 limitations=[
                     'Restricted and fixed-spin unrestricted references are supported; nonzero spin currently uses one translated representative fragment.',
-                    'Model Hamiltonians consume Builder sites and bonds directly; ab initio DMET remains design-only.',
+                    'This legacy model solver consumes Builder sites and bonds directly; periodic ab initio DMET uses the separate libDMET2 provider.',
                     'Translation-audited periodic Builder cells reuse one representative impurity; other graphs use an explicit finite-graph partition.',
                     'The Schmidt bath retains projected two-body interactions by default; a noninteracting-bath approximation remains available explicitly.',
                     'The result is ground-state only and reports both per-site energy and a lattice-total estimate.',

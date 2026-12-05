@@ -67,6 +67,13 @@ def build_default_provider_contracts() -> List[ProviderContract]:
             aliases=('libdmet', 'libdmet_embedding'),
         ),
         ProviderContract(
+            provider_id='provider.libdmet2',
+            label='libDMET2',
+            optional_dependency='libdmet2',
+            description='Provides periodic restricted ab initio DMET and the shared Hubbard model-DMET contract in the independent libdmet2 namespace.',
+            aliases=('libdmet2',),
+        ),
+        ProviderContract(
             provider_id='provider.fcdmft',
             label='fcDMFT',
             optional_dependency='fcdmft',
@@ -80,6 +87,18 @@ def build_default_provider_contracts() -> List[ProviderContract]:
 
 
 TASK_PROVIDER_BINDINGS = {
+    'embedding.libdmet2.prepare': (
+        'provider.libdmet2', 'pyscf_agent.providers.libdmet2.module.prepare_periodic_dmet_provider'
+    ),
+    'embedding.libdmet2.model_dmet': (
+        'provider.libdmet2', 'pyscf_agent.providers.libdmet2.model.prepare_model_dmet_provider'
+    ),
+    'embedding.libdmet2.prepare_subspace': (
+        'provider.libdmet2', 'pyscf_agent.providers.libdmet2.module.prepare_periodic_dmet_subspace'
+    ),
+    'embedding.libdmet2.dmet': (
+        'provider.libdmet2', 'pyscf_agent.providers.libdmet2.module.execute_periodic_dmet'
+    ),
     'core.input_generation': ('provider.pyscf_agent', 'pyscf_agent.backend.execution.input_generator'),
     'core.execution': ('provider.pyscf', 'pyscf_agent.backend.execution.runner'),
     'embedding.libdmet.reference_density.pm': (
@@ -249,6 +268,10 @@ def build_default_workflow_templates() -> List[WorkflowTemplateContract]:
                 'model.correlation_diagnostics',
                 'periodic.band_analysis',
                 'embedding.libdmet.dmet',
+                'embedding.libdmet2.model_dmet',
+                'embedding.libdmet2.prepare',
+                'embedding.libdmet2.prepare_subspace',
+                'embedding.libdmet2.dmet',
                 'embedding.fcdmft.prepare',
                 'embedding.fcdmft.periodic_gw',
                 'embedding.fcdmft.prepare_subspace',
@@ -309,6 +332,31 @@ def build_default_workflow_templates() -> List[WorkflowTemplateContract]:
                 'Run the bounded libDMET mean-field, bath, impurity, '
                 'correlation-potential, and self-consistency workflow.'
             ),
+        ),
+        WorkflowTemplateContract(
+            template_id='embedding.template.model_dmet_libdmet2',
+            label='libDMET2 Hubbard model DMET workflow',
+            scope='task',
+            required_module_ids=(task_module_entry_id('embedding.libdmet2.model_dmet'),),
+            optional_module_ids=(task_module_entry_id('model.correlation_diagnostics'),),
+            entry_capability_ids=('embedding.method.model_dmet_libdmet2',),
+            description=(
+                'Run the shared Hubbard DMET contract with native libDMET2: '
+                'translated representatives or complete finite-graph partitions, '
+                'RHF/UHF, FCI/CCSD/optional block2, and interacting or noninteracting baths.'
+            ),
+        ),
+        WorkflowTemplateContract(
+            template_id='embedding.template.periodic_dmet',
+            label='libDMET2 periodic DMET workflow',
+            scope='task',
+            required_module_ids=tuple(task_module_entry_id(module_id) for module_id in (
+                'embedding.libdmet2.prepare',
+                'embedding.libdmet2.prepare_subspace',
+                'embedding.libdmet2.dmet',
+            )),
+            entry_capability_ids=('periodic.solver.dmet',),
+            description='Run periodic restricted HF, review the localized subspace, and execute libDMET2 DMET.',
         ),
         WorkflowTemplateContract(
             template_id='embedding.template.hf_dmft',

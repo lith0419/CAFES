@@ -1,4 +1,4 @@
-"""Finite-graph DMET density warm starts with explicit artifact provenance."""
+"""DMET density warm starts with explicit artifact and site-basis provenance."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import copy
 import hashlib
 import io
 import json
+import math
 from pathlib import Path
 
 STATE_SCHEMA = 'pyscf-agent.dmet-mean-field-state.v1'
@@ -15,13 +16,16 @@ STATE_KIND = 'dmet_mean_field_state'
 def normalize_density_source(value):
     if value is None:
         return None
-    allowed = {'source_case_id', 'source_run_id', 'path', 'sha256'}
+    allowed = {'source_case_id', 'source_run_id', 'path', 'sha256', 'allow_beta_change'}
     if not isinstance(value, dict) or set(value) - allowed:
         raise ValueError(
             'reference_density_source requires source_case_id or a pinned artifact path'
         )
     result = copy.deepcopy(value)
-    if any(not isinstance(item, str) or not item.strip() for item in result.values()):
+    if 'allow_beta_change' in result and not isinstance(result['allow_beta_change'], bool):
+        raise ValueError('reference_density_source.allow_beta_change must be boolean')
+    if any(not isinstance(item, str) or not item.strip()
+           for key, item in result.items() if key != 'allow_beta_change'):
         raise ValueError('reference_density_source fields must be nonempty strings')
     if result.get('path'):
         if not Path(result['path']).expanduser().is_absolute():
@@ -34,6 +38,27 @@ def normalize_density_source(value):
             'Deferred reference_density_source requires source_case_id and no checksum'
         )
     return result
+
+
+def _compatible_density_policies(source, target, *, allow_beta_change=False):
+    """An explicit annealing seed may change finite beta, never the solver/basis."""
+    if source == target:
+        return True
+    if not allow_beta_change or not isinstance(source, dict):
+        return False
+    source, target = copy.deepcopy(source), copy.deepcopy(target)
+    for policy in (source, target):
+        # Only the shared Fermi smearing policy implemented for FCI/CCSD is covered.
+        if policy.get('impurity_solver') not in ('fci', 'ccsd'):
+            return False
+        options = policy.get('impurity_solver_options', {})
+        beta = options.get('beta')
+        if (isinstance(beta, bool) or not isinstance(beta, (int, float))
+                or not math.isfinite(beta) or beta <= 0
+                or options.get('smearing') is not True):
+            return False
+        options.pop('beta')
+    return source == target
 
 
 def state_metadata(spec, configuration, *, converged):
@@ -77,6 +102,14 @@ def state_metadata(spec, configuration, *, converged):
             )
         },
     }
+    if configuration.get('bath_construction', 'native') != 'native':
+        # Recorded only when it differs from the default, so densities saved before this option remain compatible.
+        compatibility['bath_construction'] = configuration['bath_construction']
+    if configuration['execution_mode'] == 'translational':
+        compatibility['translation'] = {
+            key: copy.deepcopy(configuration[key])
+            for key in ('translation_backend', 'lattice_shape', 'impurity_shape')
+        }
     return {
         'schema': STATE_SCHEMA,
         'representation': 'site_spin_1rdm',
@@ -91,6 +124,69 @@ def state_metadata(spec, configuration, *, converged):
         },
         'source_seed': configuration['reference_density_guess'],
     }
+
+
+def translated_site_order(spec, configuration, lattice, *, np):
+    """Indices taking libDMET's supercell ordering to sorted model site IDs."""
+    sites = sorted(spec['sites'], key=lambda site: int(site['id']))
+    if configuration['translation_backend'] == 'builder_primitive_cell':
+        order = np.asarray(lattice.model_site_order, dtype=int)
+    else:
+        # Native Chain/Square lattices use integer coordinates, not site-ID order.
+        dimension = configuration['dimension']
+        use_cells = all(
+            isinstance(site.get('cell_index'), (list, tuple))
+            and len(site['cell_index']) >= dimension
+            for site in sites
+        )
+        coordinates = [
+            tuple(site['cell_index'][:dimension]) if use_cells else tuple(
+                round(float(site.get(axis, 0)), 10)
+                for axis in ('x', 'y')[:dimension]
+            )
+            for site in sites
+        ]
+        axes = [sorted({coord[d] for coord in coordinates}) for d in range(dimension)]
+        positions = {
+            tuple(int(round(value)) for value in coord): i
+            for i, coord in enumerate(lattice.sites)
+        }
+        order = np.asarray([
+            positions[tuple(axes[d].index(coord[d]) for d in range(dimension))]
+            for coord in coordinates
+        ], dtype=int)
+    if (
+        len(sites) != lattice.ncells * lattice.nscsites
+        or order.shape != (len(sites),)
+        or not np.array_equal(np.sort(order), np.arange(len(sites)))
+    ):
+        raise ValueError('Invalid translated DMET site-order mapping')
+    return order
+
+
+def translated_density_to_site(spec, configuration, lattice, density, *, np):
+    """Save the evaluated mean-field stripe, including all intercell elements."""
+    # dense=True prevents libDMET's sparse expansion from dropping small blocks.
+    full = np.asarray(lattice.expand(density, dense=True))
+    if full.shape[0] == 1:
+        full = np.repeat(full, 2, axis=0)  # Restricted input is per spin.
+    order = translated_site_order(spec, configuration, lattice, np=np)
+    return full[:, order][:, :, order].copy()
+
+
+def site_density_to_translated(spec, configuration, lattice, density, *, np):
+    """Require an exact supercell-periodic density; never average away ordering."""
+    order = translated_site_order(spec, configuration, lattice, np=np)
+    inverse = np.argsort(order)
+    full = np.asarray(density)[:, inverse][:, :, inverse]
+    stripe = lattice.extract_stripe(full).copy()
+    error = float(np.max(np.abs(lattice.expand(stripe, dense=True) - full)))
+    if error > 1e-8:
+        raise ValueError(
+            'DMET source density violates the target supercell translation '
+            'symmetry (maximum error={0:.3e})'.format(error)
+        )
+    return stripe, error
 
 
 def validate_density(density, metadata, *, np):
@@ -172,11 +268,14 @@ def load_density_seed(spec, configuration, *, np):
         raise ValueError('DMET density source Run ID mismatch')
     target = state_metadata(spec, configuration, converged=False)
     if (
-        metadata.get('compatibility') != target['compatibility']
+        not _compatible_density_policies(
+            metadata.get('compatibility'), target['compatibility'],
+            allow_beta_change=source.get('allow_beta_change', False),
+        )
         or metadata.get('site_ids') != target['site_ids']
     ):
         raise ValueError(
-            'Incompatible DMET density source: require the same site basis, fragments, spin sector and solver policy; only U/V may change'
+            'Incompatible DMET density source: require the same site basis, fragments, spin sector and solver policy; only U/V may change unless finite-beta transfer is explicitly enabled'
         )
     rho = validate_density(density, metadata, np=np)
     source_parameters = metadata['parameters']
@@ -190,6 +289,7 @@ def load_density_seed(spec, configuration, *, np):
         'source_run_id': metadata['source_run_id'],
         'source_artifact': {'kind': STATE_KIND, 'path': str(path), 'sha256': digest},
         'source_seed': metadata.get('source_seed'),
+        'source_provider': metadata.get('provider', 'libdmet'),
         'source_parameters': source_parameters,
         'target_parameters': target['parameters'],
         'parameter_changes': changes,
@@ -199,5 +299,12 @@ def load_density_seed(spec, configuration, *, np):
         },
         'site_ids': target['site_ids'],
         'transfer': 'mean_field_density_only',
+        'beta_transfer': {
+            'explicitly_allowed': source.get('allow_beta_change', False),
+            'source_beta': metadata['compatibility']['impurity_solver_options'].get('beta'),
+            'target_beta': target['compatibility']['impurity_solver_options'].get('beta'),
+            'source_smearing': metadata['compatibility']['impurity_solver_options'].get('smearing'),
+            'target_smearing': target['compatibility']['impurity_solver_options'].get('smearing'),
+        },
         'physical_baseline': 'recomputed_with_target_hamiltonian',
     }

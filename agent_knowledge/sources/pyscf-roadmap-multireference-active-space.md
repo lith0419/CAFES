@@ -110,6 +110,22 @@ solver-call timing and both orbital/DMRG convergence separately. A cancelled
 orbital optimization has no final fixed-orbital result, even if intermediate
 DMRG calls converged.
 
+Restricted PySCF CASSCF with the FCI solver writes its converged orbitals as an
+orbital-only restart (`casscf_orbital_manifest`). In a molecular refined plan,
+consecutive CASSCF points of a one-dimensional scan with the same CAS size,
+electron count, charge, spin and basis are chained in plan order: each starts
+from the preceding point's converged orbitals projected onto its geometry, and
+the first point of each segment keeps its approved initial orbitals. Plan
+synchronization rebuilds the chain, so it follows later method or active-space
+changes; an explicit restart choice is kept. A failed or unconverged source
+blocks its dependent point visibly instead of falling back silently. The reason
+is that one (ncas, nelecas) can have several CASSCF minima differing in which
+nearly inactive orbital is active: in H2O/cc-pVDZ CAS(6e,5o) the 1b1 lone pair
+or O 2s can be active, 0.1-0.8 mEh apart in CASSCF and about 4 mEh apart after
+SC-NEVPT2. Independent per-point mean-field guesses then make a scan jump
+between them. Matching CAS dimensions and orbital indices across geometries do
+not prove that the points follow one solution.
+
 Single-state and same-spin/symmetry-sector state-averaged DMRG-CASSCF write a
 joint optimized-orbital/MPS checkpoint for compatible same-CAS continuation.
 Entanglement and natural-occupation boundary saturation may instead propose an
@@ -140,7 +156,7 @@ mapping.
 
 ## Roadmap
 
-- Different-spin/unrestricted DMRG-CASSCF, molecular/ab initio DMET, AFQMC, and
+- Different-spin/unrestricted DMRG-CASSCF, molecular DMET, AFQMC, and
   other external multireference solver adapters.
 - Excited-state-specific orbital optimization workflows and excited-state SC-NEVPT2.
 - Rich orbital visualization and Molden/Cube artifacts.

@@ -4,7 +4,7 @@ import copy
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from ..backend.artifacts import write_json_artifact
-from ..providers.libdmet.transforms import (
+from .transforms import (
     identity_localized_orbitals,
     transform_density_to_local,
     transform_one_body_to_local,
@@ -37,6 +37,7 @@ def prepare_embedding_artifacts(
     selection_reasons: Optional[Sequence[str]] = None,
     electron_count: Any = None,
     additional_one_body_operators: Optional[Mapping[str, Any]] = None,
+    provenance: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Create the common numerical boundary consumed by DMET and DMFT modules.
 
@@ -91,6 +92,8 @@ def prepare_embedding_artifacts(
         'matrix_layout': str(matrix_layout or 'auto').strip().lower(),
         'correlated_orbital_indices': [int(index) for index in correlated_orbital_indices],
     }
+    if provenance is not None:
+        common_metadata['provenance'] = copy.deepcopy(dict(provenance))
     if two_body is not None:
         pair_order = str(two_body_spin_pair_order or '').strip().lower()
         two_body_array = np.asarray(two_body)

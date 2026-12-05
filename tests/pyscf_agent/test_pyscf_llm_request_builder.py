@@ -393,6 +393,7 @@ class LLMRequestBuilderTests(unittest.TestCase):
                 'probe_method': 'hf',
                 'refinement_method': 'mp2',
                 'occupation_window': [0.02, 1.98],
+                'follow_scf_instability': True,
             },
         )
         self.assertEqual(

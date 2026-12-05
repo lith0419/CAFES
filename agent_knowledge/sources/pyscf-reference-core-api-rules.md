@@ -46,6 +46,12 @@ backend work; it does not expand current agent execution capability.
   G0W0, approval-gated HF+DMFT, and staged GW+DMFT without exposing arbitrary
   PySCF post-HF calls. Periodic MP2/CC, force/stress, and cell optimization
   remain reference or roadmap material.
+- Restricted periodic DMET is a separate optional `libdmet2` contract using
+  HF, GDF, exxdiv=none, an unshifted gamma-centered grid, reviewed disjoint
+  fragments covering the complete IAO+PAO unit cell and FCI/CCSD. Each fragment
+  contains a valence IAO and uses global LO indices. Its independent import namespace may
+  coexist with legacy model-only `libdmet`; numerical scratch and concurrency
+  boundaries still apply. This does not expose arbitrary upstream DMET methods.
 
 ## Must Not
 

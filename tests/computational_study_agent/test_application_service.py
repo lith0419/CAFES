@@ -435,6 +435,41 @@ class StudyApplicationServiceTests(unittest.TestCase):
         self.assertEqual(result['result_analysis'], 'Study-level analysis')
         self.assertEqual(result['scan_path_diagnostics']['status'], 'ok')
 
+    def _dmet_branch_analysis(self, top_k=None):
+        captured = {}
+
+        class CapturingLLM:
+            @staticmethod
+            def build_result_analysis(request_text, execution_report, locale='en'):
+                captured['request'] = json.loads(request_text)
+                return 'analysis'
+
+        service = StudyApplicationService(path_analyzer=lambda _report: {'status': 'ok'})
+        env = {} if top_k is None else {'PYSCF_AGENT_ANALYSIS_WIKI_TOP_K': top_k}
+        with mock.patch.dict('os.environ', env):
+            result = service.analyze_results(
+                {
+                    'name': 'honeycomb-dmet-af-seed',
+                    'objective': 'Honeycomb extended Hubbard model U-V scan with DMET from an AF reference density',
+                    'system_type': 'model_hamiltonian', 'status': 'succeeded',
+                    'summary': 'Two DMET solutions with different energies at the same U and V',
+                    'cases': [], 'comparison_table': [],
+                },
+                llm_request_builder=CapturingLLM(), locale='en',
+            )
+        return result, captured['request']
+
+    def test_result_analysis_retrieves_wiki_guidance_by_default(self):
+        result, request = self._dmet_branch_analysis()
+        self.assertTrue(result['result_analysis_wiki_pages'])
+        self.assertIn('wiki_evidence', request)
+        self.assertIn('planner_study_result', request)
+
+    def test_result_analysis_wiki_retrieval_can_be_disabled(self):
+        result, request = self._dmet_branch_analysis('0')
+        self.assertEqual(result['result_analysis_wiki_pages'], [])
+        self.assertNotIn('wiki_evidence', request)
+
     def test_result_analysis_recomputes_cached_path_state(self):
         analyzer = mock.Mock(return_value={
             'schema': 'pyscf-agent.scan-path-diagnostics.v1',

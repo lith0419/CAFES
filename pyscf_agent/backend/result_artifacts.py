@@ -37,6 +37,27 @@ def _record_artifact_failure(state, results, kind, exc):
     append_log(state, 'warning', 'artifact.write_failed', evidence)
 
 
+def register_model_dmet_provider_files(state, provider_files):
+    """Retain native checkpoint evidence, without advertising restart support."""
+    if not isinstance(provider_files, list):
+        return
+    run_directory = get_run_dir(state).resolve()
+    for item in provider_files:
+        if not isinstance(item, dict) or item.get('kind') != 'dmet_checkpoint' or not item.get('path'):
+            continue
+        path = Path(str(item['path'])).expanduser().resolve()
+        if not path.is_relative_to(run_directory) or path.suffix.lower() not in ('.h5', '.hdf5', '.json'):
+            continue
+        mime_type = 'application/json' if path.suffix.lower() == '.json' else 'application/x-hdf5'
+        reference = register_existing_artifact(
+            state, 'dmet_checkpoint', path, mime_type=mime_type,
+            description='Native DMET checkpoint or scientific evidence; full checkpoint restart is unsupported',
+        )
+        if reference is not None:
+            reference['restart_supported'] = False
+            register_artifact_reference(state, reference)
+
+
 def _model_energy_levels_table(levels: List[Any], energy_unit: str) -> str:
     lines = ['index\tenergy\tunit']
     for index, value in enumerate(levels):
@@ -202,9 +223,80 @@ def _write_molecular_module_artifacts(state: Dict[str, Any], full_results: Dict[
             )
 
 
+CASSCF_ORBITAL_RESTART_KIND = 'casscf_orbital_manifest'
+
+
+def _write_casscf_orbital_restart(state: Dict[str, Any], orbitals: Dict[str, Any]) -> None:
+    """Persist converged CASSCF orbitals as an orbital-only restart manifest.
+
+    The manifest uses the orbital_context layout read by
+    providers.block2.checkpoint.load_optimized_orbitals, which projects the
+    orbitals onto a neighbouring geometry. It carries no MPS.
+    """
+    import io  # pylint: disable=import-outside-toplevel
+
+    import numpy as np  # pylint: disable=import-outside-toplevel
+
+    matrix = np.asarray(orbitals['mo_coeff'], dtype=float)
+    buffer = io.BytesIO()
+    np.save(buffer, matrix, allow_pickle=False)
+    filename = retry_artifact_filename('result-casscf-mo-coeff', 'npy', state.get('retry_count', 0))
+    reference = write_binary_artifact(
+        state,
+        'casscf_optimized_orbitals',
+        filename,
+        buffer.getvalue(),
+        mime_type='application/x-npy',
+        description='Converged full-space CASSCF AO-MO coefficients',
+    )
+    if not reference:
+        return
+    # The reference path may be relative to a repository root; the restart loader
+    # needs the file on disk.
+    path = (get_run_dir(state) / filename).absolute()
+    file_entry = {
+        'path': str(path),
+        'relative_path': path.name,
+        'size_bytes': int(path.stat().st_size),
+        'role': 'casscf_optimized_mo_coeff',
+    }
+    ncore, ncas = int(orbitals['ncore']), int(orbitals['ncas'])
+    manifest = {
+        'schema': 'pyscf-agent.casscf-orbital-manifest.v1',
+        'kind': 'casscf_optimized_orbitals',
+        'scratch_directory': str(path.parent),
+        'files': [file_entry],
+        'checkpoint_components': ['optimized_orbitals'],
+        'orbital_context': {
+            'kind': 'casscf_optimized_orbitals',
+            'external_restart_supported': True,
+            'orbital_file': dict(file_entry),
+            'orbital_basis': 'ao_mo_coefficients',
+            'matrix_shape': [int(value) for value in matrix.shape],
+            'ncore': ncore,
+            'ncas': ncas,
+            'nelecas': orbitals.get('nelecas'),
+            'active_column_range': [ncore, ncore + ncas - 1],
+            'reference': str(orbitals.get('reference') or 'restricted'),
+            'source_converged': bool(orbitals.get('converged')),
+            'molecular_basis_signature': dict(orbitals.get('molecular_basis_signature') or {}),
+            'molecule': orbitals.get('molecule'),
+            'frozen_orbital_indices': list(orbitals.get('frozen_orbital_indices') or []),
+        },
+    }
+    write_result_json_artifact(
+        state,
+        CASSCF_ORBITAL_RESTART_KIND,
+        retry_artifact_filename('artifact-casscf-orbital-manifest', 'json', state.get('retry_count', 0)),
+        manifest,
+        description='Orbital-only restart manifest for neighbouring-geometry CASSCF continuation',
+    )
+
+
 def write_result_artifacts(state: Dict[str, Any], task_spec: Any, results: Dict[str, Any]) -> Dict[str, Any]:
     ccsd_labels = results.get('_transient_ccsd_labels')
     dmrg_arrays = results.get('_transient_dmrg_arrays')
+    casscf_orbitals = results.get('_transient_casscf_orbitals')
     dmet_arrays = results.get('_transient_dmet_arrays')
     molecular_md_arrays = results.get('_transient_molecular_md_arrays')
     provider_logs = results.get('_transient_provider_logs')
@@ -213,6 +305,7 @@ def write_result_artifacts(state: Dict[str, Any], task_spec: Any, results: Dict[
         if key not in (
             '_transient_ccsd_labels',
             '_transient_dmrg_arrays',
+            '_transient_casscf_orbitals',
             '_transient_dmet_arrays',
             '_transient_molecular_md_arrays',
             '_transient_provider_logs',
@@ -317,6 +410,7 @@ def write_result_artifacts(state: Dict[str, Any], task_spec: Any, results: Dict[
             _record_artifact_failure(state, full_results, 'block2_dmrg_arrays', exc)
     dmet_result = full_results.get('dmet_result')
     if isinstance(dmet_result, dict) and dmet_result:
+        register_model_dmet_provider_files(state, dmet_result.get('provider_files'))
         metadata = dmet_result.get('mean_field_state')
         if isinstance(metadata, dict) and isinstance(dmet_arrays, dict):
             from ..providers.libdmet.density_restart import serialize_density_state
@@ -658,6 +752,11 @@ def write_result_artifacts(state: Dict[str, Any], task_spec: Any, results: Dict[
                 cas_result,
                 description='CASCI/CASSCF structured result',
             )
+        if isinstance(casscf_orbitals, dict) and casscf_orbitals:
+            try:
+                _write_casscf_orbital_restart(state, casscf_orbitals)
+            except Exception as exc:  # Keep the completed energy; the restart is optional evidence.
+                _record_artifact_failure(state, full_results, 'casscf_orbital_manifest', exc)
         post_cas_results = full_results.get('post_cas_results') if isinstance(full_results.get('post_cas_results'), dict) else {}
         sc_nevpt2 = post_cas_results.get('sc_nevpt2') if isinstance(post_cas_results, dict) else None
         if isinstance(sc_nevpt2, dict) and sc_nevpt2:

@@ -48,15 +48,16 @@ def register_resources(server: Any, service: Any, checked_handle: Any) -> None:
 
     @server.resource('pyscf://wiki', mime_type='application/json')
     def wiki_index() -> str:
-        """Index of packaged scientific and architecture guidance; Registry owns executable support."""
+        """Index of built-in and approved local knowledge; Registry owns executable support."""
         from computational_study_agent.wiki_retriever import load_wiki_pages
         return json.dumps([{'title': page.title, 'summary': page.summary,
+                            'origin': page.origin, 'revision': page.revision, 'scope': page.scope,
                             'uri': 'pyscf://wiki/' + page.slug}
                            for page in load_wiki_pages()], ensure_ascii=False)
 
     @server.resource('pyscf://wiki/{slug}', mime_type='text/markdown')
     def wiki_page(slug: str) -> str:
-        """Read one page from the installed wiki snapshot."""
+        """Read one effective published page, including approved local revisions."""
         from computational_study_agent.wiki_retriever import load_wiki_pages
         for page in load_wiki_pages():
             if page.slug == slug:

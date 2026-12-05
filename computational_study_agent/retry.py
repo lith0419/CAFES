@@ -293,5 +293,11 @@ def validate_execution_guard(directory, plan, guard, case_ids):
             'Retry execution exceeds or differs from the previewed case scope'
         )
     for left, right in zip(plan.cases, expected.cases):
-        if left.to_dict() != right.to_dict():
+        actual_case, expected_case = left.to_dict(), right.to_dict()
+        # Validation refreshes this derived cache after applying overrides.
+        # Guard the authored request and scope; execution validates/rebuilds the
+        # canonical task itself rather than trusting the preview's cache.
+        actual_case.pop('prepared_task', None)
+        expected_case.pop('prepared_task', None)
+        if actual_case != expected_case:
             raise ValueError('Retry request differs from preview for ' + left.case_id)

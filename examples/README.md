@@ -1,119 +1,72 @@
-# Native Planner examples
+# Report Examples
 
-Four separate saved Studies for the existing Computational Study Planner.
+Four saved Studies that can be opened in the Study Planner to inspect results,
+plots and provenance. They are result snapshots, not complete rerun inputs; for
+version-pinned reruns see [reproduction/](../reproduction/README.md).
 
-| Study ID | Results |
+| Study ID | Content |
 | --- | --- |
-| `example-lutein-gs` | State-specific GS, 23 geometries |
-| `example-lutein-sa4` | Four-state-averaged SA4, 23 geometries |
-| `example-honeycomb-afm` | AFM-initialized DMET, 239 selected points |
-| `example-honeycomb-cdw` | CDW-initialized DMET, 84 selected points |
+| `example-lutein-gs` | State-specific DMRG-CASSCF ground state, 23 geometries |
+| `example-lutein-sa4` | Four-state-averaged (SA4) DMRG-CASSCF, 23 geometries |
+| `example-honeycomb-afm` | AFM-initialized DMET scan on a 4×4 (32-site) lattice, 239 points |
+| `example-honeycomb-cdw` | CDW-initialized DMET scan on a 4×4 (32-site) lattice, 84 points |
 
-## Open from the Web interface
+The honeycomb examples are the earlier 32-site scans; the 16×16 scans are in
+[reproduction/honeycomb](../reproduction/honeycomb/README.md).
 
-Prerequisite: clone the source repository and follow the
-[installation guide](../docs/guides/installation.md). Activate the Python
-environment where CAFES is installed; its location does not need to be `.venv`.
-The examples are included in the source repository, not the wheel.
+## Opening an example
 
-Start the normal Web app from the checkout:
+The examples are part of the source repository, not the wheel. With CAFES
+installed from a checkout ([installation guide](../docs/guides/installation.md)):
 
 ```sh
 pyscf-agent-web
 ```
 
-1. Open `http://127.0.0.1:8000/computational-study/`.
-2. Under **Saved Studies → Report examples**, select one of the four Studies.
-3. Click **Open Example**. Its plan, results and saved figures appear in the
-   ordinary Planner. AFM and CDW have separate entries.
+Open `http://127.0.0.1:8000/computational-study/`, expand
+**Open a saved Study or example**, select an example under **Report examples**
+and choose **Open**. The Study is copied into the local work directory and its
+figures are regenerated from the bundled numerical results with the current
+plot settings; existing imports keep user annotations. No calculation is
+submitted. Alternatively, `python examples/open_planner.py` prepares all four
+examples and starts the Planner on port 8767, and
+`python examples/open_planner.py --verify-sources` checks the bundled sources.
 
-The first click copies only the selected example into the local Work Directory
-and expands its shared templates into native Study files, then resolves report
-paths. Existing imported Studies are reopened without
-replacing user changes. Loading an example does not submit calculations or
-require cluster access. No preparation or plotting command is needed.
+Default figure sizes: line and scatter plots use a 20.5 × 17 cm canvas with a
+16 × 12.8 cm axes frame; heatmaps use 20.5 × 20.5 cm with a 16 × 16 cm frame
+and the colorbar outside. An explicit `figure_size` (inches) scales this layout.
 
-Optional source verification:
+## Content and limits
 
-```sh
-python examples/open_planner.py --verify-sources
-```
+All `sources[].path` entries in `manifest.json` point to bundled JSON files under
+`examples/`, verified by their `sha256`. Workspace and cluster paths are replaced
+by `source://` identifiers, which name the archived sources but are not
+downloadable; each `original_archive` records the original path and hash. All
+four Studies are marked `execution_inputs_complete=false`.
 
-The existing `python examples/open_planner.py` launcher remains an optional
-shortcut that prepares all four examples and starts Planner on port 8767.
-
-## Evidence and scope
-
-These are imported result snapshots for inspection, not complete restart
-bundles. All `sources[].path` entries in `manifest.json` are relative to
-`examples/` and resolve to bundled JSON files. Their `sha256` values verify
-those public copies with `--verify-sources`. Workspace and cluster path prefixes
-have been replaced with `source://` identifiers; numerical data are retained.
-Each `original_archive` records the author's original path and original file hash
-separately, and does not claim that the original archive is downloadable.
-The original local report directories are preserved. `source://` paths identify archived sources, not accessible
-restart files. One imported checkpoint per case does not represent the
-original number of execution attempts. Unavailable diagnostics are left absent.
-
-- **Lutein:** CAS(20e,20o), M=2000, 23 geometries per Study. GS freezes 42 core
-  orbitals; SA4 freezes none. Their energy difference is not solely a
-  state-averaging effect. SA4 roots are energy ordered, without character
-  tracking. The source geometry citation is absent from the supplied metadata.
-  Curves use the existing Planner postprocessor and the archived energies.
-- **Honeycomb:** AFM and CDW remain separate. Original Voronoi panels and
-  precise selected observables are retained as source files. Planner displays
-  native adaptive-cell heatmaps. The reports preserve `grid_refinement` with
-  the archived leaf-cell bounds and case references (147 AFM cells, 48 CDW
-  cells), so regenerating plots uses the same geometry. A cell uses its
-  computed center value when present, otherwise its four-corner mean;
-  missing results remain masked. AFM contains 239 points; CDW
-  contains only the 84-point second-round cohort. Opposite-seed and externally
-  accepted results are included. Per-result solver settings and continuation
-  artifacts are incomplete; the saved plan is a view projection of the known
-  model and solver, not a reconstruction of every original execution setting.
-  These scans do not establish a ground-state phase diagram.
-
-Use the existing Planner tables and plotting controls to inspect the results.
-Full reruns require the original inputs, solver environments and continuation
-artifacts.
+- **Lutein:** CAS(20e,20o), M=2000. The ground-state curve freezes 42 core
+  orbitals and the SA4 curve none, so their difference is not only a
+  state-averaging effect. SA4 roots are ordered by energy without character
+  tracking. The calculation settings are kept, but the restart files are
+  external.
+- **Honeycomb:** The reports keep the archived refinement cells (147 AFM, 48
+  CDW) and plot each cell with its computed center value, or the mean of its
+  corners. The CDW Study contains only the 84-point second-round cohort.
+  Per-result solver settings and continuation data are incomplete, and the
+  saved plan is a projection of the known model and solver. These scans do not
+  establish a phase diagram.
 
 ## Storage format
 
-Repeated case data use `*.template.json` files: one `row_template` plus the
-per-case changes in `changes`. Paths with the same changing values share one
-entry, so the fixed lattice stays in the shared template and U/V variations
-occupy only a few values per case.
-The same format removes repeated metadata in reports and source records.
-All fields, numerical values and case order are preserved.
-
-The Web importer restores standard `study-plan.json` and `study-report.json`
-files in the Work Directory and verifies their `expanded_sha256` against the
-original content. Planner and execution code continue to use the native schemas.
-The distribution uses plain JSON, with no gzip or download step. Source hashes
-in `manifest.json` check the distributed files; template hashes check their
-expanded content. The shared reader is
+Repeated case data are stored as `*.template.json` files: one `row_template`
+plus per-case `changes`, so shared data such as the lattice appear once. The
+Web importer expands them into standard `study-plan.json` and
+`study-report.json` files and checks their `expanded_sha256`. The reader is
 `computational_study_agent/example_storage.py`.
 
-## What is specific to these examples
-
-Geometry, CAS size, frozen orbitals, state averaging, DMET settings, scan axes,
-table columns and saved plots belong to the Study files. Planner does not
-branch on these four Study IDs, their names, point counts or provenance markers.
-Saved plots are restored by artifact kind; the existing previewer displays PNGs.
-When execution receipts are unavailable, any Study with saved TaskReports gets
-the same status explanation, including reports containing failed tasks.
-
-`example_provenance` and `workflow_provenance.report_example` document the import;
-they do not select execution or rendering behavior. All four bundles mark
-`execution_inputs_complete=false`: Lutein retains calculation settings but
-references external restart files, while Honeycomb retains a display projection
-of the model. These bundles demonstrate result inspection, not complete reruns.
-The launcher reads the Study list from `manifest.json`; its port and working
-directory are configurable, and adding another Study requires no Planner changes.
-
-Publish `examples/` together with the Web catalog/import API, its
-`application/example_studies.py` and `example_storage.py` implementations, the Planner HTML and JavaScript
-changes, and `test_example_studies.py` / `test_saved_report_rendering.py`.
-The Web entry point and generic saved-plot restoration both require these code
-changes. The earlier frontend restores only plots under its old `dmet-phases/`
-path convention.
+Nothing in the Planner depends on these Study IDs: geometry, active space,
+solver settings, scan axes, tables and plots all come from the Study files, and
+the example list comes from `manifest.json`. Publishing the examples requires
+the Web catalog and import code (`application/example_studies.py`,
+`example_storage.py`), the Planner frontend and the tests
+`test_example_studies.py` and `test_saved_report_rendering.py`.

@@ -69,6 +69,7 @@ function updateStaticText() {
   document.title = t('pageTitle');
   document.getElementById('lang-toggle').textContent = t('toggleLabel');
   document.getElementById('study-agent-link').textContent = t('openStudyAgent');
+  document.getElementById('wiki-link').textContent = t('openWiki');
   document.getElementById('hero-title').textContent = t('heroTitle');
   document.getElementById('hero-description').textContent = t('heroDescription');
   document.getElementById('task-sessions-title').textContent = t('taskSessionsTitle');
@@ -221,6 +222,7 @@ function updateStaticText() {
     renderApprovalPanel(pendingApproval);
   }
   setAnalyzeState(false);
+  renderWikiExtractionControls();
 }
 
 function setLanguage(nextLanguage) {
@@ -630,22 +632,26 @@ function buildCorrelatedSubspaceApprovalFromResult(payload) {
     ? audit.interaction
     : {};
   const orbitalRecords = Array.isArray(audit.orbital_records) ? audit.orbital_records : [];
+  const provider = proposal.provider || audit.provider || approval.task_spec_patch.embedding?.provider || 'fcdmft';
+  const providerLabel = provider === 'libdmet2' ? 'libDMET2' : 'fcDMFT';
   return {
     type: 'correlated_subspace',
     field: 'embedding',
     source: approval.source || 'correlated_subspace_audit',
-    system_message: 'Periodic HF generated a candidate localized correlated subspace for fcDMFT. Review the numerical boundary before execution.',
+    system_message: `Periodic HF generated a candidate localized correlated subspace for ${providerLabel}. Review the numerical boundary before execution.`,
     draft_value: JSON.stringify(approval.task_spec_patch, null, 2),
     task_spec_patch: approval.task_spec_patch,
     correlated_subspace_review: {
       title: 'Correlated Subspace Review',
       rows: [
-        ['Provider', proposal.provider || audit.provider || 'fcdmft'],
+        ['Provider', provider],
         ['Localization', proposal.localization_method || audit.localization_method || 'n/a'],
         ['Localized orbitals', proposal.localized_orbital_count ?? audit.consistency?.selected_orbital_count],
         ['Orbital indices', Array.isArray(audit.orbital_indices) ? audit.orbital_indices.join(', ') : 'n/a'],
         ['Cell electrons', electronCount.periodic_cell],
-        ['Subspace electrons', compactNumber(electronCount.correlated_subspace, 5)],
+        ['Subspace electrons', compactNumber(electronCount.correlated_subspace ?? electronCount.localized_space, 5)],
+        ['Ordered fragments', (approval.task_spec_patch.embedding?.fragments || []).map((fragment) =>
+          `${fragment.fragment_id}: [${(fragment.orbital_indices || []).join(', ')}]`).join('; ') || 'Complete cell'],
         ['Interaction tensor', interaction.source || interaction.representation || 'n/a'],
         ['Estimated ERI memory', Number.isFinite(Number(proposal.estimated_eri_memory_mb))
           ? `${compactNumber(proposal.estimated_eri_memory_mb, 2)} MB`

@@ -35,6 +35,7 @@ def scan_path_continuity_policy() -> Dict[str, Any]:
         'slope_mismatch_ratio',
         'energy_residual_hartree',
         'strong_slope_mismatch_ratio',
+        'solution_jump_residual_hartree',
         'molecular_method_levels',
     }
     missing = sorted(required.difference(policy))

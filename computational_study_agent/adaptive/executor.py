@@ -37,6 +37,7 @@ from .refinement import (
 )
 from .path_diagnostics import deferred_scan_path_diagnostics
 from ..gates.presentation import build_report_workflow
+from ..gates.evaluators import active_space_approval_items
 from ..costing import CostApprovalRequired
 from ..executor import collect_study, run_study
 from ..normalization import normalize_system_type
@@ -614,7 +615,7 @@ def _adaptive_pending_report(
     lifecycle: Optional[Dict[str, Any]] = None,
     collection_paused: bool = False,
 ) -> Dict[str, Any]:
-    """Persist a resumable adaptive checkpoint when only cost approval is pending."""
+    """Persist a resumable checkpoint before executing a stage needing review."""
     artifacts: List[Dict[str, Any]] = []
     artifacts.extend(initial_scan_report_payload.get('artifacts') or [])
     artifacts.extend(initial_scan_artifacts)
@@ -656,6 +657,11 @@ def _adaptive_pending_report(
     }
     if collection_paused:
         report['summary'] = 'Existing results collected; {0} plan is ready for a separate Run action.'.format(plan_kind)
+        report['adaptive'].pop('cost_review_plan_kind', None)
+        report['adaptive'].pop('cost_review_estimate', None)
+        report['adaptive']['execution_pending_plan_kind'] = plan_kind
+    if active_space_approval_items(report, plan_kind):
+        report['summary'] = 'Adaptive scan paused before {0} execution for active-space approval.'.format(plan_kind)
         report['adaptive'].pop('cost_review_plan_kind', None)
         report['adaptive'].pop('cost_review_estimate', None)
         report['adaptive']['execution_pending_plan_kind'] = plan_kind
@@ -829,7 +835,8 @@ def _run_adaptive_study(
         refined_plan = StudyPlan.from_dict(refined_payload['refined_plan'])
         refined_cost = refined_plan.cost_estimate
         refinement_unstarted = collect_only and not (adaptive_work_dir / refined_plan.study_id / 'study-state.json').exists()
-        if refinement_unstarted or (not collect_only and isinstance(refined_cost, dict) and refined_cost.get('approval_required') and not refined_cost.get('approved')):
+        refinement_review = active_space_approval_items({'adaptive': refined_payload}, 'refined')
+        if refinement_unstarted or refinement_review or (not collect_only and isinstance(refined_cost, dict) and refined_cost.get('approval_required') and not refined_cost.get('approved')):
             return _adaptive_pending_report(
                 adaptive_id=adaptive_id,
                 adaptive_work_dir=adaptive_work_dir,
@@ -871,7 +878,8 @@ def _run_adaptive_study(
             recovery_plan = StudyPlan.from_dict(recovery_payload['recovery_plan'])
             recovery_cost = recovery_plan.cost_estimate
             recovery_unstarted = collect_only and not (adaptive_work_dir / recovery_plan.study_id / 'study-state.json').exists()
-            if recovery_unstarted or (not collect_only and isinstance(recovery_cost, dict) and recovery_cost.get('approval_required') and not recovery_cost.get('approved')):
+            recovery_review = active_space_approval_items({'adaptive': recovery_payload}, 'recovery')
+            if recovery_unstarted or recovery_review or (not collect_only and isinstance(recovery_cost, dict) and recovery_cost.get('approval_required') and not recovery_cost.get('approved')):
                 return _adaptive_pending_report(
                     adaptive_id=adaptive_id,
                     adaptive_work_dir=adaptive_work_dir,

@@ -122,6 +122,19 @@ class BranchRemote(Remote):
 
 
 class DmetBranchTests(unittest.TestCase):
+    def test_translated_donor_selection_keeps_execution_modes_separate(self):
+        target = record('target', 0, u=3)
+        donor = record('translated', 0, u=2)
+        for item in (target, donor):
+            options = item['request']['solver']['options']
+            options.update(execution_mode='translational', impurity_shape=[2])
+            options.pop('impurity_size')
+        finite = record('finite', 0, u=2.9)
+        selected = select_donor(target, candidates([finite, donor]), 'afm')
+        self.assertEqual(selected['run_id'], 'translated')
+        donor['task_report']['artifacts'] = []
+        self.assertIsNone(select_donor(target, candidates([finite, donor]), 'afm'))
+
     def test_classify_final_order_not_seed_and_ambiguous_not_a_branch(self):
         sample = record('a', 1, 'cdw', seed='af')
         self.assertEqual(candidates([sample])[0]['branch'], 'cdw')

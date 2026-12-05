@@ -37,6 +37,9 @@ def execution_case(case, policy, overrides):
     if case.case_id not in overrides:
         return case
     retry = overrides[case.case_id]
+    if policy.get('require_converged') and policy.get('convergence_retries'):
+        from .retries import resolve
+        return resolve(case, policy, retry)
     if not policy.get('require_converged') or retry != policy.get('convergence_retry'):
         raise ValueError('Saved convergence retry differs from the grid policy')
     resolved = copy.deepcopy(case)
@@ -80,6 +83,7 @@ def attach_grid_report(report, plan, state=None):
         'remaining_candidates': copy.deepcopy(state.get('remaining_candidates', [])),
         'awaiting_convergence': copy.deepcopy(state.get('awaiting_convergence', [])),
         'convergence_retry_overrides': copy.deepcopy(state.get('convergence_retry_overrides', {})),
+        'convergence_retry_history': copy.deepcopy(state.get('convergence_retry_history', {})),
         'state_path': str(path),
         'interpretation': 'Local midpoint sampling criteria; not a bound on solver error or proof of a phase boundary.',
     }
@@ -210,8 +214,24 @@ def run_grid_study(plan, *, runner, grid_round_target=None, **kwargs):
             break
         if policy.get('require_converged'):
             blocked = unconverged_cases(report, plan)
+            if policy.get('convergence_retries'):
+                from .retries import advance, diagnostic_cases, record_outcomes
+                record_outcomes(report, state)
+                excluded = diagnostic_cases(policy, state)
+                blocked_set = set(blocked) | excluded
+                blocked = [c.case_id for c in plan.cases if c.case_id in blocked_set]
             state['awaiting_convergence'] = blocked
             state['result_identity'] = _result_identity(report)
+            if blocked and policy.get('convergence_retries'):
+                from computational_study_agent.study_state import load_checkpoint
+                hydrated = load_checkpoint(directory / 'study-state.json', plan.study_id)
+                scheduled = advance(plan, report, state, hydrated, blocked)
+                del hydrated
+                state['status'] = 'retrying_convergence' if scheduled else 'awaiting_convergence'
+                _write(state_path, state, 'grid-refinement-state')
+                if scheduled:
+                    continue
+                break
             if blocked:
                 overrides = state.setdefault('convergence_retry_overrides', {})
                 retry = policy.get('convergence_retry')

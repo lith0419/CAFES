@@ -56,6 +56,7 @@ function start(url, navigationType = 'navigate') {
     'handleBuilderMessage', 'updateEffectiveWorkDir', 'syncDatasetTemplateControls',
     'syncAdaptiveActiveSpaceControls', 'renderPlanSummary', 'renderPlannerChat',
     'resetModelPreview', 'resetPostprocessing', 'selectEnergyFrames', 'handleGridRefinementChange',
+    'handleLatticeSizeScan',
   ]) context[name] = () => {};
   vm.createContext(context);
 vm.runInContext(require('node:fs').readFileSync(process.argv[1] + '/../../pyscf_agent/web_assets/shared.js', 'utf8'), context);
@@ -74,16 +75,19 @@ async function main() {
   assert.equal(page.opens.length, 0);
   page.ready(); await Promise.resolve();
   await new Promise(resolve => setImmediate(resolve));
-  const examples = page.nodes['report-example-select'].options;
-  assert.deepEqual(examples.map(option => [option.text, option.value]), [
-    ['Select an example', ''], ['Example One', 'example-one'],
+  const examples = page.nodes['report-example-group'].options;
+  assert.deepEqual(examples.map(option => [option.text, option.value, option.dataset.kind]), [
+    ['Example One', 'example-one', 'example'],
   ]);
-  await page.context.listSavedStudies();
-  const studies = page.nodes['saved-study-list'].options;
-  assert.equal(studies.length, 2);
-  assert.equal(studies[0].value, '');
-  assert.equal(studies[1].value, 'saved-one');
-  assert.equal(studies[1].dataset.workDir, '/tmp/studies');
+  // Saved Studies are listed only when the collapsed panel is shown.
+  assert.equal(page.context.document.getElementById('saved-study-group').options.length, 0);
+  page.nodes['saved-studies-panel'].open = true;
+  await page.nodes['saved-studies-panel'].listeners.toggle();
+  const studies = page.nodes['saved-study-group'].options;
+  assert.equal(studies.length, 1);
+  assert.equal(studies[0].value, 'saved-one');
+  assert.equal(studies[0].dataset.kind, 'study');
+  assert.equal(studies[0].dataset.workDir, '/tmp/studies');
   assert.equal(page.opens.length, 1);
   assert.equal(page.opens[0].studyId, 'old');
   assert.equal(page.opens[0].workDir, '/tmp/remote');
@@ -401,6 +405,7 @@ async function check(outcome, finishesDuringRefresh = false) {
     window: {setTimeout: callback => {timers.set(1, callback); return 1;}, clearTimeout: id => timers.delete(id)},
     deepCopy: value => structuredClone(value), escapeHtml: String,
     syncStudyModeControls: () => {}, lockWorkDirectory: () => {}, snapshotCurrentTaskSession: () => {},
+    invalidateStudyAnalysis: () => {},
     setStatus: () => {}, executionStatusSummary: () => '', renderExecutionRecovery: () => {},
     renderLiveStudyTable: () => {}, renderRunningGridProgress: () => {},
     renderPlan: plan => {context.currentPlan = plan; context.currentReviewGate = null;},

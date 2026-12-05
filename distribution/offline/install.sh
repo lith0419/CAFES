@@ -7,6 +7,7 @@ WHEELHOUSE="$ROOT_DIR/wheelhouse"
 REQUIREMENTS="$ROOT_DIR/offline-requirements.lock"
 CHECKSUMS="$ROOT_DIR/WHEELHOUSE_SHA256SUMS.txt"
 TARGET_METADATA="$ROOT_DIR/BUNDLE_TARGET.env"
+PAYLOAD_CHECK="$ROOT_DIR/check_optional_payloads.py"
 DEFAULT_PREFIX="${HOME}/.venvs/pyscf-agent"
 PREFIX="$DEFAULT_PREFIX"
 PYTHON_COMMAND="${PYTHON:-python3}"
@@ -93,6 +94,10 @@ fi
   echo "[offline-install] missing target metadata: $TARGET_METADATA" >&2
   exit 2
 }
+[[ -f "$PAYLOAD_CHECK" ]] || {
+  echo "[offline-install] missing distribution payload policy check: $PAYLOAD_CHECK" >&2
+  exit 2
+}
 
 TARGET_PYTHON_VERSION="$(awk -F= '$1 == "python_version" { print $2; exit }' "$TARGET_METADATA")"
 TARGET_MACHINE="$(awk -F= '$1 == "machine" { print $2; exit }' "$TARGET_METADATA")"
@@ -122,6 +127,10 @@ command -v "$PYTHON_COMMAND" >/dev/null 2>&1 || {
   echo "[offline-install] Python not found: $PYTHON_COMMAND" >&2
   exit 2
 }
+
+# Fail before creating an environment or invoking pip, even if a wheelhouse
+# was manually extended after the bundle was produced.
+"$PYTHON_COMMAND" "$PAYLOAD_CHECK" --requirements "$REQUIREMENTS" "$WHEELHOUSE"
 
 PLATFORM="$($PYTHON_COMMAND -c 'import platform, sys; libc = platform.libc_ver(); print("{}|{}|{}.{}|{}|{}".format(sys.platform, platform.machine().lower(), sys.version_info[0], sys.version_info[1], libc[0], libc[1]))')"
 IFS='|' read -r SYSTEM_NAME MACHINE PYTHON_VERSION LIBC_NAME LIBC_VERSION <<< "$PLATFORM"

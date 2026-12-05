@@ -4,6 +4,7 @@ from typing import Any, Callable, Dict, List
 
 
 from .core import build_core_families
+from .task_input import build_task_input_families
 from .molecular import build_molecular_families
 from .periodic import build_periodic_families
 from .active_space import build_active_space_families
@@ -21,6 +22,7 @@ def build_default_catalog_families(
     capability_planned: str,
 ) -> Dict[str, List[Any]]:
     families: Dict[str, List[Any]] = {}
+    families.update(build_task_input_families(item_factory))
     families.update(build_core_families(
         item_factory,
         capability_design_only=capability_design_only,

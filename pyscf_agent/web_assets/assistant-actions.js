@@ -363,6 +363,7 @@ async function refreshActiveRunStatus() {
 }
 
 async function executePreparedRequest(preparedRequestText) {
+  invalidateResultAnalysis();
   const { runId, workDir } = beginTaskExecutionRun();
   calculationInProgress = true;
   clearActiveRunContext();
@@ -437,6 +438,9 @@ async function analyzeCurrentResult() {
     renderConversation(conversationHistory);
     return;
   }
+  if (activeResultAnalysisRequest && resultAnalysisContextIsCurrent(activeResultAnalysisRequest)) return;
+  const context = resultAnalysisContext();
+  activeResultAnalysisRequest = context;
   setAnalyzeState(true);
   conversationHistory = appendAssistantMessages(conversationHistory, [{ role: 'system', content: t('analyzeGenerating') }]);
   renderConversation(conversationHistory);
@@ -445,18 +449,21 @@ async function analyzeCurrentResult() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        prepared_request: lastExecutedRequestText,
-        execution_report: lastExecutionPayload,
+        prepared_request: context.request,
+        execution_report: context.report,
         locale: currentLanguage,
       }),
     });
     const payload = await response.json();
+    if (activeResultAnalysisRequest !== context || !resultAnalysisContextIsCurrent(context)) return;
     if (!response.ok) {
       conversationHistory = appendAssistantMessages(conversationHistory, [{ role: 'system', content: payload.error || t('analyzeFailed') }]);
       renderConversation(conversationHistory);
       return;
     }
-    lastExecutionPayload = { ...lastExecutionPayload, result_analysis: payload.result_analysis || '' };
+    lastExecutionPayload = { ...context.report, result_analysis: payload.result_analysis || '',
+      analysis_id: payload.analysis_id || null };
+    context.report = lastExecutionPayload;
     renderSummary(lastExecutionPayload);
     conversationHistory = appendAssistantMessages(conversationHistory, [
       { role: 'system', content: t('analyzeDone') },
@@ -465,11 +472,15 @@ async function analyzeCurrentResult() {
     renderConversation(conversationHistory);
     snapshotCurrentTaskSession();
   } catch (error) {
+    if (activeResultAnalysisRequest !== context || !resultAnalysisContextIsCurrent(context)) return;
     conversationHistory = appendAssistantMessages(conversationHistory, [{ role: 'system', content: `${t('analyzeFailed')}: ${error instanceof Error ? error.message : String(error)}` }]);
     renderConversation(conversationHistory);
     snapshotCurrentTaskSession();
   } finally {
-    setAnalyzeState(false);
+    if (activeResultAnalysisRequest === context) {
+      activeResultAnalysisRequest = null;
+      if (resultAnalysisContextIsCurrent(context)) setAnalyzeState(false);
+    }
   }
 }
 
@@ -640,13 +651,28 @@ function parseCorrelatedSubspaceApprovalDraft() {
       || orbitalIndices.some((value) => !Number.isInteger(value) || value < 0)) {
       return null;
     }
-    patch.embedding.approved = true;
-    patch.embedding.enabled = true;
-    patch.embedding.provider = 'fcdmft';
     const solverName = String(patch.solver.name || '').toLowerCase().replace('-', '_');
-    if (!['hf_dmft', 'gw_dmft'].includes(solverName)) {
+    const provider = patch.embedding.provider || 'fcdmft';
+    if (pendingApproval?.task_spec_patch?.embedding?.provider
+        && pendingApproval.task_spec_patch.embedding.provider !== provider) return null;
+    if (provider === 'libdmet2' && solverName === 'dmet') {
+      // The reviewed artifact identities and ordered partition are immutable.
+      // A changed partition must produce a fresh backend audit, not reuse this approval.
+      const reviewed = pendingApproval?.task_spec_patch?.embedding;
+      if (!reviewed || reviewed.provider !== provider) return null;
+      const comparable = (value) => {
+        const result = copyFormContract(value);
+        delete result.approved;
+        delete result.enabled;
+        return JSON.stringify(stableFormIdentity(result));
+      };
+      if (comparable(patch.embedding) !== comparable(reviewed)) return null;
+    } else if (provider !== 'fcdmft' || !['hf_dmft', 'gw_dmft'].includes(solverName)) {
       return null;
     }
+    patch.embedding.approved = true;
+    patch.embedding.enabled = true;
+    patch.embedding.provider = provider;
     patch.solver.name = solverName;
     return patch;
   } catch (error) {
@@ -662,7 +688,7 @@ async function approvePendingCorrelatedSubspace() {
   if (!patch) {
     conversationHistory = appendAssistantMessages(conversationHistory, [{
       role: 'system',
-      content: 'The correlated-subspace patch is invalid. Keep a non-empty list of orbital indices and the HF+DMFT or GW+DMFT solver contract.',
+      content: 'The correlated-subspace patch is invalid. Keep the reviewed provider, solver, artifact references and ordered partition. Changed libDMET2 fragments require new preparation and review.',
     }]);
     renderConversation(conversationHistory);
     return;
@@ -693,10 +719,11 @@ async function approvePendingCorrelatedSubspace() {
   pendingStructuredRequest = baseTaskSpec;
   applyTaskSpecToForm(baseTaskSpec);
   clearApprovalPanel();
-  renderComputeConfirmPanel('The approved correlated subspace is ready for fcDMFT execution.', JSON.stringify(baseTaskSpec));
+  const providerLabel = patch.embedding.provider === 'libdmet2' ? 'libDMET2' : 'fcDMFT';
+  renderComputeConfirmPanel(`The approved correlated subspace is ready for ${providerLabel} execution.`, JSON.stringify(baseTaskSpec));
   conversationHistory = appendAssistantMessages(conversationHistory, [{
     role: 'system',
-    content: 'The correlated subspace has been approved. Start Calculation will run fcDMFT without rebuilding the HF proposal.',
+    content: `The correlated subspace has been approved. Start Calculation will run ${providerLabel} using the reviewed proposal.`,
   }]);
   renderConversation(conversationHistory);
   snapshotCurrentTaskSession();
@@ -1009,7 +1036,7 @@ async function runAgent() {
     : mergeTaskSpec(pendingStructuredRequest, formTaskSpec);
   clearComputeConfirmPanel();
   if (task_spec.task_type === 'model_hamiltonian') {
-    if (!task_spec.model_hamiltonian_input_file) {
+    if (!task_spec.model_hamiltonian_input_file && !task_spec.model_hamiltonian?.spec) {
       conversationHistory = appendAssistantMessages(conversationHistory, [{ role: 'system', content: t('modelHamiltonianMissingFile') }]);
       renderConversation(conversationHistory);
       renderPreparationState({

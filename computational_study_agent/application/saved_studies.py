@@ -245,11 +245,8 @@ def _start_saved_study(
             'local_wall_time_seconds': description.get('wall_time_seconds'),
         }
     report_path = self._saved_report_path(study_id, work_dir)
-    saved_review = (
-        (read_json(report_path).get('pending_review') or {})
-        if report_path.exists()
-        else {}
-    )
+    saved_report = read_json(report_path) if report_path.exists() else {}
+    saved_review = saved_report.get('pending_review') or {}
     use_saved_review = prepared_plan is None and bool(saved_review)
     if use_saved_review and saved_review.get('kind') == 'retry_cases':
         from .retries import _start_retry
@@ -258,6 +255,16 @@ def _start_saved_study(
         if not saved_review['can_run']:
             raise ValueError('The saved review requires approval before execution')
         prepared_plan = saved_review.get('plan')
+        adaptive = saved_report.get('adaptive') or {}
+        if (prepared['mode'] == 'adaptive' and isinstance(prepared_plan, dict)
+                and prepared_plan.get('_review_kind') == 'refined'
+                and adaptive.get('refined_plan') and not adaptive.get('refined_report')
+                and not (directory / 'study-state.json').exists()):
+            # Also resume approvals saved by older versions, which stored only
+            # the CAS subset even though the whole refined stage was unstarted.
+            prepared_plan = copy.deepcopy(adaptive['refined_plan'])
+            prepared_plan.update(study_id=study_id, _review_kind='refined',
+                                 lifecycle=copy.deepcopy(saved_review.get('lifecycle') or {}))
     adaptive_approval = (
         isinstance(prepared_plan, dict) and prepared_plan.get('mode') == 'adaptive'
     )
@@ -437,6 +444,41 @@ def _review_saved_study(
         approval_token=approval_token,
         plan_kind=plan_kind,
     )
+    adaptive_state = result['study_state'].get('adaptive') or {}
+    # Before the first refined execution, HF rows are only diagnostic results.
+    # Approving CAS cases must not leave the ordinary correlated cases behind
+    # and merge a two-case refinement into an apparently completed HF scan.
+    if (action_id == 'approve_active_space'
+            and result['workflow'].get('active_plan_kind') == 'refined'
+            and adaptive_state.get('refined_plan')
+            and not adaptive_state.get('refined_report')
+            and not (directory / 'study-state.json').exists()):
+        from ..gates.evaluators import active_space_approval_items
+        from ..gates.presentation import build_report_workflow
+
+        full_plan = copy.deepcopy(adaptive_state['refined_plan'])
+        full_plan.update(study_id=study_id, _review_kind='refined')
+        full_plan['lifecycle'] = copy.deepcopy(result['lifecycle'])
+        if ((result['plan'].get('resource_policy') or {}).get('approved')
+                and (full_plan.get('cost_estimate') or {}).get('approval_required')):
+            from ..gates.review_actions import _mark_cost_approved
+            # The active-space gate displayed the full stage's cost. Preserve
+            # that explicit approval when restoring its complete case list.
+            _mark_cost_approved(full_plan)
+        result['plan'] = full_plan
+        remaining = active_space_approval_items(result['study_state'], 'refined')
+        if remaining:
+            workflow = build_report_workflow(result['study_state'])
+            result.update(can_run=False, status='review_required', workflow=workflow,
+                          message=workflow['message'], lifecycle=workflow['lifecycle'])
+        else:
+            result['workflow'].update(scope='full',
+                                      pending_case_ids=[case['case_id'] for case in full_plan['cases']])
+            result['message'] = 'Active spaces approved; the complete refined plan is ready to run.'
+            result['workflow']['message'] = result['message']
+        adaptive_state['workflow'] = copy.deepcopy(result['workflow'])
+        adaptive_state['refined_plan'] = copy.deepcopy(full_plan)
+        adaptive_state['refined_plan'].pop('_review_kind', None)
     if action_id in ('increase_recovery_max_cycle', 'increase_dmet_iterations',
                      'try_fci_recovery', 'retry_dmet_without_impurity_diis'):
         from .retries import _prepare_retry
@@ -465,6 +507,11 @@ def _review_saved_study(
                 **result['plan']['study_spec'].get(key, {}),
                 **value,
             }
+    if result.get('can_run') and isinstance(result.get('plan', {}).get('cases'), list):
+        # Do not persist a "ready to run" action that the next click will
+        # reject. Use the same contract as submission, after all review edits.
+        _validated, issues = self.validate_plan(result['plan'])
+        self._raise_for_issues('study_plan', issues)
     saved = {
         **self._review_report_scaffold(plan or prepared.get('initial_scan_plan') or {}),
         **result['study_state'],

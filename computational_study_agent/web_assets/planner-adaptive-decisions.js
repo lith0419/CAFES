@@ -128,7 +128,9 @@ function planMethodList(plan) {
   if (plan && Array.isArray(plan.cases)) {
     plan.cases.forEach((item) => {
       const request = item && item.request ? item.request : {};
-      const method = plannerSolverName(request.solver) || request.method || '';
+      const method = request.task_type === 'molecular'
+        ? request.method || plannerSolverName(request.solver) || ''
+        : plannerSolverName(request.solver) || request.method || '';
       if (method) {
         methods.add(String(method).toUpperCase());
       }
@@ -337,6 +339,10 @@ function adaptiveNextStepMessage(payload) {
 
 function adaptiveRefinedRows(payload) {
   const adaptive = payload && (payload.adaptive || payload);
+  // Pending adaptive reports expose initial-scan rows at the top level.
+  // Those rows are not evidence that the refined plan has run.
+  if (adaptive && Object.prototype.hasOwnProperty.call(adaptive, 'refined_report')
+      && !adaptive.refined_report) return [];
   const refinedReport = adaptive && adaptive.refined_report ? adaptive.refined_report : {};
   if (Array.isArray(payload && payload.comparison_table) && payload.comparison_table.length) {
     return payload.comparison_table;

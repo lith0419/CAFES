@@ -21,6 +21,7 @@ from ..gates.runtime import validate_study_gate_runtime
 from ..module_runtime import validate_study_module_runtime
 from ..adaptive.executor import save_adaptive_preparation
 from ..schema import StudyPlan, StudySpec
+from ..provider_preflight import runs_locally, unavailable_provider_issues
 from ..validation import ValidationIssue
 from .types import StudyApplicationValidationError, StudyPlanResult
 from pyscf_agent.artifacts import default_artifact_repository
@@ -207,6 +208,10 @@ def prepare_study(
             report['lifecycle'] = copy.deepcopy(plan.lifecycle)
             report['adaptive']['direct_active_space_review_plan'] = plan.to_dict()
         result = StudyPlanResult(plan=plan, validation_issues=())
+    # Stop before saving a local Study whose optional providers are missing;
+    # otherwise every case would be blocked only after it starts.
+    if runs_locally(self._task_executor):
+        self._raise_for_issues('provider_availability', unavailable_provider_issues(result.plan.cases))
     directory = self._save_prepared_plan(result.plan, work_dir=work_dir)
     if extra.get('report'):
         default_artifact_repository().write_json(

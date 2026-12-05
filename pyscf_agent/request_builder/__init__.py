@@ -15,6 +15,7 @@ from .llm import (
 )
 from .prepare import build_prepared_request
 from .model_operations import build_model_hamiltonian_operations
+from .wiki_candidates import build_wiki_candidates
 
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     'build_model_hamiltonian_operations',
     'build_prepared_request',
     'build_result_analysis',
+    'build_wiki_candidates',
     'get_llm_cache_scope',
     'llm_request_builder_is_configured',
 ]

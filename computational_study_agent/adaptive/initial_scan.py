@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 from pyscf_agent.registry import default_registry
 from pyscf_agent.contracts import normalize_orbital_processing
 from pyscf_agent.input_validation import integer, reject_unknown_fields
+from .active_space_contracts import STRONG_POST_CAS_CORRECTIONS
 from pyscf_agent.providers.block2.config import normalized_block2_provider_options
 from pyscf_agent.backend.active_space_probe import (
     DEFAULT_MOLECULAR_PROBE_OUTPUTS,
@@ -118,6 +119,9 @@ def _normalize_options(options: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             if not isinstance(value, str) or not value.strip():
                 raise ValueError('{0}.{1} must name a method'.format(field, key))
             policy[key] = value.strip().lower()
+        if field == 'molecular_method_policy' and policy.get('strong_post_cas') not in STRONG_POST_CAS_CORRECTIONS:
+            raise ValueError('molecular_method_policy.strong_post_cas must be one of: {0}'.format(
+                ', '.join(STRONG_POST_CAS_CORRECTIONS)))
         payload[field] = policy
     model_options = payload.get('model_solver_options', {})
     if not isinstance(model_options, dict) or any(not isinstance(v, dict) for v in model_options.values()):

@@ -2,12 +2,16 @@ cff-version: 1.2.0
 message: "If you use CAFES, please cite the paper in preferred-citation below."
 title: "CAFES: A Correlation-Aware Agentic Framework for Electronic Structure"
 type: software
-version: 0.2.1
+version: 0.3.0
 authors:
   - family-names: "Li"
     given-names: "Tenghui"
     affiliation: "Rutgers University"
     email: "tenghui.li@rutgers.edu"
+  - family-names: "Sun"
+    given-names: "Chong"
+    affiliation: "Rutgers University"
+    email: "chongs0419@gmail.com"
 license: Apache-2.0
 repository-code: "https://github.com/lith0419/CAFES"
 preferred-citation:

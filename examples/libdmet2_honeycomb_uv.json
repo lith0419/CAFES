@@ -1,0 +1,306 @@
+{
+  "task_type": "model_hamiltonian",
+  "model_hamiltonian": {
+    "spec": {
+      "schema": "pyscf-agent.model-hamiltonian.v1",
+      "model": "hubbard",
+      "representation": "finite_cluster",
+      "dimension": 2,
+      "preset": "honeycomb",
+      "boundary": "periodic",
+      "energy_unit": "a.u.",
+      "nelec": [
+        4,
+        4
+      ],
+      "primitive_cell": {
+        "vectors": [
+          [
+            1.0,
+            0.0
+          ],
+          [
+            0.5,
+            1.0
+          ]
+        ],
+        "repetitions": [
+          2,
+          2
+        ],
+        "basis_size": 2
+      },
+      "sites": [
+        {
+          "id": 0,
+          "x": 0.0,
+          "y": 0.0,
+          "cell_index": [
+            0,
+            0
+          ],
+          "basis_index": 0,
+          "sublattice": "a",
+          "epsilon": 0.0,
+          "U": 2.0
+        },
+        {
+          "id": 1,
+          "x": 0.0,
+          "y": 0.75,
+          "cell_index": [
+            0,
+            0
+          ],
+          "basis_index": 1,
+          "sublattice": "b",
+          "epsilon": 0.0,
+          "U": 2.0
+        },
+        {
+          "id": 2,
+          "x": 1.0,
+          "y": 0.0,
+          "cell_index": [
+            1,
+            0
+          ],
+          "basis_index": 0,
+          "sublattice": "a",
+          "epsilon": 0.0,
+          "U": 2.0
+        },
+        {
+          "id": 3,
+          "x": 1.0,
+          "y": 0.75,
+          "cell_index": [
+            1,
+            0
+          ],
+          "basis_index": 1,
+          "sublattice": "b",
+          "epsilon": 0.0,
+          "U": 2.0
+        },
+        {
+          "id": 4,
+          "x": 0.5,
+          "y": 1.0,
+          "cell_index": [
+            0,
+            1
+          ],
+          "basis_index": 0,
+          "sublattice": "a",
+          "epsilon": 0.0,
+          "U": 2.0
+        },
+        {
+          "id": 5,
+          "x": 0.5,
+          "y": 1.75,
+          "cell_index": [
+            0,
+            1
+          ],
+          "basis_index": 1,
+          "sublattice": "b",
+          "epsilon": 0.0,
+          "U": 2.0
+        },
+        {
+          "id": 6,
+          "x": 1.5,
+          "y": 1.0,
+          "cell_index": [
+            1,
+            1
+          ],
+          "basis_index": 0,
+          "sublattice": "a",
+          "epsilon": 0.0,
+          "U": 2.0
+        },
+        {
+          "id": 7,
+          "x": 1.5,
+          "y": 1.75,
+          "cell_index": [
+            1,
+            1
+          ],
+          "basis_index": 1,
+          "sublattice": "b",
+          "epsilon": 0.0,
+          "U": 2.0
+        }
+      ],
+      "bonds": [
+        {
+          "id": 0,
+          "source": 0,
+          "target": 1,
+          "t": -1.0,
+          "V": 0.4,
+          "effective_t": -1.0,
+          "effective_V": 0.4,
+          "periodic": false
+        },
+        {
+          "id": 1,
+          "source": 0,
+          "target": 3,
+          "t": -1.0,
+          "V": 0.4,
+          "effective_t": -1.0,
+          "effective_V": 0.4,
+          "periodic": true
+        },
+        {
+          "id": 2,
+          "source": 0,
+          "target": 5,
+          "t": -1.0,
+          "V": 0.4,
+          "effective_t": -1.0,
+          "effective_V": 0.4,
+          "periodic": true
+        },
+        {
+          "id": 3,
+          "source": 2,
+          "target": 3,
+          "t": -1.0,
+          "V": 0.4,
+          "effective_t": -1.0,
+          "effective_V": 0.4,
+          "periodic": false
+        },
+        {
+          "id": 4,
+          "source": 2,
+          "target": 1,
+          "t": -1.0,
+          "V": 0.4,
+          "effective_t": -1.0,
+          "effective_V": 0.4,
+          "periodic": true
+        },
+        {
+          "id": 5,
+          "source": 2,
+          "target": 7,
+          "t": -1.0,
+          "V": 0.4,
+          "effective_t": -1.0,
+          "effective_V": 0.4,
+          "periodic": true
+        },
+        {
+          "id": 6,
+          "source": 4,
+          "target": 5,
+          "t": -1.0,
+          "V": 0.4,
+          "effective_t": -1.0,
+          "effective_V": 0.4,
+          "periodic": false
+        },
+        {
+          "id": 7,
+          "source": 4,
+          "target": 7,
+          "t": -1.0,
+          "V": 0.4,
+          "effective_t": -1.0,
+          "effective_V": 0.4,
+          "periodic": true
+        },
+        {
+          "id": 8,
+          "source": 4,
+          "target": 1,
+          "t": -1.0,
+          "V": 0.4,
+          "effective_t": -1.0,
+          "effective_V": 0.4,
+          "periodic": true
+        },
+        {
+          "id": 9,
+          "source": 6,
+          "target": 7,
+          "t": -1.0,
+          "V": 0.4,
+          "effective_t": -1.0,
+          "effective_V": 0.4,
+          "periodic": false
+        },
+        {
+          "id": 10,
+          "source": 6,
+          "target": 5,
+          "t": -1.0,
+          "V": 0.4,
+          "effective_t": -1.0,
+          "effective_V": 0.4,
+          "periodic": true
+        },
+        {
+          "id": 11,
+          "source": 6,
+          "target": 3,
+          "t": -1.0,
+          "V": 0.4,
+          "effective_t": -1.0,
+          "effective_V": 0.4,
+          "periodic": true
+        }
+      ]
+    }
+  },
+  "solver": {
+    "name": "dmet",
+    "options": {
+      "impurity_solver": "fci",
+      "reference": "unrestricted",
+      "execution_mode": "translational",
+      "impurity_shape": [
+        1,
+        2
+      ],
+      "interacting_bath": false,
+      "bath_spin_dimension_policy": "max",
+      "impurity_solver_options": {
+        "beta": 1000.0,
+        "smearing": true
+      },
+      "reference_density_guess": "cdw",
+      "reference_density_bias": 0.2,
+      "max_iterations": 100,
+      "correlation_potential_mixing": 0.2,
+      "diis_enabled": true,
+      "diis_start": 4,
+      "diis_space": 4,
+      "solver_max_memory_mb": 1000,
+      "solver_max_cycle": 200,
+      "initial_correlation_potential": "zero",
+      "energy_tolerance": 1e-06,
+      "density_tolerance": 0.0001,
+      "impurity_scf_diis": true
+    }
+  },
+  "embedding": {
+    "provider": "libdmet2"
+  },
+  "analysis": {
+    "outputs": [
+      "energy",
+      "double_occupancy",
+      "spin_correlation",
+      "charge_correlation",
+      "strong_correlation_diagnostics"
+    ]
+  }
+}

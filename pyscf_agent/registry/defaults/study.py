@@ -7,6 +7,36 @@ from typing import Any, Callable, Dict, List
 from .active_space import build_probe_strategy_capabilities
 
 
+MOLECULAR_ROUTING_THRESHOLDS = {
+    'frontier_degeneracy_hartree': 0.02,
+    'frontier_occupation_epsilon': 1.0e-8,
+    'spin_symmetry_breaking': 0.2,
+    'ccsd_t1_warning_restricted': 0.02,
+    'ccsd_t1_warning_open_shell': 0.04,
+    'ccsd_t1_promotion': 0.05,
+    'ccsd_d1_warning': 0.05,
+    'ccsd_d1_promotion': 0.10,
+    'correlated_natural_occupation_moderate': 0.50,
+    'correlated_natural_occupation_strong': 0.80,
+    'uno_promotion': 0.50,
+    'correlated_occupation_bound_tolerance': 0.02,
+    'correlated_frontier_occupation_min': 0.02,
+    'correlated_frontier_occupation_max': 1.98,
+    'gap_score_zero_hartree': 0.20,
+    'gap_score_width_hartree': 0.18,
+    'spin_contamination_full_score': 1.0,
+    'double_excitation_full_score': 0.5,
+    'correlation_energy_fraction_full_score': 0.25,
+    'correlation_energy_reference_floor_hartree': 1.0,
+    'small_gap_warning_hartree': 0.05,
+    'frontier_degeneracy_warning_score': 0.5,
+    'fractional_occupation_lower_bound': 1.0e-6,
+    'fractional_occupation_upper_bound': 1.999999,
+    'many_body_numerical_degeneracy_hartree': 1.0e-8,
+    'many_body_near_degeneracy_hartree': 1.0e-2,
+}
+
+
 def build_study_families(
     item_factory: Callable[..., Any],
     *,
@@ -48,6 +78,31 @@ def build_study_families(
         ),
         'study_policies': [
             _capability(
+                'lattice_size_convergence', 'Mean-field lattice-size convergence check', 'study.policy',
+                metadata={
+                    'supported_system_types': ['model_hamiltonian'],
+                    'study_modes': ['static'],
+                    'solver': 'kuhf',
+                    'configuration_field': 'lattice_size_convergence',
+                    'result_field': 'lattice_size_convergence',
+                    'requires_converged_scf': True,
+                    'requires_same_final_order': True,
+                    'candidate_rule': 'minimum area passing all parameter points and initial densities',
+                    'defaults': {
+                        'seeds': ['af', 'cdw'],
+                        'reference_size': 64,
+                        'sizes': [2, 4, 8, 12, 16, 24, 32, 48, 64],
+                        'scans': [{'axis': 'Ly', 'fixed_size': 16}, {'axis': 'Lx', 'fixed_size': 64}],
+                        'tolerances': {
+                            'energy_per_site': 1e-4,
+                            'mean_double_occupancy': 1e-3,
+                            'absolute_charge_imbalance': 1e-3,
+                            'absolute_staggered_magnetization': 1e-3,
+                        },
+                    },
+                },
+            ),
+            _capability(
                 'grid_refinement', 'Automatic parameter-grid refinement', 'study.policy',
                 metadata={
                     'supported_system_types': ['model_hamiltonian'],
@@ -57,8 +112,12 @@ def build_study_families(
                     'supports_template_variable_names': True,
                     'automatic_method_routing': False, 'budget_unit': 'new_calculation_points',
                     'default_max_new_points': 64, 'default_max_rounds_per_axis': 4,
+                    'local_round_limit_field': 'max_local_round',
                     'result_field': 'grid_refinement',
                     'supports_convergence_barrier': True,
+                    'convergence_retry_sequence_field': 'convergence_retries',
+                    'convergence_retry_initializations': ['keep', 'neighbor_density', 'opposite_seed'],
+                    'opposite_seed_retry_acceptance': 'diagnostic_only',
                     'convergence_retry_fields': ['correlation_potential_mixing', 'max_iterations', 'diis_enabled'],
                     'metrics': ['energy_per_site', 'mean_double_occupancy',
                                 'nearest_neighbor_spin_correlation', 'nearest_neighbor_charge_correlation',
@@ -83,6 +142,10 @@ def build_study_families(
                         'moderate': 'ccsd',
                         'strong_small': 'casscf',
                         'strong_large': 'casscf',
+                        # Dynamic-correlation correction on routed CAS points, so the CAS
+                        # segment of a scan sits at the same correlation level as the CC
+                        # segment ('none' keeps bare CASSCF).
+                        'strong_post_cas': 'sc_nevpt2',
                     },
                     'resource_limits': {
                         'max_fci_sites': 8,
@@ -92,6 +155,39 @@ def build_study_families(
                     },
                     'recovery_solver_order': ['fci', 'ccsd', 'mp2'],
                     'molecular_single_reference_methods': ['hf', 'dft', 'mp2', 'ccsd_t'],
+                },
+            ),
+            _capability(
+                'correlation_risk_scoring',
+                'Correlation-risk component weights, diagnostic thresholds and strength levels',
+                'study.policy',
+                planner_allowed=False,
+                ui_visibility='hidden',
+                metadata={
+                    # Combined score Q = physics * P + solver_stress * R.
+                    'overall_score_weights': {'physics': 0.65, 'solver_stress': 0.35},
+                    # Shared strength categories for P, R and Q (score >= threshold).
+                    'level_thresholds': {'moderate': 0.35, 'strong': 0.67},
+                    # Component weights are normalized over the available evidence.
+                    'physics_component_weights': {
+                        'homo_lumo_gap': 0.30,
+                        'frontier_orbital_degeneracy': 0.16,
+                        'many_body_low_energy_manifold': 0.30,
+                        'mean_field_fractional_occupations': 0.18,
+                        'correlated_natural_occupations': 0.34,
+                    },
+                    'solver_stress_component_weights': {
+                        'nonphysical_correlated_density': 0.30,
+                        'scf_convergence': 0.20,
+                        'spin_contamination': 0.22,
+                        'unrestricted_spin_symmetry_breaking': 0.28,
+                        'scf_stability': 0.28,
+                        'post_hf_convergence': 0.16,
+                        'ccsd_t1_d1': 0.26,
+                        'max_double_excitation_amplitude': 0.22,
+                        'correlation_energy_stress': 0.12,
+                    },
+                    'molecular_thresholds': dict(MOLECULAR_ROUTING_THRESHOLDS),
                 },
             ),
             _capability(
@@ -105,6 +201,9 @@ def build_study_families(
                     'slope_mismatch_ratio': 3.0,
                     'energy_residual_hartree': 0.005,
                     'strong_slope_mismatch_ratio': 6.0,
+                    # 1 kcal/mol: leave-one-out residual of a same-method point whose sign
+                    # is opposite to both neighbouring residuals (solution jump).
+                    'solution_jump_residual_hartree': 0.0016,
                     'molecular_method_levels': {
                         'hf': 0,
                         'dft': 0,

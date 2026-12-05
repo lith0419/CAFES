@@ -58,6 +58,7 @@ document.getElementById('model-solver').addEventListener('change', syncModelSolv
 document.getElementById('periodic-method').addEventListener('change', syncPeriodicMethodControls);
 document.getElementById('periodic-correlation-treatment').addEventListener('change', () => {
   syncPeriodicCorrelationControls();
+  refreshPeriodicSubspaceApproval();
   invalidatePendingExecution();
   snapshotCurrentTaskSession();
 });
@@ -81,6 +82,7 @@ document.getElementById('model-dmet-impurity-solver').addEventListener('change',
 });
 [
   'model-solver',
+  'model-dmet-provider',
   'model-dmet-execution-mode',
   'model-dmet-fragment-mode',
   'model-dmet-impurity-shape',
@@ -139,6 +141,7 @@ document.getElementById('basis').addEventListener('change', () => {
   'periodic-dmft-nbath',
   'periodic-dmft-max-iterations',
   'periodic-dmft-convergence',
+  ...periodicDmetControlIds,
   'periodic-kmesh-x',
   'periodic-kmesh-y',
   'periodic-kmesh-z',
@@ -188,11 +191,13 @@ document.getElementById('basis').addEventListener('change', () => {
   'sc-nevpt2-density-fit',
 ].forEach((id) => {
   document.getElementById(id).addEventListener('input', () => {
+    if (id.startsWith('periodic-')) refreshPeriodicSubspaceApproval();
     invalidatePendingExecution();
     updateActiveSpaceSummary();
     snapshotCurrentTaskSession();
   });
   document.getElementById(id).addEventListener('change', () => {
+    if (id.startsWith('periodic-')) refreshPeriodicSubspaceApproval();
     invalidatePendingExecution();
     updateActiveSpaceSummary();
     snapshotCurrentTaskSession();
@@ -229,6 +234,7 @@ document.querySelectorAll('input[name="outputs"]').forEach((item) => {
 document.getElementById('run').addEventListener('click', runAgent);
 document.getElementById('screen-active-space').addEventListener('click', screenActiveSpace);
 document.getElementById('analyze-result').addEventListener('click', analyzeCurrentResult);
+document.getElementById('extract-wiki-candidates').addEventListener('click', extractWikiCandidates);
 document.getElementById('approve-structure').addEventListener('click', approvePendingApproval);
 document.getElementById('cancel-structure').addEventListener('click', cancelPendingApproval);
 document.getElementById('confirm-compute').addEventListener('click', confirmCompute);
@@ -241,6 +247,7 @@ document.getElementById('clear').addEventListener('click', async () => {
   const reusableWorkDir = builderWorkDirValue();
   conversationHistory = [];
   pendingStructuredRequest = {};
+  restoreDmetFormContracts(null);
   currentTaskLifecycle = null;
   currentRunId = '';
   clearActiveRunContext();
@@ -270,7 +277,7 @@ syncPeriodicBandPathControls();
 updateStaticText();
 orderedAuxbasisOptionsForBasis(document.getElementById('basis').value);
 clearPanels();
-createTaskSession(currentTaskFamily(), {
+if (!restoreAnalyzedResultOnReload()) createTaskSession(currentTaskFamily(), {
   formData: collectFormSnapshot(),
   inheritWorkDir: true,
   snapshotExisting: false,

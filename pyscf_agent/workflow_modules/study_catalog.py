@@ -79,7 +79,7 @@ def build_default_study_module_contracts() -> List[ModuleContract]:
             default_stage='study.diagnose',
             required_inputs=(_port('study.initial_results'),),
             provided_outputs=(_port('study.correlation_decisions'),),
-            capability_ids=('study.policy.adaptive_routing',),
+            capability_ids=('study.policy.adaptive_routing', 'study.policy.correlation_risk_scoring'),
             activation_rules=(ActivationRule('study_mode', 'equals', 'adaptive'),),
             description='Classify correlation regimes and propose a method for each case.',
         ),
@@ -164,9 +164,12 @@ def build_default_study_module_contracts() -> List[ModuleContract]:
             default_stage='study.finalize',
             required_inputs=(_port('study.final_case_reports'),),
             provided_outputs=(_port('study.integrated_results'),),
-            capability_ids=('study.workflow_option.merged_report_postprocessing',),
+            capability_ids=(
+                'study.workflow_option.merged_report_postprocessing',
+                'study.policy.lattice_size_convergence',
+            ),
             always_select=True,
-            description='Merge TaskReports into one ordered study result table.',
+            description='Merge TaskReports and evaluate configured mean-field lattice-size comparisons.',
         ),
         ModuleContract(
             module_id='study.postprocessing',

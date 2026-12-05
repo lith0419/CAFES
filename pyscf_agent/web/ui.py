@@ -140,7 +140,52 @@ PERIODIC_CORRELATION_OPTIONS = (
         namespace='embedding.method', backend_allowed=True, ui_visible=True
     )
     if capability.id in ('gw', 'hf_dmft', 'gw_dmft')
+) + tuple(
+    (capability.id, capability.label)
+    for capability in default_registry().capabilities(
+        namespace='periodic.solver', backend_allowed=True, ui_visible=True
+    ) if capability.id == 'dmet'
 )
+
+
+def dmet_ui_contract():
+    registry = default_registry()
+    model = registry.capability('dmet', namespace='model_hamiltonian.solver').metadata
+    periodic = registry.capability('dmet', namespace='periodic.solver').metadata
+    providers = {item.provider_id: item.label for item in registry.providers_for()}
+    return {
+        'model': {
+            'providers': [{'id': name, 'label': providers.get('provider.' + name, name)}
+                          for name in model['supported_providers']],
+            'default_provider': model['default_provider'],
+            'defaults': {key: value['default'] for key, value in model['solver_options'].items()
+                         if 'default' in value},
+        },
+        'periodic': {
+            'defaults': {key: value['default'] for key, value in periodic['solver_options'].items()
+                         if 'default' in value},
+            'impurity_solvers': periodic['solver_options']['impurity_solver']['enum'],
+        },
+    }
+
+
+def _periodic_dmet_controls(contract):
+    labels = {
+        'max_iterations': 'DMET iterations', 'energy_tolerance': 'Energy tolerance (Ha/cell)',
+        'mean_field_density_tolerance': 'Mean-field density tolerance',
+        'fit_max_iterations': 'Fit iterations', 'beta': 'DMET beta',
+        'solver_tolerance': 'Impurity solver tolerance', 'solver_max_cycle': 'Impurity solver cycles',
+        'solver_max_memory_mb': 'Impurity solver memory (MB)',
+    }
+    options = default_registry().capability('dmet', namespace='periodic.solver').metadata['solver_options']
+    return '\n'.join(
+        '<div><label for="{id}"><strong>{label}</strong></label>'
+        '<input id="{id}" type="number" min="{minimum}" step="{step}" value="{value}"></div>'.format(
+            id='periodic-dmet-' + key.replace('_', '-'), label=html.escape(label),
+            minimum='1' if options[key]['type'] == 'integer' else '1e-12',
+            step='1' if options[key]['type'] == 'integer' else 'any', value=contract['defaults'][key],
+        ) for key, label in labels.items()
+    )
 PERIODIC_DMFT_IMPURITY_SOLVER_OPTIONS = tuple(
     (capability.id, capability.label)
     for capability in default_registry().capabilities(
@@ -578,6 +623,14 @@ UI_TRANSLATIONS = {
     'analyzeFailed': '结果分析失败',
     'analyzeDone': '已生成正式结果分析。',
     'analyzeEmptyResult': '分析已生成，但返回内容为空。',
+    'openWiki': 'Wiki',
+    'wikiExtract': '提取并暂存 Wiki 候选',
+    'wikiExtractLoading': '正在提取 Wiki 候选...',
+    'wikiExtractDone': '已暂存 {count} 条 Wiki 候选，请打开审阅。',
+    'wikiExtractReused': '已找到这份分析暂存的 {count} 条 Wiki 候选。',
+    'wikiExtractEmpty': '这份分析没有可提取的 Wiki 候选。',
+    'wikiExtractFailed': 'Wiki 候选提取失败',
+    'wikiReviewCandidate': '审阅候选',
     'approvalEmptyDraft': '结构草案不能为空；请修改后再确认，或取消本次草案。',
     'approvalInvalidActiveSpace': 'Active space JSON 无法解析或缺少 ncas/nelecas/orbital_indices。',
     'approvalFailed': '审批状态更新失败',
@@ -887,6 +940,14 @@ UI_TRANSLATIONS = {
     'analyzeFailed': 'Analysis failed',
     'analyzeDone': 'The formal result analysis is ready.',
     'analyzeEmptyResult': 'Analysis finished, but the returned content was empty.',
+    'openWiki': 'Wiki',
+    'wikiExtract': 'Extract and Stage Wiki Candidates',
+    'wikiExtractLoading': 'Extracting Wiki candidates...',
+    'wikiExtractDone': '{count} Wiki candidates staged. Open them for review.',
+    'wikiExtractReused': 'Found {count} previously staged candidates for this analysis.',
+    'wikiExtractEmpty': 'No Wiki candidates were found in this analysis.',
+    'wikiExtractFailed': 'Wiki candidate extraction failed',
+    'wikiReviewCandidate': 'Review candidate',
     'approvalEmptyDraft': 'The structure draft cannot be empty. Edit it before confirming, or cancel this draft.',
     'approvalInvalidActiveSpace': 'The active-space JSON could not be parsed or is missing ncas/nelecas/orbital_indices.',
     'approvalFailed': 'Approval state update failed',
@@ -986,6 +1047,7 @@ def build_index_html(*, llm_request_builder_module: Any = None) -> str:
     if block2_capability is not None
     else 'block2'
   )
+  dmet_contract = dmet_ui_contract()
 
   return HTML_PAGE.format(
     default_atom='',
@@ -999,6 +1061,16 @@ def build_index_html(*, llm_request_builder_module: Any = None) -> str:
     job_options=_build_options(JOB_OPTIONS, example.get('job', 'single_point')),
     xc_options=_build_options(XC_OPTIONS, example.get('xc', XC_OPTIONS[0])),
     model_solver_options=_build_options(MODEL_SOLVER_OPTIONS, 'fci'),
+    model_dmet_provider_options=_build_options(
+        [(item['id'], item['label']) for item in dmet_contract['model']['providers']],
+        dmet_contract['model']['default_provider'],
+    ),
+    dmet_ui_contract_json=json.dumps(dmet_contract, ensure_ascii=False).replace('<', '\\u003c'),
+    periodic_dmet_controls=_periodic_dmet_controls(dmet_contract['periodic']),
+    periodic_dmet_impurity_solver_options=_build_options(
+        [(name, name.upper()) for name in dmet_contract['periodic']['impurity_solvers']],
+        dmet_contract['periodic']['defaults']['impurity_solver'],
+    ),
     model_dmet_reference_density_options=_build_options(
         DMET_REFERENCE_DENSITY_OPTIONS,
         'pm',

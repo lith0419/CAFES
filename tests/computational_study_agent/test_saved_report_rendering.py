@@ -9,10 +9,49 @@ from pathlib import Path
 @unittest.skipUnless(shutil.which('node'), 'node is not installed')
 class SavedReportRenderingTests(unittest.TestCase):
     def run_script(self, script):
-        assets = Path(__file__).resolve().parents[2] / 'computational_study_agent' / 'web_assets'
-        source = (assets / 'planner-rendering.js').read_text()
+        root = Path(__file__).resolve().parents[2]
+        shared = root / 'pyscf_agent' / 'web_assets' / 'shared.js'
+        rendering = root / 'computational_study_agent' / 'web_assets' / 'planner-rendering.js'
+        source = shared.read_text() + '\n' + rendering.read_text()
         subprocess.run(['node'], input=source + '\n' + script,
                        check=True, capture_output=True, text=True)
+
+    def test_lattice_size_check_shows_selection_and_separate_reference_errors(self):
+        self.run_script(r"""
+          const assert = require('node:assert/strict');
+          global.escapeHtml = AgentUI.escapeHtml;
+          const comparison = {
+            Lx:16, Ly:16, passed:false, reason:'tolerance_exceeded',
+            deltas:{energy_per_site:1.4e-4, mean_double_occupancy:0},
+            final_state:'<near-unordered>', reference_final_state:'near-unordered'
+          };
+          const check = {status:'succeeded', reference_size:[64,64], selected_size:[24,24],
+            policy:{tolerances:{energy_per_site:1e-4}}, groups:[
+            {U:1,V:1,seed:'af',selected_size:[24,24],comparisons:[comparison],
+             scan_series:[{axis:'Ly',fixed_size:16,reference_size:[16,64],
+               comparisons:[{...comparison, passed:true, deltas:{energy_per_site:4e-5}}]}]},
+            {U:6,V:2,seed:'cdw',selected_size:null,comparisons:[]}
+          ]};
+          const html = renderLatticeSizeConvergence(check);
+          assert(html.includes('Common qualifying size: 24 × 24'));
+          assert(html.includes('U = 1, V = 1, AFM seed · Selected 24 × 24'));
+          assert(html.includes('CDW seed · No qualifying size'));
+          assert(html.includes('square reference (64 × 64)'));
+          assert(html.includes('Ly scan · reference 16 × 64'));
+          assert(html.includes('Absolute error limits · Energy / site: 1.000e-4'));
+          assert(html.includes('1.400e-4') && html.includes('4.000e-5'));
+          assert(html.includes('0.000e+0'));
+          assert(html.includes('Fail') && html.includes('Pass'));
+          assert(html.includes('tolerance exceeded'));
+          assert(html.includes('&lt;near-unordered&gt;'));
+          assert(!html.includes('<near-unordered>'));
+          assert.equal(renderLatticeSizeConvergence(undefined), '');
+          const pending = renderLatticeSizeConvergence({status:'incomplete',
+              selected_size:null, groups:[{U:1,V:1,seed:'af',
+                comparisons:[{...comparison, reason:'missing_result'}]}]});
+          assert(pending.includes('Check incomplete') && pending.includes('Unavailable'));
+          assert(!pending.includes('No common qualifying size'));
+        """)
 
     def test_missing_receipts_preserve_saved_report_and_live_status_distinction(self):
         self.run_script("""
@@ -54,7 +93,7 @@ class SavedReportRenderingTests(unittest.TestCase):
               'renderDmetBranchSummary', 'reviewGateForStudyReport']) global[name] = () => '';
           for (const name of ['renderTable', 'renderAdaptiveState', 'renderReviewGate',
               'updateCustomPlotControls', 'updateActiveTaskSessionStatus',
-              'snapshotCurrentTaskSession', 'refreshPostprocessContext']) global[name] = () => {};
+              'snapshotCurrentTaskSession', 'refreshPostprocessContext', 'setStatus']) global[name] = () => {};
           global.escapeHtml = value => String(value);
           global.deepCopy = value => JSON.parse(JSON.stringify(value));
           global.postprocessRows = () => [{}];

@@ -57,6 +57,7 @@ function parseDatasetSeedGeometries(text) {
 function resetDatasetPlan(message) {
   installFullStudyPlan(null);
   currentReport = null;
+  invalidateStudyAnalysis();
   currentAdaptivePreview = null;
   currentAnalysisRows = [];
   document.getElementById('run-study').disabled = true;

@@ -1,3 +1,101 @@
+// Retain contracts that have no simple form control, including artifact provenance.
+// Session snapshots store these seeds independently for each task.
+let modelFormSeed = {};
+let modelDmetSavedOptions = {};
+let periodicFormSeed = {};
+let periodicApprovalBoundary = null;
+let restoringPeriodicForm = false;
+const periodicDmetControlIds = ['impurity-solver', 'minimal-basis', 'fragments', 'max-iterations',
+  'energy-tolerance', 'mean-field-density-tolerance', 'fit-max-iterations', 'beta',
+  'solver-tolerance', 'solver-max-cycle', 'solver-max-memory-mb'].map((key) => 'periodic-dmet-' + key);
+
+function snapshotDmetFormContracts() {
+  return copyFormContract({modelFormSeed, modelDmetSavedOptions, periodicFormSeed, periodicApprovalBoundary,
+    modelProvider: document.getElementById('model-dmet-provider').value,
+    periodicControls: Object.fromEntries(periodicDmetControlIds.map((id) => [id, document.getElementById(id).value]))});
+}
+
+function restoreDmetFormContracts(saved) {
+  const data = saved || {};
+  modelFormSeed = copyFormContract(data.modelFormSeed);
+  modelDmetSavedOptions = copyFormContract(data.modelDmetSavedOptions);
+  periodicFormSeed = copyFormContract(data.periodicFormSeed);
+  periodicApprovalBoundary = data.periodicApprovalBoundary || null;
+  setSelectValue('model-dmet-provider', data.modelProvider || defaultModelDmetProvider());
+  const defaults = dmetUiDefaults('periodic');
+  for (const id of periodicDmetControlIds) {
+    const key = id.slice('periodic-dmet-'.length).replaceAll('-', '_');
+    document.getElementById(id).value = data.periodicControls?.[id]
+      ?? defaults[key] ?? (key === 'minimal_basis' ? 'minao' : key === 'fragments' ? '[]' : '');
+  }
+  document.getElementById('periodic-dmet-review-status').textContent = periodicFormSeed.embedding?.approved
+    ? 'Reviewed subspace retained. Changes to the reference or partition require new review.'
+    : 'Subspace preparation and review required.';
+}
+
+function refreshPeriodicSubspaceApproval() {
+  if (!periodicFormSeed.embedding?.approved) return;
+  if (document.getElementById('periodic-correlation-treatment').value !== periodicFormSeed.solver?.name) {
+    invalidatePeriodicSubspaceApproval();
+    return;
+  }
+  try { collectPeriodicFormData(); } catch (_error) { invalidatePeriodicSubspaceApproval(); }
+}
+
+function copyFormContract(value) {
+  return JSON.parse(JSON.stringify(value || {}));
+}
+
+function dmetUiDefaults(kind) {
+  return typeof DMET_UI_CONTRACT === 'undefined' ? {} : copyFormContract(DMET_UI_CONTRACT[kind].defaults);
+}
+
+function defaultModelDmetProvider() {
+  return typeof DMET_UI_CONTRACT === 'undefined' ? 'libdmet' : DMET_UI_CONTRACT.model.default_provider;
+}
+
+function stableFormIdentity(value) {
+  if (Array.isArray(value)) return value.map(stableFormIdentity);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, stableFormIdentity(value[key])]));
+  }
+  return value;
+}
+
+function periodicSubspaceBoundary(payload) {
+  const embedding = copyFormContract(payload.embedding);
+  for (const key of ['approved', 'reference_artifact', 'localized_subspace_artifact',
+    'localized_hamiltonian_artifact', 'audit_artifact']) delete embedding[key];
+  return JSON.stringify(stableFormIdentity({periodic: payload.periodic, method: payload.method,
+    xc: payload.xc, restricted: payload.restricted, charge: payload.charge, spin: payload.spin, embedding}));
+}
+
+function invalidatePeriodicSubspaceApproval() {
+  if (periodicFormSeed.embedding) {
+    periodicFormSeed.embedding.approved = false;
+    for (const key of ['reference_artifact', 'localized_subspace_artifact',
+      'localized_hamiltonian_artifact', 'audit_artifact']) delete periodicFormSeed.embedding[key];
+  }
+  periodicApprovalBoundary = null;
+  const status = document.getElementById('periodic-dmet-review-status');
+  if (status) status.textContent = 'Subspace preparation and review required.';
+}
+
+function periodicDmetOptionsFromControls() {
+  const sameSolver = (periodicFormSeed.solver || {}).name === 'dmet';
+  const options = {...dmetUiDefaults('periodic'),
+    ...(sameSolver ? copyFormContract(periodicFormSeed.solver.options) : {})};
+  options.impurity_solver = document.getElementById('periodic-dmet-impurity-solver').value || 'fci';
+  for (const key of ['max_iterations', 'energy_tolerance', 'mean_field_density_tolerance',
+    'fit_max_iterations', 'beta', 'solver_tolerance', 'solver_max_cycle', 'solver_max_memory_mb']) {
+    const control = document.getElementById('periodic-dmet-' + key.replaceAll('_', '-'));
+    if (control.validity.badInput || control.value.trim()) {
+      options[key] = control.validity.badInput ? null : Number(control.value);
+    }
+  }
+  return options;
+}
+
 function resetModelHamiltonianStructurePreview(message) {
   lastModelHamiltonianPreview = null;
   const preview = document.getElementById('model-hamiltonian-structure-preview');
@@ -262,7 +360,8 @@ function renderModelHamiltonianStructurePreview(preview) {
 
 async function previewModelHamiltonianStructure() {
   const inputFile = document.getElementById('model-hamiltonian-input-file').value.trim();
-  if (!inputFile) {
+  const inlineModel = modelFormSeed.model_hamiltonian?.spec;
+  if (!inputFile && !inlineModel) {
     resetModelHamiltonianStructurePreview(t('modelHamiltonianMissingFile'));
     return;
   }
@@ -273,6 +372,8 @@ async function previewModelHamiltonianStructure() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model_hamiltonian_input_file: inputFile,
+        ...(!inputFile && inlineModel ? {model_hamiltonian: {spec: inlineModel}} : {}),
+        embedding: {provider: document.getElementById('model-dmet-provider').value || defaultModelDmetProvider()},
         solver: document.getElementById('model-solver').value === 'dmet'
           ? { name: 'dmet', options: collectDmetSolverOptions() }
           : document.getElementById('model-solver').value,
@@ -589,6 +690,10 @@ function syncPeriodicCorrelationControls() {
   const correlationTreatment = document.getElementById('periodic-correlation-treatment').value;
   const usesGw = correlationTreatment === 'gw' || correlationTreatment === 'gw_dmft';
   const usesDmft = correlationTreatment === 'hf_dmft' || correlationTreatment === 'gw_dmft';
+  const usesDmet = correlationTreatment === 'dmet';
+  const dmetControls = document.getElementById('periodic-dmet-controls');
+  dmetControls.classList.toggle('hidden', !usesDmet);
+  dmetControls.querySelectorAll('input, select, textarea').forEach((item) => { item.disabled = !usesDmet; });
   const gwControls = document.getElementById('periodic-gw-controls');
   gwControls.classList.toggle('hidden', !usesGw);
   gwControls.querySelectorAll('input, select').forEach((item) => {
@@ -605,7 +710,7 @@ function syncPeriodicCorrelationControls() {
 
   const method = document.getElementById('periodic-method');
   method.disabled = correlationTreatment !== 'none';
-  if (correlationTreatment !== 'none') {
+  if (correlationTreatment !== 'none' && !restoringPeriodicForm) {
     method.value = usesGw ? 'dft' : 'hf';
     document.getElementById('periodic-smearing').value = 'none';
     document.getElementById('periodic-density-fitting').value = 'gdf';
@@ -615,6 +720,11 @@ function syncPeriodicCorrelationControls() {
     });
     if (usesGw) {
       document.getElementById('periodic-restricted').value = 'true';
+    }
+    if (usesDmet) {
+      document.getElementById('periodic-restricted').value = 'true';
+      document.getElementById('periodic-spin').value = '0';
+      document.getElementById('periodic-exxdiv').value = 'none';
     }
     if (usesDmft) {
       const restricted = document.getElementById('periodic-restricted').value;
@@ -634,6 +744,9 @@ function syncPeriodicCorrelationControls() {
     'periodic-smearing',
   ].forEach((id) => {
     document.getElementById(id).disabled = correlationTreatment !== 'none';
+  });
+  ['periodic-restricted', 'periodic-spin', 'periodic-exxdiv', 'periodic-density-fitting'].forEach((id) => {
+    document.getElementById(id).disabled = usesDmet;
   });
   syncPeriodicMethodControls();
   syncPeriodicNumericalControls();
@@ -656,6 +769,7 @@ function syncModelSolverControls() {
   document.getElementById('model-nroots').disabled = !supportsRoots;
   document.getElementById('model-dmet-controls').classList.toggle('hidden', !usesDmet);
   [
+    'model-dmet-provider',
     'model-dmet-execution-mode',
     'model-dmet-fragment-mode',
     'model-dmet-impurity-shape',
@@ -687,7 +801,7 @@ function syncModelSolverControls() {
 function syncDmetImpuritySolverControls() {
   const usesDmet = document.getElementById('model-solver').value === 'dmet';
   const usesCcsd = usesDmet
-    && document.getElementById('model-dmet-impurity-solver').value === 'ccsd';
+    && ['fci', 'ccsd'].includes(document.getElementById('model-dmet-impurity-solver').value);
   document.getElementById('model-dmet-ccsd-beta-control').classList.toggle('hidden', !usesCcsd);
   document.getElementById('model-dmet-ccsd-beta').disabled = !usesCcsd;
   const usesBlock2 = usesDmet
@@ -705,6 +819,9 @@ function syncDmetFragmentControls() {
   const executionMode = document.getElementById('model-dmet-execution-mode').value;
   const fragmentModeControl = document.getElementById('model-dmet-fragment-mode');
   const siteCountOption = fragmentModeControl.querySelector('option[value="site_count"]');
+  const explicitOption = fragmentModeControl.querySelector('option[value="explicit"]');
+  if (explicitOption) explicitOption.disabled = !modelDmetSavedOptions.fragments?.length
+    && !modelDmetSavedOptions.impurity_site_ids?.length;
   if (siteCountOption) siteCountOption.disabled = executionMode === 'translational';
   if (executionMode === 'translational' && fragmentModeControl.value === 'site_count') {
     fragmentModeControl.value = 'primitive_cell';
@@ -813,7 +930,16 @@ function parsedDmetImpurityShape() {
   return parts.map((value) => Number.parseInt(value, 10));
 }
 
+function modelDmetFragmentMode(options) {
+  if (options.fragments?.length || options.impurity_site_ids?.length) return 'explicit';
+  if (options.fragment_definition) return options.fragment_definition;
+  if (Array.isArray(options.impurity_shape) && options.impurity_shape.length) return 'cell_shape';
+  if (options.impurity_size != null) return 'site_count';
+  return '';
+}
+
 function collectDmetSolverOptions() {
+  const defaults = dmetUiDefaults('model');
   const executionMode = document.getElementById('model-dmet-execution-mode').value;
   const fragmentMode = document.getElementById('model-dmet-fragment-mode').value;
   const impurityShape = parsedDmetImpurityShape();
@@ -823,30 +949,55 @@ function collectDmetSolverOptions() {
     : null;
   const impuritySolver = document.getElementById('model-dmet-impurity-solver').value;
   const options = {
+    ...copyFormContract(modelDmetSavedOptions),
     impurity_solver: impuritySolver,
-    impurity_solver_options: impuritySolver === 'block2_dmrg'
-      ? {
-        preset: document.getElementById('model-dmet-block2-preset').value,
-        orbital_ordering: document.getElementById('model-dmet-block2-ordering').value,
-      }
-      : {},
-    impurity_shape: fragmentMode === 'cell_shape' && Array.isArray(impurityShape)
-      ? impurityShape
-      : [],
-    impurity_size: fragmentMode === 'site_count' ? impuritySize : null,
+    impurity_solver_options: modelDmetSavedOptions.impurity_solver === impuritySolver
+      ? copyFormContract(modelDmetSavedOptions.impurity_solver_options) : {},
     reference: document.getElementById('model-dmet-reference').value,
     reference_density_guess: document.getElementById('model-dmet-reference-density').value,
     interacting_bath: document.getElementById('model-dmet-interacting-bath').value !== 'false',
-    max_iterations: Math.max(1, integerInputValue('model-dmet-max-iterations', 50)),
-    energy_tolerance: numericInputValue('model-dmet-energy-tolerance', 1e-6),
-    density_tolerance: numericInputValue('model-dmet-density-tolerance', 1e-4),
+    max_iterations: integerInputValue('model-dmet-max-iterations', defaults.max_iterations),
+    energy_tolerance: numericInputValue('model-dmet-energy-tolerance', defaults.energy_tolerance),
+    density_tolerance: numericInputValue('model-dmet-density-tolerance', defaults.density_tolerance),
   };
+  if (impuritySolver === 'block2_dmrg') {
+    for (const [key, id] of [['preset', 'model-dmet-block2-preset'], ['orbital_ordering', 'model-dmet-block2-ordering']]) {
+      const value = document.getElementById(id).value;
+      if (value) options.impurity_solver_options[key] = value;
+      else delete options.impurity_solver_options[key];
+    }
+  }
   const betaInput = document.getElementById('model-dmet-ccsd-beta');
-  if (impuritySolver === 'ccsd' && (betaInput.value.trim() || betaInput.validity.badInput)) {
-    options.impurity_solver_options.beta = betaInput.validity.badInput ? null : Number(betaInput.value);
+  if (['fci', 'ccsd'].includes(impuritySolver)) {
+    if (betaInput.value.trim() || betaInput.validity.badInput) {
+      options.impurity_solver_options.beta = betaInput.validity.badInput ? null : Number(betaInput.value);
+    } else delete options.impurity_solver_options.beta;
   }
   if (executionMode) options.execution_mode = executionMode;
-  if (fragmentMode) options.fragment_definition = fragmentMode;
+  else delete options.execution_mode;
+  const loadedFragmentMode = modelDmetFragmentMode(modelDmetSavedOptions);
+  const selectorChanged = fragmentMode !== loadedFragmentMode;
+  for (const key of ['impurity_shape', 'impurity_size', 'impurity_site_ids', 'fragments']) {
+    const value = options[key];
+    if (selectorChanged || value == null || (Array.isArray(value) && !value.length)) delete options[key];
+  }
+  if (fragmentMode === 'cell_shape') {
+    if (impurityShape === null) throw new Error('Impurity shape must contain positive integers.');
+    if (impurityShape?.length) options.impurity_shape = impurityShape;
+    else delete options.impurity_shape;
+  }
+  if (fragmentMode === 'site_count') {
+    if (impuritySize != null) options.impurity_size = impuritySize;
+    else delete options.impurity_size;
+  }
+  for (const [key, mode] of [['impurity_shape', 'cell_shape'], ['impurity_size', 'site_count'],
+    ['fragments', 'explicit'], ['impurity_site_ids', 'explicit']]) {
+    if (fragmentMode && fragmentMode !== mode) delete options[key];
+  }
+  // An inferred control value must not add a second selector to imported input.
+  if (fragmentMode && fragmentMode !== 'explicit' && (selectorChanged || modelDmetSavedOptions.fragment_definition)) {
+    options.fragment_definition = fragmentMode;
+  } else delete options.fragment_definition;
   return options;
 }
 
@@ -905,12 +1056,25 @@ function collectModelHamiltonianFormData() {
       options: collectDmetSolverOptions(),
     };
   }
-  return {
+  const payload = {
+    ...copyFormContract(modelFormSeed),
     task_type: 'model_hamiltonian',
     model_hamiltonian_input_file: document.getElementById('model-hamiltonian-input-file').value.trim(),
     solver,
     outputs,
   };
+  if (payload.analysis) payload.analysis.outputs = outputs;
+  if (payload.model_hamiltonian_input_file !== (modelFormSeed.model_hamiltonian_input_file || modelFormSeed.model_hamiltonian?.input_file || '')) {
+    delete payload.model_hamiltonian;
+  }
+  if (usesDmet) {
+    payload.embedding = {...copyFormContract(modelFormSeed.embedding),
+      provider: document.getElementById('model-dmet-provider').value || defaultModelDmetProvider()};
+  } else if (['libdmet', 'libdmet2'].includes((payload.embedding || {}).provider)) {
+    delete payload.embedding.provider;
+    if (!Object.keys(payload.embedding).length) delete payload.embedding;
+  }
+  return payload;
 }
 
 function collectPeriodicFormData() {
@@ -924,10 +1088,13 @@ function collectPeriodicFormData() {
     document.getElementById('periodic-band-special-points').value
   ).points;
   const payload = {
+    ...copyFormContract(periodicFormSeed),
     task_type: 'periodic',
     periodic: {
+      ...copyFormContract(periodicFormSeed.periodic),
       structure_format: document.getElementById('periodic-format').value,
-      structure_text: document.getElementById('periodic-structure-text').value.trim(),
+      // Reference provenance hashes the original structure text, including its trailing newline.
+      structure_text: document.getElementById('periodic-structure-text').value,
       basis: document.getElementById('periodic-basis').value,
       pseudo: document.getElementById('periodic-pseudo').value,
       kmesh: [
@@ -974,6 +1141,9 @@ function collectPeriodicFormData() {
     spin: integerInputValue('periodic-spin', 0),
     outputs: selectedOutputValues(),
   };
+  delete payload.solver;
+  delete payload.embedding;
+  if (payload.analysis) payload.analysis.outputs = payload.outputs;
   const restricted = document.getElementById('periodic-restricted').value;
   if (restricted !== 'auto') {
     payload.restricted = restricted === 'true';
@@ -1019,14 +1189,34 @@ function collectPeriodicFormData() {
       },
     };
     payload.embedding = {
+      ...((periodicFormSeed.embedding || {}).provider === 'fcdmft' ? copyFormContract(periodicFormSeed.embedding) : {}),
       enabled: true,
       provider: 'fcdmft',
       localization_method: localizationMethod,
       minimal_basis: document.getElementById('periodic-dmft-minimal-basis').value.trim() || 'minao',
       include_pao: localizationMethod === 'iao_pao',
       correlated_orbital_indices: correlatedOrbitalIndices,
-      approved: false,
+      approved: (periodicFormSeed.embedding || {}).provider === 'fcdmft' && periodicFormSeed.embedding.approved === true,
     };
+  }
+  if (correlationTreatment === 'dmet') {
+    const fragments = JSON.parse(document.getElementById('periodic-dmet-fragments').value.trim() || '[]');
+    if (!Array.isArray(fragments)) throw new Error('DMET fragments must be a JSON array.');
+    payload.solver = {name: 'dmet', options: periodicDmetOptionsFromControls()};
+    payload.embedding = {
+      ...((periodicFormSeed.embedding || {}).provider === 'libdmet2' ? copyFormContract(periodicFormSeed.embedding) : {}),
+      enabled: true, provider: 'libdmet2', localization_method: 'iao_pao', include_pao: true,
+      minimal_basis: document.getElementById('periodic-dmet-minimal-basis').value.trim() || 'minao',
+      fragments,
+      approved: (periodicFormSeed.embedding || {}).provider === 'libdmet2' && periodicFormSeed.embedding.approved === true,
+    };
+  }
+  if (payload.embedding?.approved && periodicApprovalBoundary
+      && periodicSubspaceBoundary(payload) !== periodicApprovalBoundary) {
+    invalidatePeriodicSubspaceApproval();
+    payload.embedding.approved = false;
+    for (const key of ['reference_artifact', 'localized_subspace_artifact',
+      'localized_hamiltonian_artifact', 'audit_artifact']) delete payload.embedding[key];
   }
   return payload;
 }
@@ -1059,6 +1249,19 @@ function optionalIntegerTriplet(ids) {
 }
 
 function validatePeriodicFormControls() {
+  if (document.getElementById('periodic-correlation-treatment').value === 'dmet') {
+    try {
+      const fragments = JSON.parse(document.getElementById('periodic-dmet-fragments').value.trim() || '[]');
+      if (!Array.isArray(fragments)) return 'DMET fragments must be a JSON array.';
+    } catch (_error) { return 'DMET fragments must contain valid JSON.'; }
+    for (const id of periodicDmetControlIds.filter((id) => !['periodic-dmet-fragments',
+      'periodic-dmet-impurity-solver', 'periodic-dmet-minimal-basis'].includes(id))) {
+      const input = document.getElementById(id);
+      if (input.validity.badInput || (input.value.trim() && !input.checkValidity())) {
+        return 'Review the DMET numerical controls; values must be positive and cycles must be integers.';
+      }
+    }
+  }
   const bandPathMode = document.getElementById('periodic-band-path-mode').value;
   const numericIds = [
     'periodic-kmesh-x', 'periodic-kmesh-y', 'periodic-kmesh-z',

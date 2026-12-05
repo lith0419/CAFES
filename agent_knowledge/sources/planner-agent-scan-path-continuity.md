@@ -7,8 +7,11 @@ orbital, occupation, gap, amplitude, and solver-stress evidence. They cannot
 determine whether results produced by different methods form a physically
 continuous scan. Scan-path continuity diagnostics address that separate
 question only when the user explicitly requests `Analyze Results` after final
-case results have been merged. `Run Plan` does not inspect neighboring cases or
-reuse their density matrices; its task calculations remain independent.
+case results have been merged. `Run Plan` does not inspect neighboring results
+or reuse their density matrices. The one planned dependency is orbital
+continuation between consecutive routed CASSCF points with the same active
+space (see [[PySCF Roadmap Multireference Active Space]]); those cases run
+sequentially, and every other task remains independent.
 
 For block2 studies, `Analyze Results` also performs a separate low-energy-state
 continuity pass before proposing MPS continuation. It tracks root identity, not
@@ -27,13 +30,32 @@ with at least four successful energy points. It:
 4. requires both a large relative slope mismatch and a finite energy residual
    before requesting review.
 
-Internal anomalies still require a method transition. An endpoint anomaly is
+Within one method, a separate check flags a point that jumps to another
+solution of the same method. For each run of at least seven same-method points
+it computes the leave-one-out residual of every point against the cubic through
+its two neighbours on each side. A point is flagged when its residual is at
+least `solution_jump_residual_hartree` (0.0016 Ha, 1 kcal/mol), opposite in sign
+to both neighbouring residuals, and the largest of the three. A smooth curve has
+locally same-signed residuals even where its curvature is large (near an
+equilibrium geometry the residual of an exact curve can exceed 6 mEh on a 0.1
+R_e grid), so an absolute residual alone is not a jump criterion; a single point
+displaced by d gives residuals of about -2d/3, d, -2d/3. On the N2 and H2O
+DMRG curves and all uniform CAS baselines at grid spacings 0.1-0.3 the check
+gave no flag; it flags CASSCF points on a second minimum and the non-physical
+oscillation of coupled cluster in stretched regions.
+
+Method-transition anomalies still require a method transition. An endpoint anomaly is
 reported only as a continuity risk: a steep edge may be real short-range
 repulsion or other physical behavior, so it triggers bidirectional validation
 rather than immediate method promotion. This is a routing-quality diagnostic,
 not a phase boundary or a replacement for molecular correlation diagnostics.
 
 ## Refinement Policy
+
+A `same_method_solution_jump` anomaly is not sent to the SCF-1RDM restart or to
+local CASSCF promotion: propagating a reference density does not choose between
+solutions of one correlated method, and the method is not at fault. Recompute
+the segment with orbital continuation from neighbouring converged points.
 
 For a flagged molecular transition or endpoint, the planner first constructs a
 local window. The left branch executes targets in ascending coordinate order;
@@ -112,6 +134,8 @@ be presented as exact state labels.
   local method recommendation.
 - `one_particle_state`: registered binary AO reference 1RDM from a
   converged molecular SCF calculation.
+- `casscf_orbital_manifest` / `casscf_optimized_orbitals`: orbital-only restart
+  from a converged PySCF CASSCF point, read by the next point of its chain.
 - `adaptive-path-window-restart-plan`: paired left/right ordered subset plans
   carrying concrete seed artifacts and deferred adjacent-case references.
 - `adaptive-path-window-restart-validation`: comparison of both restart
@@ -141,6 +165,8 @@ be presented as exact state labels.
 - Replacing a completed scan with only the local refinement report.
 - Filling a missing high-level energy with an MP2 value when plotting a final
   curve.
+- Treating a large interpolation residual near a minimum as a solution jump, or
+  answering a same-method jump by changing the method.
 
 ## Related Pages
 

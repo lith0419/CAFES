@@ -4,7 +4,7 @@ import ast
 import copy
 import math
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Set
 
 from pyscf_agent.backend.model_hamiltonian.operations import (
     apply_model_operations as apply_model_operations,
@@ -209,5 +209,22 @@ def _resolve_template(value: Any, variables: Dict[str, Any]) -> Any:
     return value
 
 
-def resolve_templates(payload: Any, variables: Dict[str, Any]) -> Any:
+class _TrackedTemplateVariables(dict):
+    """Record reads through the same resolver that evaluates template expressions."""
+
+    def __init__(self, variables: Dict[str, Any], used_variables: Set[str]):
+        super().__init__(variables)
+        self.used_variables = used_variables
+
+    def __getitem__(self, key: str) -> Any:
+        value = super().__getitem__(key)
+        self.used_variables.add(key)
+        return value
+
+
+def resolve_templates(
+    payload: Any, variables: Dict[str, Any], *, used_variables: Optional[Set[str]] = None,
+) -> Any:
+    if used_variables is not None:
+        variables = _TrackedTemplateVariables(variables, used_variables)
     return _resolve_template(copy.deepcopy(payload), variables)

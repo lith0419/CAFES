@@ -70,29 +70,39 @@ function plannerSolverName(value) {
   return plannerSolverContract(value).name;
 }
 
-function plannerDmetDefaults() {
-  return {
-    execution_mode: '',
-    fragment_definition: '',
-    impurity_solver: 'fci',
-    impurity_solver_options: {},
-    impurity_shape: [],
-    impurity_size: null,
-    reference: 'unrestricted',
-    reference_density_guess: 'pm',
-    interacting_bath: true,
-    max_iterations: 50,
-    energy_tolerance: 1e-6,
-    density_tolerance: 1e-4,
-  };
+let plannerDmetSavedOptions = {};
+
+function plannerDmetFragmentDefinition(options) {
+  if (options.fragments?.length || options.impurity_site_ids?.length) return 'explicit';
+  if (options.fragment_definition) return options.fragment_definition;
+  if (Array.isArray(options.impurity_shape) && options.impurity_shape.length) return 'cell_shape';
+  if (options.impurity_size != null) return 'site_count';
+  return '';
 }
 
-function plannerPositiveNumber(id, fallback, integer = false) {
+function plannerDmetDefaults() {
+  return deepCopy(DMET_UI_CONTRACT.model.defaults);
+}
+
+function plannerSetDmetSelect(id, value) {
+  const select = document.getElementById(id);
+  const selected = value == null ? '' : String(value);
+  // Retain imported values for backend validation instead of replacing them.
+  if (selected && ![...select.options].some(option => option.value === selected)) {
+    const option = document.createElement('option');
+    option.value = selected;
+    option.textContent = `${selected} (loaded)`;
+    select.add(option);
+  }
+  select.value = selected;
+}
+
+function plannerPositiveNumber(id, fallback, integer = false, allowZero = false) {
   const raw = document.getElementById(id).value.trim();
   if (!raw) return fallback;
   const value = Number(raw);
-  if (!Number.isFinite(value) || value <= 0 || (integer && !Number.isSafeInteger(value))) {
-    throw new Error(`${id}: enter a positive ${integer ? 'integer' : 'number'}.`);
+  if (!Number.isFinite(value) || (allowZero ? value < 0 : value <= 0) || (integer && !Number.isSafeInteger(value))) {
+    throw new Error(`${id}: enter a ${allowZero ? 'nonnegative' : 'positive'} ${integer ? 'integer' : 'number'}.`);
   }
   return value;
 }
@@ -108,34 +118,66 @@ function plannerDmetShapeFromInput() {
 }
 
 function plannerDmetOptionsFromControls() {
+  const defaults = plannerDmetDefaults();
   const fragmentDefinition = document.getElementById('planner-dmet-fragment-definition').value;
   const impuritySolver = document.getElementById('planner-dmet-impurity-solver').value;
   const executionMode = document.getElementById('planner-dmet-execution-mode').value;
   const options = {
+    ...defaults,
+    ...deepCopy(plannerDmetSavedOptions),
     impurity_solver: impuritySolver,
-    impurity_solver_options: impuritySolver === 'block2_dmrg'
-      ? {
-        preset: document.getElementById('planner-dmet-block2-preset').value,
-        orbital_ordering: document.getElementById('planner-dmet-block2-ordering').value,
-      }
-      : {},
-    impurity_shape: fragmentDefinition === 'cell_shape' ? plannerDmetShapeFromInput() : [],
-    impurity_size: fragmentDefinition === 'site_count'
-      ? plannerPositiveNumber('planner-dmet-impurity-size', 1, true)
-      : null,
+    impurity_solver_options: plannerDmetSavedOptions.impurity_solver === impuritySolver
+      ? deepCopy(plannerDmetSavedOptions.impurity_solver_options || {}) : {},
     reference: document.getElementById('planner-dmet-reference').value,
     reference_density_guess: document.getElementById('planner-dmet-reference-density').value,
     interacting_bath: document.getElementById('planner-dmet-interacting-bath').value !== 'false',
-    max_iterations: plannerPositiveNumber('planner-dmet-max-iterations', 50, true),
-    energy_tolerance: plannerPositiveNumber('planner-dmet-energy-tolerance', 1e-6),
-    density_tolerance: plannerPositiveNumber('planner-dmet-density-tolerance', 1e-4),
+    max_iterations: plannerPositiveNumber('planner-dmet-max-iterations', defaults.max_iterations, true),
+    correlation_potential_mixing: plannerPositiveNumber('planner-dmet-mixing', defaults.correlation_potential_mixing),
+    reference_density_bias: plannerPositiveNumber('planner-dmet-seed-bias', defaults.reference_density_bias, false, true),
+    bath_spin_dimension_policy: document.getElementById('planner-dmet-bath-policy').value || defaults.bath_spin_dimension_policy,
+    energy_tolerance: plannerPositiveNumber('planner-dmet-energy-tolerance', defaults.energy_tolerance),
+    density_tolerance: plannerPositiveNumber('planner-dmet-density-tolerance', defaults.density_tolerance),
   };
+  const loadedFragmentDefinition = plannerDmetFragmentDefinition(plannerDmetSavedOptions);
+  const selectorChanged = fragmentDefinition !== loadedFragmentDefinition;
+  for (const key of ['impurity_shape', 'impurity_size', 'impurity_site_ids', 'fragments']) {
+    const value = options[key];
+    if (selectorChanged || value == null || (Array.isArray(value) && !value.length)) delete options[key];
+  }
+  if (fragmentDefinition === 'cell_shape') {
+    const shape = plannerDmetShapeFromInput();
+    if (shape.length) options.impurity_shape = shape;
+    else delete options.impurity_shape;
+  }
+  if (fragmentDefinition === 'site_count') {
+    const size = plannerPositiveNumber('planner-dmet-impurity-size', null, true);
+    if (size != null) options.impurity_size = size;
+    else delete options.impurity_size;
+  }
+  for (const [key, mode] of [['impurity_shape', 'cell_shape'], ['impurity_size', 'site_count'],
+    ['fragments', 'explicit'], ['impurity_site_ids', 'explicit']]) {
+    if (fragmentDefinition && fragmentDefinition !== mode) delete options[key];
+  }
+  if (impuritySolver === 'block2_dmrg') {
+    for (const [key, id] of [['preset', 'planner-dmet-block2-preset'], ['orbital_ordering', 'planner-dmet-block2-ordering']]) {
+      const value = document.getElementById(id).value;
+      if (value) options.impurity_solver_options[key] = value;
+      else delete options.impurity_solver_options[key];
+    }
+  }
   const betaInput = document.getElementById('planner-dmet-ccsd-beta');
-  if (impuritySolver === 'ccsd' && (betaInput.value.trim() || betaInput.validity.badInput)) {
-    options.impurity_solver_options.beta = betaInput.validity.badInput ? null : Number(betaInput.value);
+  if (['fci', 'ccsd'].includes(impuritySolver)) {
+    if (betaInput.validity.badInput) options.impurity_solver_options.beta = null;
+    else if (betaInput.value.trim()) options.impurity_solver_options.beta = Number(betaInput.value);
+    else delete options.impurity_solver_options.beta;
   }
   if (executionMode) options.execution_mode = executionMode;
-  if (fragmentDefinition) options.fragment_definition = fragmentDefinition;
+  else delete options.execution_mode;
+  // An inferred control value must not add a second selector to imported input.
+  if (fragmentDefinition && fragmentDefinition !== 'explicit' && (selectorChanged || plannerDmetSavedOptions.fragment_definition)) {
+    options.fragment_definition = fragmentDefinition;
+  }
+  else delete options.fragment_definition;
   return options;
 }
 
@@ -143,9 +185,17 @@ function syncPlannerDmetConditionalControls() {
   const isDmet = document.getElementById('planner-model-solver').value === 'dmet';
   const fragmentDefinition = document.getElementById('planner-dmet-fragment-definition').value;
   const impuritySolver = document.getElementById('planner-dmet-impurity-solver').value;
+  for (const option of document.getElementById('planner-dmet-fragment-definition').options) {
+    if (option.value === 'explicit') {
+      option.disabled = !plannerDmetSavedOptions.fragments?.length && !plannerDmetSavedOptions.impurity_site_ids?.length;
+    }
+  }
   document.getElementById('planner-dmet-controls').classList.toggle('hidden', !isDmet);
-  document.getElementById('planner-dmet-ccsd-beta-control').classList.toggle('hidden', !isDmet || impuritySolver !== 'ccsd');
-  document.getElementById('planner-dmet-ccsd-beta').disabled = !isDmet || impuritySolver !== 'ccsd';
+  const supportsBeta = ['fci', 'ccsd'].includes(impuritySolver);
+  document.getElementById('planner-dmet-ccsd-beta-control').classList.toggle('hidden', !isDmet || !supportsBeta);
+  document.getElementById('planner-dmet-ccsd-beta').disabled = !isDmet || !supportsBeta;
+  const interactingBath = document.getElementById('planner-dmet-interacting-bath').value !== 'false';
+  document.getElementById('planner-dmet-bath-policy').disabled = interactingBath;
   document.getElementById('planner-dmet-impurity-shape-control').classList.toggle('hidden', !isDmet || fragmentDefinition !== 'cell_shape');
   document.getElementById('planner-dmet-impurity-size-control').classList.toggle('hidden', !isDmet || fragmentDefinition !== 'site_count');
   document.getElementById('planner-dmet-block2-preset-control').classList.toggle('hidden', !isDmet || impuritySolver !== 'block2_dmrg');
@@ -161,22 +211,30 @@ function syncPlannerModelSolverControls(spec) {
   } else {
     solverSelect.value = 'fci';
   }
-  const options = {...plannerDmetDefaults(), ...(contract.name === 'dmet' ? contract.options : {})};
-  document.getElementById('planner-dmet-execution-mode').value = options.execution_mode;
-  document.getElementById('planner-dmet-fragment-definition').value = options.fragment_definition;
+  const defaults = plannerDmetDefaults();
+  const options = {...defaults, ...(contract.name === 'dmet' ? contract.options : {})};
+  plannerDmetSavedOptions = contract.name === 'dmet' ? deepCopy(contract.options) : {};
+  // Resolve omitted solver names without losing imported nested options.
+  plannerDmetSavedOptions.impurity_solver = options.impurity_solver;
+  plannerSetDmetSelect('planner-dmet-provider', baseTask.embedding?.provider ?? DMET_UI_CONTRACT.model.default_provider);
+  plannerSetDmetSelect('planner-dmet-execution-mode', options.execution_mode);
+  plannerSetDmetSelect('planner-dmet-fragment-definition', plannerDmetFragmentDefinition(plannerDmetSavedOptions));
   document.getElementById('planner-dmet-impurity-shape').value = Array.isArray(options.impurity_shape) ? options.impurity_shape.join(',') : '';
-  document.getElementById('planner-dmet-impurity-size').value = options.impurity_size || 1;
-  document.getElementById('planner-dmet-impurity-solver').value = options.impurity_solver;
+  document.getElementById('planner-dmet-impurity-size').value = options.impurity_size ?? '';
+  plannerSetDmetSelect('planner-dmet-impurity-solver', options.impurity_solver);
   const impurityOptions = options.impurity_solver_options && typeof options.impurity_solver_options === 'object'
     ? options.impurity_solver_options
     : {};
   document.getElementById('planner-dmet-ccsd-beta').value = impurityOptions.beta ?? '';
-  document.getElementById('planner-dmet-block2-preset').value = impurityOptions.preset || 'balanced';
-  document.getElementById('planner-dmet-block2-ordering').value = impurityOptions.orbital_ordering || 'canonical';
+  plannerSetDmetSelect('planner-dmet-block2-preset', impurityOptions.preset);
+  plannerSetDmetSelect('planner-dmet-block2-ordering', impurityOptions.orbital_ordering);
   document.getElementById('planner-dmet-reference').value = options.reference;
   document.getElementById('planner-dmet-reference-density').value = options.reference_density_guess;
   document.getElementById('planner-dmet-interacting-bath').value = String(options.interacting_bath !== false);
   document.getElementById('planner-dmet-max-iterations').value = options.max_iterations;
+  document.getElementById('planner-dmet-mixing').value = options.correlation_potential_mixing;
+  document.getElementById('planner-dmet-seed-bias').value = options.reference_density_bias;
+  document.getElementById('planner-dmet-bath-policy').value = options.bath_spin_dimension_policy;
   document.getElementById('planner-dmet-energy-tolerance').value = options.energy_tolerance;
   document.getElementById('planner-dmet-density-tolerance').value = options.density_tolerance;
   syncPlannerDmetConditionalControls();
@@ -188,9 +246,20 @@ function applyPlannerModelSolverToSpec(spec) {
     spec.base_task = {};
   }
   const solver = document.getElementById('planner-model-solver').value || 'fci';
-  spec.base_task.solver = solver === 'dmet'
-    ? {name: 'dmet', options: plannerDmetOptionsFromControls()}
-    : solver;
+  if (solver === 'dmet') {
+    spec.base_task.embedding = {
+      ...(spec.base_task.embedding || {}),
+      provider: document.getElementById('planner-dmet-provider').value,
+    };
+  } else if (DMET_UI_CONTRACT.model.providers.some(item => item.id === spec.base_task.embedding?.provider)) {
+    delete spec.base_task.embedding.provider;
+    if (!Object.keys(spec.base_task.embedding).length) delete spec.base_task.embedding;
+  }
+  if (solver === 'dmet') {
+    spec.base_task.solver = {name: 'dmet', options: plannerDmetOptionsFromControls()};
+  } else if (solver !== 'kuhf' || plannerSolverName(spec.base_task.solver) !== 'kuhf') {
+    spec.base_task.solver = solver;
+  }
   return spec;
 }
 
@@ -383,6 +452,7 @@ function updateTaskSetupPanel(spec = null) {
     renderMolecularTaskSetup(payload);
   } else {
     syncPlannerModelSolverControls(payload);
+    syncLatticeSizeScanControls(payload);
     syncGridRefinementControls(payload);
   }
 }
@@ -626,6 +696,11 @@ function defaultModelHamiltonianStudySpec() {
 }
 
 function setModelInputFile(inputFile) {
+  const latticeScan = {
+    enabled: document.getElementById('lattice-scan-expanded').checked,
+    Lx: document.getElementById('lattice-scan-Lx').value,
+    Ly: document.getElementById('lattice-scan-Ly').value,
+  };
   document.getElementById('model-hamiltonian-input-file').value = inputFile || '';
   if (!inputFile) {
     return;
@@ -646,6 +721,13 @@ function setModelInputFile(inputFile) {
     spec.base_task = {};
   }
   setStudySpec(spec);
+  // Linking a new Builder file replaces the geometry, not pending scan fields.
+  document.getElementById('lattice-scan-expanded').checked = latticeScan.enabled;
+  ['Lx', 'Ly'].forEach(axis => {
+    document.getElementById(`lattice-scan-${axis}`).value = latticeScan[axis];
+  });
+  toggleLatticeSizeScanControls();
+  snapshotCurrentTaskSession();
 }
 
 function syncModelInputFileFromStudySpec() {
@@ -676,10 +758,17 @@ function applyPlannerModeContext(spec, mode = currentStudyMode(), adaptive = nul
 }
 
 function prepareStudySpecForRequest(mode = currentStudyMode(), adaptive = null) {
-  const spec = parseStudySpec();
+  let spec = parseStudySpec();
   spec.system_type = selectedStudySystem();
   applyPlannerModelSolverToSpec(spec);
   applyGridRefinementControls(spec);
+  if (normalizeSystemType(spec.system_type) === 'model_hamiltonian'
+      && document.getElementById('lattice-scan-expanded').checked) {
+    spec = withLatticeSizeScan(spec, {
+      Lx: document.getElementById('lattice-scan-Lx').value,
+      Ly: document.getElementById('lattice-scan-Ly').value,
+    });
+  }
   const linkedInputFile = document.getElementById('model-hamiltonian-input-file').value.trim() || syncModelInputFileFromStudySpec();
   if (normalizeSystemType(spec.system_type) !== 'model_hamiltonian' || !linkedInputFile) {
     return applyPlannerModeContext(spec, mode, adaptive);
@@ -1026,13 +1115,114 @@ const GRID_METRIC_NAMES = ['energy_per_site', 'mean_double_occupancy',
   'nearest_neighbor_spin_correlation', 'nearest_neighbor_charge_correlation',
   'staggered_magnetization', 'sublattice_charge_imbalance'];
 
+function syncLatticeSizeScanControls(spec) {
+  const design = spec.case_design || {};
+  let expanded = false;
+  ['Lx', 'Ly'].forEach(axis => {
+    const values = design.mode === 'cases'
+      ? [...new Set((design.cases || []).map(item => (item.variables || {})[axis]).filter(value => value != null))]
+      : (design.variables || spec.sweep || {})[axis];
+    document.getElementById(`lattice-scan-${axis}`).value = Array.isArray(values) ? values.join(', ') : '';
+    expanded ||= Array.isArray(values) && values.length > 0;
+  });
+  document.getElementById('lattice-scan-expanded').checked = expanded;
+  toggleLatticeSizeScanControls();
+}
+
+function toggleLatticeSizeScanControls() {
+  const checkbox = document.getElementById('lattice-scan-expanded');
+  document.getElementById('lattice-scan-controls').classList.toggle('hidden', !checkbox.checked);
+}
+
+function withLatticeSizeScan(input, rawValues) {
+  const spec = deepCopy(input);
+  if (normalizeSystemType(spec.system_type) !== 'model_hamiltonian') throw new Error('Choose a model Hamiltonian Study.');
+  if (spec.grid_refinement && spec.grid_refinement.enabled !== false && (spec.grid_refinement.axes || []).length) {
+    throw new Error('Turn off automatic parameter refinement before applying a size scan.');
+  }
+  const sizes = {};
+  for (const axis of ['Lx', 'Ly']) {
+    const raw = String(rawValues[axis] || '').trim();
+    if (!raw) continue;
+    const values = raw.split(/[,\s]+/).filter(Boolean).map(Number);
+    if (!values.length || values.some(value => !Number.isSafeInteger(value) || value < 2 || value > 64)) {
+      throw new Error(`${axis}: enter integers from 2 to 64, separated by commas.`);
+    }
+    sizes[axis] = [...new Set(values)];
+  }
+  if (!Object.keys(sizes).length) throw new Error('Enter at least one lattice size.');
+  const design = spec.case_design;
+  if (design && design.mode === 'cases') {
+    const originalCases = design.cases ?? [];
+    if (!Array.isArray(originalCases)) throw new Error('case_design.cases must be a list.');
+    // A fresh Builder draft scans sizes using its existing model parameters.
+    const baseCases = originalCases.length ? originalCases : [{variables: {}}];
+    // Collapse only rows that differ in the dimensions being replaced. All
+    // coefficient operations, solver overrides and other variables survive.
+    const bases = new Map();
+    for (const original of baseCases) {
+      const item = deepCopy(original);
+      item.variables = item.variables || {};
+      ['Lx', 'Ly'].forEach(axis => delete item.variables[axis]);
+      bases.set(JSON.stringify(item), item);
+    }
+    let cases = [...bases.values()];
+    for (const [axis, values] of Object.entries(sizes)) {
+      cases = cases.flatMap(item => values.map(value => ({...deepCopy(item), variables: {...item.variables, [axis]: value}})));
+    }
+    design.cases = cases;
+  } else if (design && Object.keys(design).length) {
+    ['Lx', 'Ly'].forEach(axis => delete (design.variables || {})[axis]);
+    design.variables = {...(design.variables || {}), ...sizes};
+  } else {
+    ['Lx', 'Ly'].forEach(axis => delete (spec.sweep || {})[axis]);
+    spec.sweep = {...(spec.sweep || {}), ...sizes};
+  }
+  spec.study_mode = 'static';
+  return spec;
+}
+
+function handleLatticeSizeScan() {
+  toggleLatticeSizeScanControls();
+  try {
+    let spec = parseStudySpec();
+    if (!document.getElementById('lattice-scan-expanded').checked) {
+      const design = spec.case_design || {};
+      const variables = design.variables || spec.sweep || {};
+      ['Lx', 'Ly'].forEach(axis => delete variables[axis]);
+      if (design.mode === 'cases') {
+        const cases = new Map();
+        for (const original of design.cases || []) {
+          const item = deepCopy(original);
+          ['Lx', 'Ly'].forEach(axis => delete (item.variables || {})[axis]);
+          cases.set(JSON.stringify(item), item);
+        }
+        design.cases = [...cases.values()];
+      }
+    } else {
+      if (!['Lx', 'Ly'].some(axis => document.getElementById(`lattice-scan-${axis}`).value.trim())) return;
+      spec = withLatticeSizeScan(spec, {
+      Lx: document.getElementById('lattice-scan-Lx').value,
+      Ly: document.getElementById('lattice-scan-Ly').value,
+      });
+    }
+    document.getElementById('study-spec').value = prettyJson(spec);
+    installFullStudyPlan(null);
+    syncStudySystemFromSpec(spec);
+    snapshotCurrentTaskSession();
+    setStatus('draft-status', 'Lattice sizes updated.');
+  } catch (error) {
+    setStatus('draft-status', error.message, 'error');
+  }
+}
+
 function syncGridRefinementControls(spec) {
   const policy = spec.grid_refinement || {};
   const enabled = policy.enabled !== false && Array.isArray(policy.axes) && policy.axes.length > 0;
   document.getElementById('grid-refinement-enabled').checked = enabled;
   document.getElementById('grid-refinement-controls').classList.toggle('hidden', !enabled);
   const variables = (spec.case_design || {}).variables || spec.sweep || {};
-  const candidates = Object.keys(variables).filter(name => !['nelec', 'solver', 'boundary'].includes(name)
+  const candidates = Object.keys(variables).filter(name => !['nelec', 'solver', 'boundary', 'Lx', 'Ly'].includes(name)
     && Array.isArray(variables[name]) && variables[name].length >= 2
     && variables[name].every(value => typeof value === 'number' && Number.isFinite(value)));
   const axes = policy.axes || (candidates.length ? candidates.slice(0, 2) : ['U']);
@@ -1074,15 +1264,20 @@ function applyGridRefinementControls(spec) {
   }
   const entries = [1, 2].map(index => ({index, axis: document.getElementById(`grid-axis-${index}`).value.trim()})).filter(item => item.axis);
   if (!entries.length || new Set(entries.map(item => item.axis)).size !== entries.length) throw new Error('Choose one or two distinct parameters to refine.');
-  const policy = {enabled: true, axes: entries.map(item => item.axis),
+  const previous = spec.grid_refinement || {};
+  const policy = {...previous, enabled: true, axes: entries.map(item => item.axis),
     max_new_points: gridControlNumber('grid-max-points', {integer: true}),
     max_rounds: gridControlNumber('grid-max-rounds', {integer: true}), min_spacing: {}, max_interval: {}, metrics: []};
+  if (entries.length === 1) delete policy.max_local_round;
+  else if (Number.isInteger(policy.max_local_round)) policy.max_local_round = Math.min(policy.max_local_round, policy.max_rounds);
   entries.forEach(({axis, index}) => {
     policy.min_spacing[axis] = gridControlNumber(`grid-spacing-${index}`);
     if (document.getElementById(`grid-width-${index}`).value.trim()) policy.max_interval[axis] = gridControlNumber(`grid-width-${index}`);
   });
   GRID_METRIC_NAMES.filter(name => document.getElementById(`grid-metric-${name}`).checked).forEach(name => {
-    const metric = {name, atol: gridControlNumber(`grid-atol-${name}`), rtol: 0, required: true};
+    const saved = (previous.metrics || []).find(item => item.name === name);
+    const metric = {name, atol: gridControlNumber(`grid-atol-${name}`),
+      rtol: saved?.rtol ?? 0, required: saved?.required ?? true};
     policy.metrics.push(metric);
   });
   if (!policy.metrics.length) throw new Error('Select at least one quantity for grid refinement.');

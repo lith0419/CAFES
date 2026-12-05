@@ -24,7 +24,8 @@
 | CCSD(T) | `ccsd_t` | CCSD reference plus triples correction. |
 | Full CI | `fci` | Exact finite-model benchmark and many-body observables when feasible. |
 | block2 DMRG | `block2_dmrg` | Optional finite-cluster solver with targeted low roots, exact-sector bond-dimension planning, sweep/resource recovery, RDMs, entanglement diagnostics, symmetry analysis, cross-case state tracking, and explicit MPS continuation. |
-| libDMET DMET | `dmet` | Optional ground-state composite workflow for Builder-defined single-band Hubbard finite clusters, with translated or explicit fragments, restricted or broken-symmetry UHF (`Sz=0`) references, FCI/CCSD/block2 DMRG impurities, and structured convergence/embedding artifacts. |
+| libDMET DMET | `dmet` | Optional ground-state composite workflow for Builder-defined single-band Hubbard finite clusters, with translated or explicit fragments, restricted or broken-symmetry UHF references (finite-graph `Sz=0`; validated nonzero spin in translated mode), FCI/CCSD/block2 DMRG impurities, and structured convergence/embedding artifacts. |
+| Model libDMET2 | `task_type=model_hamiltonian`, `solver.name=dmet`, `embedding.provider=libdmet2` | Same registered Hubbard contract as libdmet: translated or finite-graph partitions, RHF/UHF, variable filling and permitted translated nonzero spin, FCI/CCSD/block2, interacting/noninteracting baths, all registered fragment selectors, seeds, controls and qualified density continuation. Ground-state only; block2 requires its runtime; no full native checkpoint restart or legacy fallback. |
 | Bloch tight binding | `tight_binding` | One-body primitive-cell `h(k)`, bands, DOS, filling, and k-mesh occupations; backend-only and does not apply nonzero `U/V`. |
 
 ## Periodic Methods
@@ -36,6 +37,7 @@
 | Periodic G0W0 | `solver.name=gw` | Optional fcDMFT backend for restricted closed-shell, k-resolved HF/DFT references with GDF. Reports quasiparticle energies and self-energy artifacts, not a GW total energy. |
 | HF+DMFT | `solver.name=hf_dmft` | Optional fcDMFT backend with automatic HF-to-IAO/IAO+PAO subspace and localized-ERI preparation followed by explicit correlated-subspace approval. It supports CC/UCC/FCI impurity solvers and reports convergence, chemical potential, hybridization, and self-energy; the current adapter does not provide a DMFT total energy. |
 | GW+DMFT | `solver.name=gw_dmft` | Optional fcDMFT backend for restricted closed-shell DFT references. Executes reusable lattice GW, approval-gated IAO/IAO+PAO preparation, local GW double counting, and DMFT; no total-energy estimator is currently exposed. |
+| Periodic DMET | `solver.name=dmet`, `embedding.provider=libdmet2` | Optional restricted HF with GDF, exxdiv=none, an unshifted gamma-centered mesh, approved disjoint fragments covering the complete IAO+PAO unit cell and FCI/CCSD impurities. Each fragment uses global LO indices and contains a valence IAO. Reports Hartree/cell; no frozen core, custom interactions or automatic restart. Uses independent import namespace `libdmet2`. |
 
 Periodic input uses a dedicated `periodic` task contract with GTH basis,
 pseudopotential, k-point, numerical-grid, density-fitting, exact-exchange, and
@@ -76,7 +78,8 @@ every species before execution.
 ## Roadmap Boundary
 
 Different-spin state averaging, transition-RDM/direct-wavefunction root
-tracking, ab initio DMET including DMRG impurities, AFQMC, unrestricted AVAS,
+tracking, molecular DMET, periodic DMET with UHF/DFT/DMRG impurities or frozen
+core, AFQMC, unrestricted AVAS,
 Wannier-based periodic subspaces, periodic Planner scans,
 state-specific orbital optimization, and excited-state SC-NEVPT2 remain non-executable until
 they gain task contracts, backend adapters, registry entries, validation,

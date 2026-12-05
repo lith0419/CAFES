@@ -20,7 +20,7 @@
 
 - Thresholds and weights are manually specified, not data-fitted. Learning and
   calibration are future work. This molecular policy was checked against
-  `pyscf_agent/backend/correlation/molecular.py` at commit `1ca69488`.
+  `pyscf_agent/backend/correlation/molecular.py` on 2026-11-24.
 - Molecular physical weights are gap 0.30, frontier degeneracy 0.16, low-energy
   roots 0.30, mean-field/UNO occupations 0.18, and correlated occupations 0.34.
   Stress weights are SCF convergence 0.20, spin contamination 0.22, broken
@@ -31,10 +31,60 @@
   Initial levels use 0.35 and 0.67. Missing evidence is not a physical weak
   correlation claim. Explicit warnings override labels, not numerical scores.
 - Ordered molecular overrides are nonconvergence, invalid correlated density,
-  numerically degenerate roots, T1/D1 promotion, correlated occupation scores
-  at least 0.80 or 0.50, and broken symmetry with UNO score at least 0.50.
-  Only the first matching rule applies. T1 >= 0.05 or D1 >= 0.10 promotes;
-  the lower singles warning thresholds do not independently promote a weak route.
+  numerically degenerate roots, T1/D1 promotion, and correlated occupation scores
+  at least 0.80 (strong) or 0.50 (at least moderate); only the first matching one
+  applies. T1 >= 0.05 or D1 >= 0.10 promotes; the lower singles warning
+  thresholds do not independently promote a weak route.
+- Broken-symmetry UHF with a UNO occupation score of at least 0.50 is checked
+  after that chain and sets physics, overall, and routing levels to strong
+  whenever either the physics or the overall level is still below strong. It is
+  mean-field evidence, so neither a failed correlated solver nor an already strong
+  physics score may mask it.
+- Nonconvergence or an invalid density without strong physical evidence routes
+  through a CCSD check before CAS. When the failed post-HF calculation is itself
+  coupled cluster, that check has already failed and the route stays strong.
+
+## How Routing Decides In Practice
+
+- The combined score Q mainly separates weak from moderate points. Strong routes
+  usually come from the overrides above. In the all-electron N2/cc-pVDZ scan
+  (0.8-3.0 R_e) Q never exceeded 0.59: CAS routing at 1.4-1.6 R_e came from the
+  broken-symmetry UNO rule and from 1.7 R_e onward from correlated natural
+  occupations. Components that stay near zero along a dissociation, such as the
+  UHF HOMO-LUMO gap after symmetry breaking or SCF stability after instability
+  following, dilute both weighted averages. A Q below 0.67 is therefore not
+  evidence against multireference character.
+- The adaptive molecular probe follows internal UHF instabilities before scoring.
+  A spin-restricted solution kept past its instability underestimates the
+  occupation evidence in a bond-breaking region. The stability search adds
+  spin-antisymmetric trial vectors: PySCF's spin-symmetric Davidson guess can
+  miss the triplet instability of a spin-restricted UHF solution (H2O at 1.5 R_e).
+  A probe UHF that does not converge with DIIS continues with second-order SCF
+  from its current density at the same threshold, and the recovery is recorded.
+  The probe solves each geometry independently and can land on a higher
+  broken-symmetry minimum than continuation would find; that affects the
+  evidence values, not necessarily the route.
+- Routed CAS points carry SC-NEVPT2 by default (`molecular_method_policy.
+  strong_post_cas = 'sc_nevpt2'`; `'none'` keeps bare CASSCF). Bare CASSCF lacks
+  the dynamic correlation that the CC routes include: in N2/cc-pVDZ it lay about
+  160 mEh above CCSD at the CC -> CAS switch, and the routed curve had a
+  non-parallelity error of 200 mEh, reduced to 33 mEh with SC-NEVPT2. block2
+  DMRG routes run without the correction because DMRG-SC-NEVPT2 is not
+  implemented.
+- In that scan the routing was stable under 200 joint +-20 % weight
+  perturbations; only the 1.2 R_e weak/moderate boundary changed. Removing either
+  the UNO occupations or the UHF symmetry-breaking indicator moved 1.4-1.6 R_e
+  back to CCSD.
+- The held-out H2O/cc-pVDZ symmetric stretch, run without changing a threshold
+  or weight, shows the same structure: CCSD(T) at 0.8-1.6 R_e, CAS(6e,5o)+
+  SC-NEVPT2 from 1.7 R_e (UNO rule, then correlated occupations from 2.3 R_e), no
+  CCSD region, Q at most 0.66. No weight perturbation changed an assignment;
+  +-0.1 threshold shifts moved only the 1.6/1.7 R_e boundary; removing either UHF
+  indicator moved 1.7-2.2 R_e to CCSD. Errors against DMRG were 0.4-1.7 mEh
+  (CCSD(T)) and 15.0-16.0 mEh (CAS+PT), NPE 15.6 mEh, against 153 mEh for
+  uniform CCSD(T). In both systems most of the NPE is the CC -> CAS step, and the
+  route switches while CCSD(T) is still accurate (N2 1.4, H2O 1.7 R_e). These
+  are observations on two scans, not a calibration.
 - Model physical scoring instead uses spin nonidempotency and matched local
   double-occupancy suppression, weighted 0.16 and 0.26. Model stress uses a
   maximum and there is no molecular weighted numeric total. No physical evidence

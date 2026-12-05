@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -9,6 +10,14 @@ from ...backend.orbital_projection import geometry_matches, molecular_basis_sign
 
 JOINT_CHECKPOINT_SCHEMA = 'pyscf-agent.block2-joint-checkpoint.v1'
 OPTIMIZED_ORBITAL_FILENAME = 'optimized-mo-coeff.npy'
+
+
+def is_rebuildable_environment_file(relative_path: str) -> bool:
+    """Recognize block2 partition environments, not MPS or orbital data."""
+    return re.fullmatch(
+        r'F\d+\.PART\.(?:INFO\.)?(?:NPDM|DMRG)\.(?:LEFT|RIGHT)\.\d+(?:\.fpc)?',
+        Path(relative_path).name,
+    ) is not None
 
 
 def read_checkpoint_manifest(value: Any) -> Optional[Dict[str, Any]]:

@@ -1,0 +1,8 @@
+{
+  "source": "Independent PySCF 2.13.1 FCI in the fixed four-orbital active space of point03. The RHF reference uses STO-3G and def2-svp-jkfit density fitting.",
+  "python": "3.10.20",
+  "numpy": "2.2.6",
+  "scipy": "1.15.3",
+  "energy_hartree": -1676.1065861561608,
+  "absolute_tolerance_hartree": 0.000005
+}

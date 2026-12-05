@@ -805,24 +805,28 @@ def handle_study_result_analysis_request(request_body: bytes, *, llm_request_bui
                 llm_request_builder=llm_request_builder,
                 resource_profile=_resource_profile_from_payload(payload),
             )
-            return _json_response(HTTPStatus.OK, result)
-        result = service.analyze_results(
-            report,
-            plan=payload.get('plan'),
-            llm_request_builder=llm_request_builder,
-            locale=locale,
-            path_restart_approval=(
-                payload.get('path_restart_approval')
-                if isinstance(payload.get('path_restart_approval'), dict)
-                else None
-            ),
-            mps_continuation_approval=(
-                payload.get('mps_continuation_approval')
-                if isinstance(payload.get('mps_continuation_approval'), dict)
-                else None
-            ),
-            resource_profile=_resource_profile_from_payload(payload),
-        )
+        else:
+            result = service.analyze_results(
+                report,
+                plan=payload.get('plan'),
+                llm_request_builder=llm_request_builder,
+                locale=locale,
+                path_restart_approval=(
+                    payload.get('path_restart_approval')
+                    if isinstance(payload.get('path_restart_approval'), dict)
+                    else None
+                ),
+                mps_continuation_approval=(
+                    payload.get('mps_continuation_approval')
+                    if isinstance(payload.get('mps_continuation_approval'), dict)
+                    else None
+                ),
+                resource_profile=_resource_profile_from_payload(payload),
+            )
+        from pyscf_agent.web.wiki_api import record_analysis
+        snapshot = record_analysis(source_kind='study', request=result['analysis_package'],
+                                   report=result['report'], analysis=result['result_analysis'])
+        result = {**result, 'analysis_id': snapshot['analysis_id']}
     except FileNotFoundError as exc:
         return _json_error(HTTPStatus.NOT_FOUND, str(exc))
     except StudyExecutionBusy as exc:

@@ -2,16 +2,16 @@
 
 ## Executable Boundary
 
-The optional libDMET provider executes ground-state density matrix embedding
-theory for single-band Hubbard models built by the model-Hamiltonian interface.
+The optional `libdmet` and `libdmet2` model providers share the registered
+ground-state density matrix embedding theory contract for single-band Hubbard models built by the model-Hamiltonian interface.
 The current adapter supports:
 
 - translated representative fragments when the Builder primitive-cell graph
   passes translation-equivalence checks, or the native uniform periodic
   chain/ring or square-lattice contract applies;
 - explicit finite-graph fragment partitions for open boundaries, arbitrary
-  finite graphs, translation-breaking site/bond parameters, nonzero intersite
-  V, or an explicitly requested complete partition;
+  finite graphs, translation-breaking site/bond parameters, interacting-bath
+  intersite V, or an explicitly requested complete partition;
 - on-site `U`, site energy, arbitrary hopping, and intersite `V` from the
   Builder ModelSpec without reconstructing a different lattice;
 - restricted references and fixed-spin UHF references with independently
@@ -19,8 +19,8 @@ The current adapter supports:
   `Nalpha-Nbeta=2S_z`;
 - FCI, CCSD, or block2 DMRG impurity solvers;
 - occupation-aware embedding baths (SVD for idempotent references and the
-  libDMET eigenvalue construction for fractional occupations), interacting-bath
-  projection when `V` is present, correlation-potential fitting, DIIS, and
+  libDMET eigenvalue construction for fractional occupations), interacting and
+  noninteracting baths, correlation-potential fitting, DIIS, and
   bounded self-consistency iterations.
 
 It rejects excited roots and ab initio molecular/periodic Hamiltonians. The
@@ -30,6 +30,10 @@ representative-fragment path; fragment-specific spin-sector allocation for a
 finite-graph partition is not yet implemented. These boundaries are not
 silently approximated.
 
+See [[LibDMET2 Model DMET Workflow]] for the independently namespaced model
+provider, and [[LibDMET2 Periodic DMET Workflow]] for the separately reviewed
+periodic ab initio route. The model contract below applies to both model providers.
+
 Both execution modes are DMET. The translated mode exploits an explicit
 equivalence assumption and solves one representative impurity. The finite-graph
 mode instead preserves the complete Builder Hamiltonian and solves every
@@ -37,12 +41,33 @@ non-overlapping fragment in a partition. A local perturbation to `U`, site
 energy, hopping, or `V` therefore invalidates the translated assumption and
 automatically selects finite-graph execution.
 
-Use `solver.options.execution_mode=finite_graph` for intersite V. Explicit
-`translational` requests must pass all translation checks, including
-`no_intersite_interaction`; a uniform nonzero V still fails that check. When the
-mode is omitted, validation resolves it from the supplied graph. A multi-site
+Builder lattices with translation-equivalent intersite V support explicit
+`translational` execution with a noninteracting bath. The adapter constructs
+libDMET's relative-cell `nearest` interaction tensor and preserves the environment
+HF field and physical U+V energy evaluation without a full-lattice four-index
+tensor. Interacting-bath V and native lattices without the Builder translation
+metadata still require `finite_graph`. Explicit `translational` requests must
+pass `supported_intersite_interaction` and all graph translation checks. Automatic
+mode retains finite-graph execution for V to preserve existing study semantics;
+the translated U+V route must be requested explicitly. A multi-site
 primitive cell alone does not prohibit translated execution if its graph passes
 the current audit. Preserve the supplied sites, bonds, U, V, and hopping.
+
+The planner must preserve an explicitly selected execution mode and bath
+approximation unless the user requests a change. Nonzero V alone is not a
+reason to replace an explicit translated mode. Leave an omitted mode omitted
+and let backend validation resolve it; reject unsupported explicit choices
+instead of silently changing the mode or bath.
+
+Translated U+V execution shares one correlation-potential block between
+equivalent impurity supercells. Existing finite-graph U+V runs retain independent
+fragment-block fitting. Identical input Hamiltonians therefore do not guarantee
+identical self-consistent branches. Compare converged states and order parameters
+before combining the two modes in a size study. The U+V translated convergence
+energy is the estimated total lattice energy, matching the finite-graph scale.
+Local densities are mapped back to Builder site IDs; representative local 2RDMs
+are repeated over translated impurities, with independent-fragment coverage
+reported separately.
 
 ## Request Contract
 
@@ -66,7 +91,8 @@ Use `task_type=model_hamiltonian`, `representation=finite_cluster`, and
 - `impurity_site_ids`: convenience form for one explicit impurity. It is most
   useful as the shared input boundary for a future single-impurity DMFT route;
 - `impurity_solver`: `fci`, `ccsd`, or `block2_dmrg`;
-- `impurity_solver_options`: CCSD `beta` (default 1000) shared by preliminary
+- `impurity_solver_options`: CCSD `beta` (default 1000), or an explicitly supplied
+  FCI `beta`, shared by preliminary
   impurity SCF, lattice mean-field and density fitting, or block2 controls such as
   preset, orbital ordering, sweep schedule, thread count, and memory. DMET
   obtains the required impurity 1RDM and 2RDM and reuses compatible MPS state
@@ -86,12 +112,15 @@ Use `task_type=model_hamiltonian`, `representation=finite_cluster`, and
 - `reference_density_guess`: `pm`, `af`, `fm`, or `cdw`. `cdw` adds the
   staggered bias to both spins (sublattice charge, no magnetization) and needs
   a bipartite graph; it works with restricted or unrestricted references;
-- `reference_density_source`: optional finite-graph density warm start from
+- `reference_density_source`: optional finite-graph or translational density warm start from
   a saved converged neighboring Run. Use `{"source_case_id": "saved-neighbor-id"}`
   in a Study retry, or a fixed absolute `path` with `sha256`. The Study resolves
   the source Run and its `dmet_mean_field_state` artifact. The provider checks
   site basis, fragments, spin/reference and solver compatibility, physical
-  density bounds, and source convergence/quality. Only U/V may change. The
+  density bounds, and source convergence/quality. By default only U/V may change;
+  a pinned source can explicitly enable `allow_beta_change: true` to transfer
+  density between positive finite betas with Fermi smearing enabled on both
+  sides and every other compatibility check preserved. The
   full final mean-field 1RDM overrides the analytic seed; the target rebuilds
   its physical baseline and starts its auxiliary correction at zero. Old Runs
   without this artifact cannot supply their initial seed as a substitute;
@@ -213,7 +242,8 @@ remain regression tests rather than per-run convergence criteria.
 
 Before the stopping test, the adapter assembles the correlated lattice 1RDM and
 uses libDMET's full-lattice correlation-potential fit with the native
-finite-temperature BFGS setup (`beta=1000`, at most 300 fit iterations). This
+finite-temperature BFGS setup (default fitting `beta=1000`, or the shared
+explicit FCI/CCSD beta, at most 300 fit iterations). This
 keeps the numerical fitting semantics in libDMET; the agent layer only supplies
 the translated representative or finite-graph fragment orchestration.
 
@@ -250,13 +280,18 @@ lattice RHF/UHF and correlation-potential density fitting in both translational
 and finite-graph execution. Fermi width is `1/beta` in model-energy units.
 CCSD and its correlated RDMs retain integer electron counts; this is not
 finite-temperature CCSD. Every impurity chemical-potential trial uses the same
-beta. FCI and block2 retain their existing policies: zero-temperature lattice
-mean-field and density-fit beta 1000; no new smearing setting is added to them.
+beta. FCI with an explicit `impurity_solver_options.beta` also uses the shared
+smearing policy for lattice SCF, fitting and preliminary impurity SCF; its
+correlated solver remains ground-state FCI. Without an explicit FCI beta, the
+legacy zero-temperature lattice and fitting beta 1000 policy remains. Block2
+retains its existing temperature policy.
 
-The Calculation Assistant and Study Planner expose **CCSD / DMET β** only for
-CCSD-DMET. Blank input resolves to 1000. Saved explicit beta values are retained
-and now also control lattice SCF and density fitting. Switching to FCI or block2
-excludes the CCSD field. Invalid explicit values are rejected, never defaulted.
+The Calculation Assistant and Study Planner expose optional **DMET β** for
+FCI and CCSD. Blank input omits beta: FCI retains its zero-temperature default;
+CCSD resolves to its registered beta 1000. Explicit beta and smearing settings
+are retained in saved inputs. Switching to block2 excludes beta; custom block2
+options are retained without replacing them with a UI preset. Invalid explicit
+values are rejected, never defaulted.
 
 Results record effective beta and width in `dmet_result.smearing`, fitting beta
 in the iteration-history contract and measured beta in impurity SCF call records.
@@ -313,7 +348,7 @@ it with `PYSCF_AGENT_RUN_LIBDMET_BENCHMARKS=1` when libDMET is installed.
 `bath_spin_dimension_policy` defaults to `native`. The explicit `max` option
 completes the smaller spin eigenvalue bath to the larger dimension with omitted
 orthonormal environment eigenvectors, retaining every originally selected mode.
-It requires finite-graph execution and a noninteracting bath. SVD baths retain
+It requires a noninteracting bath and supports both execution modes. SVD baths retain
 native behavior. Each fragment records the original and completed dimensions,
 added eigenvectors, and orthogonality error. This option changes bath construction,
 not density normalization, electron counts, or convergence tolerances.
@@ -336,3 +371,14 @@ donors skip a step. Previous numerical Runs stay in candidate history and are
 not overwritten by later retries. A failed continuation does not establish a
 physical branch endpoint. After interruption, collect existing Runs before
 preparing another sweep; repeated starts of the same action do not resubmit.
+
+### Fixed honeycomb retry ladder (approved 2026-10-22)
+
+The agreed 16x16 scan order is: 200 -> 400 cycles with original initialization;
+same-branch neighbor density at mixing 0.2; beta 100 -> 200 -> 500 -> 1000 at
+mixing 0.2; lower mixing to 0.1 then 0.05; disable outer DIIS; only last switch
+AFM/CDW analytic guesses and record branch provenance. Stop on qualified
+convergence at beta 1000. This is a fixed campaign order, not a diagnostic
+decision tree or a new global API default. The already-submitted four CDW
+annealing tests retain mixing 0.05. See [[DMET Density Continuation And Branch Analysis]]
+for density eligibility, stage limits and deployment-status distinctions.

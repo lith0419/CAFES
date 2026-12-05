@@ -116,7 +116,7 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
         self.assertTrue(has_errors(issues))
         dmet_issues = [issue for issue in issues if issue.code == 'invalid_dmet_case_request']
         self.assertEqual(len(dmet_issues), 1)
-        self.assertIn('no_intersite_interaction', dmet_issues[0].message)
+        self.assertIn('supported_intersite_interaction', dmet_issues[0].message)
         self.assertIn('Affects all 2 planned cases', dmet_issues[0].message)
 
         valid_spec = dict(invalid_spec)

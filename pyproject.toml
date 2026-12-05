@@ -1,22 +1,24 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyscf-agent"
-version = "0.2.1"
-description = "CAFES: A Correlation-Aware Agentic Framework for Electronic Structure"
+version = "0.3.0"
+description = "Agent workflows, CLI, and web UI for PySCF tasks"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
 authors = [
-  { name = "Tenghui Li", email = "tenghui.li@rutgers.edu" }
+  { name = "Tenghui Li", email = "tenghui.li@rutgers.edu" },
+  { name = "Chong Sun", email = "chongs0419@gmail.com" },
 ]
 maintainers = [
   { name = "Tenghui Li", email = "tenghui.li@rutgers.edu" }
 ]
 dependencies = [
   "ase>=3.22,<3.30",
+  "numpy",
   "seekpath>=2.1,<3",
   "pyscf>=2.13,<2.14",
   "scipy>=1.11,<1.19",
@@ -95,11 +97,25 @@ quote-style = "single"
 python_version = "3.10"
 strict = true
 follow_imports = "skip"
-# Explicitly bounded first stage; this does not claim solver-wide type coverage.
+# Type-check the selected infrastructure, scientific checks and Wiki modules.
 files = [
+  "computational_study_agent/adaptive/cas_continuation.py",
+  "computational_study_agent/grid/retries.py",
+  "computational_study_agent/lattice_size_convergence.py",
+  "pyscf_agent/backend/model_hamiltonian/kuhf.py",
+  "pyscf_agent/knowledge",
   "pyscf_agent/paths.py",
   "pyscf_agent/identifiers.py",
+  "pyscf_agent/providers/libdmet2/correlation_restart.py",
+  "pyscf_agent/request_builder/wiki_candidates.py",
   "pyscf_agent/timestamps.py",
   "pyscf_agent/resources/text.py",
   "pyscf_agent/transport/json.py",
+  "pyscf_agent/web/wiki_api.py",
 ]
+
+# Newer NumPy stubs may use Python 3.12 syntax. Check our array annotations
+# at the project baseline without parsing the installed NumPy stubs.
+[[tool.mypy.overrides]]
+module = ["numpy", "numpy.*"]
+follow_imports_for_stubs = true

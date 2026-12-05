@@ -19,6 +19,8 @@ _MINIMUM_SAMPLE_COUNT = int(_PATH_POLICY['minimum_sample_count'])
 _SLOPE_MISMATCH_RATIO = float(_PATH_POLICY['slope_mismatch_ratio'])
 _ENERGY_RESIDUAL_HARTREE = float(_PATH_POLICY['energy_residual_hartree'])
 _STRONG_SLOPE_MISMATCH_RATIO = float(_PATH_POLICY['strong_slope_mismatch_ratio'])
+_SOLUTION_JUMP_RESIDUAL_HARTREE = float(_PATH_POLICY['solution_jump_residual_hartree'])
+SOLUTION_JUMP_KIND = 'same_method_solution_jump'
 _MOLECULAR_METHOD_LEVELS = {
     str(method): int(level)
     for method, level in _PATH_POLICY['molecular_method_levels'].items()
@@ -281,6 +283,95 @@ def _endpoint_anomaly(
     }
 
 
+def _leave_one_out_residual(samples: Sequence[Dict[str, Any]], index: int) -> Optional[float]:
+    """Energy minus the cubic through the two neighbours on each side."""
+    stencil = [index - 2, index - 1, index + 1, index + 2]
+    xs = [samples[j]['x'] for j in stencil]
+    x0 = samples[index]['x']
+    value = 0.0
+    for j, xj in zip(stencil, xs):
+        weight = 1.0
+        for xk in xs:
+            if xk != xj:
+                denominator = xj - xk
+                if abs(denominator) < 1e-12:
+                    return None
+                weight *= (x0 - xk) / denominator
+        value += weight * samples[j]['energy']
+    return samples[index]['energy'] - value
+
+
+def _solution_jump_anomalies(
+    samples: Sequence[Dict[str, Any]],
+    *,
+    coordinate: str,
+    energy: str,
+    first_index: int,
+) -> List[Dict[str, Any]]:
+    """Flag a point that leaves the branch its same-method neighbours follow.
+
+    The leave-one-out residual of a smooth curve has one sign locally, even where
+    the curvature is large. Displacing one point by d gives residuals of about
+    -2d/3, d, -2d/3 at it and its two neighbours, so a residual that is large,
+    opposite in sign to both neighbouring residuals and the largest of the three
+    marks a jump between solutions of the same method (for example two CASSCF
+    minima). Only runs of
+    one method are examined, so method boundaries are left to the transition
+    check.
+    """
+    anomalies: List[Dict[str, Any]] = []
+    start = 0
+    while start < len(samples):
+        stop = start
+        while stop + 1 < len(samples) and samples[stop + 1]['method'] == samples[start]['method']:
+            stop += 1
+        run = samples[start:stop + 1]
+        start = stop + 1
+        if not run[0]['method'] or len(run) < 7:
+            continue
+        residuals = [None] * len(run)
+        for i in range(2, len(run) - 2):
+            residuals[i] = _leave_one_out_residual(run, i)
+        for i in range(3, len(run) - 3):
+            value, before, after = residuals[i], residuals[i - 1], residuals[i + 1]
+            if value is None or before is None or after is None:
+                continue
+            if abs(value) < _SOLUTION_JUMP_RESIDUAL_HARTREE or value * before >= 0 or value * after >= 0:
+                continue
+            if abs(value) < max(abs(before), abs(after)):
+                continue  # a neighbour of the displaced point; report the jump once
+            point = run[i]
+            window = [run[i - 1], point, run[i + 1]]
+            anomalies.append({
+                'id': 'path-anomaly-{0:03d}'.format(first_index + len(anomalies)),
+                'kind': SOLUTION_JUMP_KIND,
+                'severity': 'moderate',
+                'coordinate': coordinate,
+                'observable': energy,
+                'transition': {
+                    'left_case_id': window[0]['case_id'],
+                    'right_case_id': window[-1]['case_id'],
+                    'left_method': point['method'],
+                    'right_method': point['method'],
+                    'coordinate_value': point['x'],
+                    'left_coordinate_value': window[0]['x'],
+                    'right_coordinate_value': window[-1]['x'],
+                    'leave_one_out_residual': value,
+                    'neighbour_residuals': [before, after],
+                },
+                'target_case_ids': [item['case_id'] for item in window],
+                'recommended_method': point['method'],
+                'reason': (
+                    'The {0} energy at {1}={2:g} deviates by {3:.4f} Ha from the cubic through its '
+                    'two neighbours on each side, with the opposite sign to the neighbouring '
+                    'residuals. The point likely sits on a different solution of the same method. '
+                    'Recompute this segment with orbitals continued from neighbouring converged '
+                    'points before interpreting it.'
+                ).format(point['method'].upper(), coordinate, point['x'], value),
+            })
+    return anomalies
+
+
 def analyze_scan_path(report: Dict[str, Any]) -> Dict[str, Any]:
     """Identify non-smooth transitions and one-sided endpoint risks in a scan.
 
@@ -379,6 +470,10 @@ def analyze_scan_path(report: Dict[str, Any]) -> Dict[str, Any]:
         }
         anomalies.append(anomaly)
 
+    anomalies.extend(_solution_jump_anomalies(
+        samples, coordinate=coordinate, energy=energy, first_index=len(anomalies) + 1,
+    ))
+
     for side in ('left', 'right'):
         endpoint = _endpoint_anomaly(
             samples,
@@ -420,8 +515,14 @@ def analyze_scan_path(report: Dict[str, Any]) -> Dict[str, Any]:
             1 for item in anomalies
             if item.get('kind') == 'endpoint_continuity_risk'
         )
-        transition_count = len(anomalies) - endpoint_count
+        jump_count = sum(1 for item in anomalies if item.get('kind') == SOLUTION_JUMP_KIND)
+        transition_count = len(anomalies) - endpoint_count - jump_count
         findings = []
+        if jump_count:
+            findings.append('{0} same-method solution jump{1}'.format(
+                jump_count,
+                '' if jump_count == 1 else 's',
+            ))
         if transition_count:
             findings.append('{0} non-smooth method transition{1}'.format(
                 transition_count,
@@ -436,6 +537,11 @@ def analyze_scan_path(report: Dict[str, Any]) -> Dict[str, Any]:
             'Detected {0}; review the affected points '
             'with a bidirectional continuation retry, then local method promotion only if needed.'
         ).format(' and '.join(findings))
+        if jump_count:
+            base['summary'] += (
+                ' A same-method solution jump is addressed by continuing orbitals from '
+                'neighbouring converged points, not by changing the method.'
+            )
     elif validated_findings:
         base['summary'] = (
             'No actionable scan-path anomaly remains. {0} endpoint continuity '
@@ -475,6 +581,7 @@ def annotate_path_diagnostics(report: Dict[str, Any], diagnostics: Dict[str, Any
 
 __all__ = [
     'PATH_DIAGNOSTICS_SCHEMA',
+    'SOLUTION_JUMP_KIND',
     'analyze_scan_path',
     'annotate_path_diagnostics',
     'deferred_scan_path_diagnostics',

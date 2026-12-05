@@ -104,7 +104,12 @@ def _workflow_from_decision(
     if details.get('approval_token') is not None:
         workflow['approval_token'] = details['approval_token']
     if report is not None and not completed:
-        workflow['completed_case_ids'] = _completed_case_ids(report)
+        adaptive = report.get('adaptive') or {}
+        evidence = report
+        if (workflow['active_plan_kind'] == 'refined'
+                and 'refined_report' in adaptive):
+            evidence = adaptive.get('refined_report') or {}
+        workflow['completed_case_ids'] = _completed_case_ids(evidence)
     return workflow
 
 

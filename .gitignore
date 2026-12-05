@@ -42,3 +42,5 @@ __pycache__/
 /docs/guides/repository-storage.md
 /docs/guides/qm9_500_ccsdt/
 /docs/guides/qm9_500_dft_aimd/
+
+/output/

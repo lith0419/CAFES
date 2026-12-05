@@ -184,6 +184,16 @@
           "kind": "rule"
         },
         {
+          "title": "LibDMET2 Periodic DMET Workflow",
+          "source": "LibDMET2 Periodic DMET Workflow",
+          "kind": "rule"
+        },
+        {
+          "title": "LibDMET2 Model DMET Workflow",
+          "source": "LibDMET2 Model DMET Workflow",
+          "kind": "rule"
+        },
+        {
           "title": "PySCF Roadmap Multireference Active Space",
           "source": "PySCF Multireference And Active-Space Roadmap",
           "kind": "roadmap"
@@ -548,7 +558,9 @@
       "Run Directory Artifact Storage",
       "Strong Correlation Roadmap Rules",
       "DMET Density Continuation And Branch Analysis",
-      "Model Grid Convergence Barriers"
+      "Model Grid Convergence Barriers",
+      "LibDMET2 Model DMET Workflow",
+      "LibDMET2 Periodic DMET Workflow"
     ],
     "PySCF Reference Capability Boundary": [
       "Capability Registry",
@@ -666,6 +678,18 @@
       "Planner Workflow Validation",
       "Adaptive Scan Workflow State Machine",
       "DMET Density Continuation And Branch Analysis"
+    ],
+    "LibDMET2 Model DMET Workflow": [
+      "Model Hamiltonian Solver Support",
+      "Installation And Remote Verification",
+      "DMET Density Continuation And Branch Analysis",
+      "LibDMET2 Periodic DMET Workflow"
+    ],
+    "LibDMET2 Periodic DMET Workflow": [
+      "Model Hamiltonian Solver Support",
+      "Installation And Remote Verification",
+      "PySCF Roadmap Periodic Calculations",
+      "LibDMET2 Model DMET Workflow"
     ]
   },
   "pageGuidance": {
@@ -764,7 +788,8 @@
             "Planner layer decomposes user goals into approved cases.",
             "Execution graph layer runs one normalized task specification at a time.",
             "Molecular-correlation and model-Hamiltonian subpackages implement diagnostics and solver-specific behavior.",
-            "Solver layer maps validated molecular methods or model-Hamiltonian solvers to PySCF calls.",
+            "Solver layer maps validated molecular methods, periodic providers, or model-Hamiltonian solvers to PySCF calls.",
+            "Periodic libdmet2 separates provider preparation, restricted HF, IAO+PAO subspace review and approved RDMET execution. See [[LibDMET2 Periodic DMET Workflow]].",
             "State/artifact layer keeps compact execution state separate from persisted files.",
             "Approval layer separates conversation, plan construction, calculation execution, active-space review, and recovery review.",
             "Application-service layer exposes the same task and study use cases to Web, CLI, local, and remote adapters.",
@@ -773,7 +798,9 @@
             "Task orchestration executes registered modules; study orchestration owns complete tasks, approvals, dependencies, cross-case analysis, refinement, and the merged report.",
             "Molecular datasets reuse Study and Task: one trajectory per seed molecule, sampled AO matrices in artifacts, and separate dataset finalization, generation, and collection.",
             "Web LocalProcessExecutor persists verified process identities and supports cancellation after restart. An independent POSIX supervisor enforces optional wall_time_seconds; the termination grace period is separate. Setting the local wall-time CLI flag also selects supervised execution for synchronous callers.",
-            "Optional immutable remote releases bind a local source fingerprint to the server runtime; deployment identity is execution infrastructure, not a scientific TaskSpec field."
+            "Optional immutable remote releases bind a local source fingerprint to the server runtime; deployment identity is execution infrastructure, not a scientific TaskSpec field.",
+            "Model DMET selects its independent native provider with embedding.provider; task and Study routes preserve that selector. See [[LibDMET2 Model DMET Workflow]].",
+            "The libdmet2 model and periodic drivers share runtime.py for serialized native execution, working-directory/stream restoration and diagnostic files, and evidence.py for common scalar/restricted-density checks. Their scientific contracts remain separate."
           ]
         },
         {
@@ -1513,13 +1540,24 @@
             "`fci`: finite-model Full CI; requested spectrum/strong-correlation diagnostics use complete dense diagonalization up to determinant dimension 5,000.",
             "`block2_dmrg`: optional finite-cluster DMRG with structured sweeps, RDM observables, entanglement, low roots, symmetry checks, and checkpoint manifests.",
             "`dmet`: optional self-consistent libDMET for supported single-band Hubbard clusters; `solver.options.impurity_solver` selects `fci`, `ccsd`, or `block2_dmrg` inside the DMET loop.",
+            "`kuhf`: interacting periodic k-point unrestricted Hartree–Fock at fixed Fermi smearing for supported Builder lattices.",
             "`tight_binding`: backend-only primitive-cell one-body Bloch solver for h(k), bands, DOS, filling, and k-mesh occupations; nonzero U/V are recorded but not applied."
+          ]
+        },
+        {
+          "heading": "Mean-Field Lattice-Size Convergence",
+          "items": [
+            "For the predefined periodic lattice-size check, use the registered `kuhf` solver and enable `StudySpec.lattice_size_convergence` on a translation-equivalent 2D Builder lattice with two sites per primitive cell, half filling, and equal spin populations. Preserve the onsite U and nearest-neighbor V exchange.",
+            "Before a periodic DMET scan, use a separate finite k-mesh convergence study at representative U,V points with AFM and CDW initial densities. Keep the production DMET solver and embedding settings in its own Study.",
+            "The Registry defines the defaults and the StudySpec records explicit overrides. A qualifying computed size must converge, match the final order of the reference, and satisfy each tolerance for per-site energy, mean double occupancy, absolute charge imbalance, and absolute staggered magnetization. Read the directional series with their stated references and the selected size with the square reference.",
+            "Interpret the result as finite k-mesh convergence at fixed Fermi smearing in the collinear primitive-cell ansatz. Compare observed final order across meshes for each independent seed."
           ]
         },
         {
           "heading": "DMET Execution Mode",
           "items": [
-            "DMET with intersite V requires solver.options.execution_mode=finite_graph to preserve the supplied Hubbard sites, bonds, U, V, and hopping t. Explicit translational mode requires translation-equivalent primitive cells and no_intersite_interaction; uniform nonzero V also fails this check. Omitting the mode lets validation choose from the supplied graph.",
+            "Explicit solver.options.execution_mode=translational supports translation-equivalent Builder U+V graphs with interacting_bath=false. Validate supported_intersite_interaction, primitive-cell metadata and graph equivalence. Interacting-bath V or translation-breaking graphs require finite_graph. Preserve the supplied sites, bonds, U, V and hopping t.",
+            "Preserve the user's explicit execution_mode and interacting_bath; never switch translational to finite_graph merely because V is nonzero or silently change the bath approximation. Invalid explicit translational requests must fail validation. When execution_mode is omitted, automatic routing retains finite_graph for nonzero V; eligible V=0 graphs may use translational. Leave an omitted mode omitted in the draft unless the user requests a mode.",
             "Use a complete non-overlapping fragment partition for finite_graph. Keep the top-level solver dmet and select FCI, CCSD, or block2 through impurity_solver. Finite-graph partitions require nalpha=nbeta; translated representative fragments may use a validated nonzero spin sector."
           ]
         },
@@ -1550,8 +1588,8 @@
             "Reject top-level DMET solver.options keys absent from the Registry contract, including misspelled tolerances and unregistered conv_tol; do not silently retain them while executing default settings. Nested impurity options keep their provider-specific validation.",
             "DMET convergence requires energy change and consecutive mean-field 1RDM change to meet energy_tolerance and density_tolerance. density_fit_tolerance defines an optional density-fit diagnostic; correlation-potential change is also diagnostic. Neither residual is a required outer-convergence gate.",
             "DMET correlation-potential fitting must use the same Hamiltonian as lattice mean field in all fitting routes, regardless of the impurity solver. Preserve the physical Fock for interacting baths; cell-local HF potentials use the k-averaged density. This density-matrix fit is separate from molecular auxiliary-basis density fitting.",
-            "Outer DMET convergence is separate from lattice and impurity SCF convergence. CCSD preliminary RHF/UHF uses native PySCF ADIIS/CDIIS. impurity_solver_options.beta defaults to 1000 and is shared by preliminary impurity SCF, lattice mean-field and density fitting; explicit omission resolves to that default. It must be positive and finite. Correlated CCSD retains integer electron counts and is not finite-temperature CCSD. The adapter stops before CCSD if preliminary SCF fails convergence or gradient checks, and records SCF calls and final CCSD/lambda convergence. FCI and block2 retain the existing mean-field/density-fit beta policy.",
-            "Calculation Assistant and Study Planner show the optional CCSD Impurity SCF beta field only for DMET with CCSD. Blank omits beta; a positive value reaches the same nested solver option. Task snapshots and saved Study plans retain it, and switching impurity solvers excludes the CCSD beta. Result summaries use recorded SCF beta rather than inventing values for legacy reports.",
+            "Outer DMET convergence is separate from lattice and impurity SCF convergence. CCSD preliminary RHF/UHF uses native PySCF ADIIS/CDIIS. impurity_solver_options.beta defaults to 1000 and is shared by preliminary impurity SCF, lattice mean-field and density fitting; explicit omission resolves to that default. It must be positive and finite. Correlated CCSD retains integer electron counts and is not finite-temperature CCSD. The adapter stops before CCSD if preliminary SCF fails convergence or gradient checks, and records SCF calls and final CCSD/lambda convergence. FCI with an explicit beta uses shared smearing; without it FCI and block2 retain the existing mean-field/density-fit beta policy.",
+            "Calculation Assistant and Study Planner show optional DMET beta for FCI and CCSD. Blank omits beta; a positive explicit value reaches impurity_solver_options.beta. FCI keeps its zero-temperature default without opt-in; CCSD omission resolves to beta=1000. Task snapshots and saved Study plans retain explicit beta and smearing choices. Result summaries use recorded evidence, not invented values for legacy reports.",
             "For a reported linear algebra failure specifically in preliminary impurity SCF DIIS, prepare a selected-case retry with solver.options.impurity_scf_diis=false (default true), available for native FCI/CCSD only. Preserve the model and tolerances; do not repeat this change if already applied. Run Plan executes the reviewed subset through the existing Study agent. runtime.max_cycle does not control DMET; max_iterations controls the outer loop, and solver_max_cycle controls the correlated impurity solver.",
             "Fractional occupations use the libDMET eigenvalue bath with a validated fixed valence sector; idempotent references obtain the impurity electron count from the projected density trace, including collapsed baths in the atomic limit.",
             "DMET and block2 report quality_checks observations, operators, limits, and sources. The task execution-quality gate evaluates them independently: required convergence failures request review, while failed or malformed constraints block eligibility.",
@@ -1563,7 +1601,7 @@
         {
           "heading": "DMET Density Continuation And Spin Baths",
           "items": [
-            "bath_spin_dimension_policy defaults to native. Explicit max completes the smaller spin eigenvalue bath while preserving native selected modes; require finite_graph with a noninteracting bath. SVD baths stay native. Record per-fragment counts and orthogonality diagnostics; do not rescale density or electron counts.",
+            "bath_spin_dimension_policy defaults to native. Explicit max completes the smaller spin eigenvalue bath while preserving native selected modes, in finite_graph or translational execution with a noninteracting bath. SVD baths stay native. Record per-fragment counts and orthogonality diagnostics; do not rescale density or electron counts.",
             "reference_density_source transfers the final mean-field 1RDM from a converged compatible donor, pinned by Run and checksum. Only U/V may differ; target auxiliary u starts at zero. Never substitute an initial seed or correlated density. See [[DMET Density Continuation And Branch Analysis]].",
             "Use analyze_dmet_branches for saved candidate minima and final-order classification. prepare_dmet_continuation previews a bounded branch sweep; start_dmet_continuation executes its saved action. Seed names do not certify phases, failed retries do not erase historical candidates, and missing donors cause skips."
           ]
@@ -1592,8 +1630,8 @@
             "MolecularCorrelationRisk reports physics_level, solver_stress_level, overall diagnostic level, and routing_level separately. Nonconvergence raises the overall warning, not necessarily the physical evidence or the next-method route; blocked input is not correlation evidence.",
             "Current scores and thresholds are heuristic policy. confidence counts available evidence components; it is not a calibrated probability or energy-error estimate. See [[Correlation Diagnostic Interpretation]].",
             "Adaptive initial strategies auto, mp2, and fci apply to molecular studies. Auto uses the shared Registry probe; refinement preserves the requested final CAS method and solver settings.",
-            "Current molecular routing proposes CCSD(T) in weak regions, CCSD in moderate regions, and reviewed CAS candidates for strong physical evidence. Solver stress alone can route through CCSD; failed CCSD(T) retries with CCSD before CAS promotion. These choices do not guarantee a monotonic improvement in energy accuracy.",
-            "Active-space proposals need their orbital/density provenance and explicit review. UNO uses the spin-summed 1-RDM; SCF stability is opt-in. Matching CAS dimensions across cases does not establish matching orbital character."
+            "Current molecular routing proposes CCSD(T) in weak regions, CCSD in moderate regions, and reviewed CAS candidates with SC-NEVPT2 (default strong_post_cas; not for block2 DMRG) for strong physical evidence. Strong routes usually come from occupation evidence (broken-symmetry UHF with UNO occupations, correlated natural occupations), not from the weighted total, so a total below 0.67 does not rule out multireference character. Solver stress alone can route through CCSD; failed CCSD(T) retries with CCSD before CAS promotion, but a failed CCSD is not routed back to CCSD. Consecutive routed CASSCF points with the same active space continue orbitals from the preceding point, because one active space can have several CASSCF minima. These choices do not guarantee a monotonic improvement in energy accuracy.",
+            "Active-space proposals need their orbital/density provenance and explicit review. UNO uses the spin-summed 1-RDM; the adaptive molecular probe follows internal UHF instabilities before scoring, while SCF stability stays opt-in for other tasks. Matching CAS dimensions across cases does not establish matching orbital character."
           ]
         },
         {
@@ -1617,9 +1655,9 @@
         {
           "heading": "Capability Boundaries",
           "items": [
-            "Restricted/ROHF DF-CASSCF with FCI or block2, same-sector state-averaged CASSCF, and registered fcDMFT periodic G0W0/HF+DMFT/GW+DMFT single-task routes are executable within Registry and provider restrictions.",
-            "Unrestricted DMRG-CASSCF, unrestricted AVAS, ab initio DMET, AFQMC, different-spin state averaging, excited-root SC-NEVPT2, periodic MP2/CC, and periodic Planner scans remain future integrations.",
-            "Finite Hubbard libDMET is a model solver; molecular DMET-CAS guesses and first-principles crystalline DMET are different capabilities. Do not infer support from a PySCF API name or from the presence of a DMFT provider.",
+            "Restricted/ROHF DF-CASSCF with FCI or block2, same-sector state-averaged CASSCF, restricted periodic libDMET2 with a reviewed disjoint partition of the complete IAO+PAO cell, at least one valence IAO per fragment, and FCI/CCSD, and registered fcDMFT periodic G0W0/HF+DMFT/GW+DMFT single-task routes are executable within Registry and provider restrictions.",
+            "Unrestricted DMRG-CASSCF, unrestricted AVAS, molecular DMET, periodic DMET with UHF/DFT/DMRG impurities or frozen core, AFQMC, different-spin state averaging, excited-root SC-NEVPT2, periodic MP2/CC, and periodic Planner scans remain future integrations.",
+            "Model libdmet and libdmet2 share the Hubbard request contract; see [[LibDMET2 Model DMET Workflow]]. Restricted periodic libdmet2 follows a separate reviewed single-task contract in [[LibDMET2 Periodic DMET Workflow]]. Do not infer molecular DMET-CAS guesses or broader crystalline support from a PySCF API name or a DMFT provider.",
             "Diagnostic calibration and reference-error/cost comparisons are proposed validation work. Existing regression benchmarks do not establish learned weights, universal strong-correlation thresholds, or guaranteed method-selection accuracy."
           ]
         }
@@ -2037,8 +2075,18 @@
       ]
     },
     "Wiki Maintenance Rules": {
-      "summary": "Conversation-derived rules enter the main wiki only after promotion into maintained source files.",
+      "summary": "Maintain packaged guidance and review evidence-linked local Wiki candidates before publication.",
       "sections": [
+        {
+          "heading": "Runtime Knowledge Review",
+          "items": [
+            "Open Wiki above Planner Agent to browse published knowledge and amber pending candidates. Both task and Study Results Analysis can explicitly extract candidates from a saved analysis snapshot; extraction never starts calculations.",
+            "Keep observations, procedures, failure experience and hypotheses scoped to their supporting cases and conditions. Inspect structured source evidence before approval; a source pointer alone does not verify a scientific interpretation.",
+            "Edit existing knowledge by saving a revision candidate. Approval deterministically publishes the exact reviewed version; it does not ask the LLM to rewrite it. Concurrent edits require renewed review.",
+            "Approved edits to built-in pages are local overrides. Preserve originals and history; withdrawing an override restores the baseline. A changed packaged baseline requires renewed review of the override.",
+            "Store local knowledge under XDG_DATA_HOME/pyscf-agent/wiki or PYSCF_AGENT_WIKI_DIR, independent of run roots and installation files. Web, Planner and MCP share this configured store; pending, rejected and withdrawn local knowledge is excluded from retrieval."
+          ]
+        },
         {
           "heading": "Rule Inbox",
           "items": [
@@ -2070,7 +2118,7 @@
           "items": [
             "Maintained sources outrank historical compiler candidates and exports. pageGuidance is an explicit body override: revise it together with its source, then run wiki:curate and wiki:lint.",
             "Use English guidance. Verify bounded retrieved passages from the packaged runtime export for changed scientific topics; do not send the whole Wiki or Registry to the LLM.",
-            "Keep executable Registry facts, heuristic interpretation, future proposals, and completed numerical evidence distinct. Runtime retrieval reads the packaged export on each call; only Python code changes require a service reload."
+            "Keep executable Registry facts, heuristic interpretation, future proposals, and completed numerical evidence distinct. Runtime retrieval reads built-in knowledge and approved local revisions on each call. Score local experience separately within the existing neighbor budget and retain scope, revision and analysis provenance; Python code changes require a service reload."
           ]
         }
       ],
@@ -2146,7 +2194,17 @@
           "items": [
             "verify-install checks imports outside the source checkout, distribution metadata, public schemas, entry points, Web assets, packaged Wiki, benchmark data, and lightweight scientific benchmarks.",
             "The normal temporary environment reuses installed scientific dependencies; --wheelhouse is the isolated offline path. A passing normal wheel check does not validate isolated dependency installation.",
-            "Retain source version, environment, and date on archived evidence; the retained install.json covers 0.1.0, not current 0.2.0."
+            "Optional libDMET2 is a user-built GPL runtime; CAFES wheels, source distributions, release snapshots and offline bundles exclude upstream libDMET/libDMET2 sources and runtime wheels. Bridge extras do not download or build it. Keep the user-built wheel out of CAFES offline wheelhouses and install it separately on every execution host.",
+            "From a CAFES source checkout, run python tools/package_libdmet2_namespace.py --source-root PATH --output DIR against a separately obtained pinned upstream checkout, then pip install --no-deps the returned cafes-libdmet2 namespace.2 wheel. This is a repository utility, not an installed pyscf_agent module. The wheel records License-Expression: GPL-3.0-only and preserves upstream source identity, license text and per-file copyright/license notices; rewriting does not change upstream licensing.",
+            "The independent libdmet2 import namespace coexists with legacy libdmet without fallback. Serialize numerical execution and isolate scratch directories, using separate workers for concurrency. Namespace migration changes source identity and requires fresh periodic subspace preparation/review. Preserve the agent-tested dependencies rather than installing old upstream PySCF/NumPy pins.",
+            "Retain source version, environment, and date on archived evidence; the retained install.json covers 0.1.0, not current 0.3.0."
+          ]
+        },
+        {
+          "heading": "Optional Runtime Payload Checks",
+          "items": [
+            "distribution/check_optional_payloads.py enforces the optional-runtime release policy. Source packaging checks its staged tree; offline scripts check requirements before resolution/download, inspect built/downloaded wheels, and recheck the wheelhouse before installation. Runtime paths, namespace manifests, nested archives and distribution metadata are checked, including renamed wheels. CAFES provider adapters, task examples and documentation remain allowed.",
+            "After a formal python -m build, explicitly run python distribution/check_optional_payloads.py on the actual CAFES wheel and sdist before publishing; that build command does not itself run the guard. Unexpected libDMET/libdmet2 payloads fail the check rather than deleting user files. This release-policy check is not a general archive-security scanner or scientific runtime test."
           ]
         },
         {
@@ -2173,10 +2231,26 @@
       ]
     },
     "DMET Density Continuation And Branch Analysis": {
-      "summary": "Compare qualified DMET candidates and prepare bounded density-only continuation sweeps with explicit provenance.",
+      "summary": "Fixed honeycomb DMET retry order: cycles 200 -> 400; same-branch neighbor density (mixing 0.2); mixing 0.2 -> 0.1 -> 0.05; outer DIIS off; only last switch AFM/CDW guess. Beta stays at 1000; beta annealing was removed on 2026-10-23.",
       "sections": [
         {
-          "heading": "Compare Saved States\n\n- `analyze_dmet_branches(study_id, policy=None)` analyzes saved candidates without\n  submitting calculations. Use final correlated sublattice charge and magnetic\n  order, never the analytic seed name, to classify each converged state.\n- Default order thresholds are 0.001 on absolute sublattice half-differences.\n  A 20% threshold band is ambiguous; both orders give `mixed`, neither gives\n  `near_unordered`, and unavailable observations give `unknown`. Record the\n  configured policy with the analysis.\n- Energy comparison requires successful execution, explicit convergence,\n  passed required quality checks, and finite energy per site. Missing legacy\n  quality evidence is unqualified; the optional density-fit residual is not a\n  veto. Compare all indexed `candidate_runs`, including historical successful\n  Runs after a failed retry. Current task rows and candidate minima differ.\n- Energy ties default to 1e-6 per site. Order-magnitude differences above\n  `state_tolerance=0.01` mark possible hysteresis; a sign reversal alone does not.\n  AFM/CDW crossings require both branches at adjacent sampled V values. Do not\n  bridge missing points or label numerical failure as a physical spinodal.\n\n## Prepare And Start A Bounded Sweep\n\n- `prepare_dmet_continuation` saves a preview and cost estimate;\n  `start_dmet_continuation` starts that saved action through the existing Study\n  retry lifecycle. Preserve cost-review requirements and the saved Study revision.\n- Default `mode=bidirectional` follows AFM toward increasing V and CDW toward\n  decreasing V at fixed U. `mode=nearest` uses scaled U/V distance and also\n  supports mixed and near-unordered branches. Automatic selection requires\n  uniform U/V, inline model specs, and compatible finite-graph DMET cases.\n- Select the nearest qualified compatible donor again before each step,\n  including newly completed and historical Runs. Each selected physical point\n  and branch receives at most one new Run per action; equivalent seed cases are\n  deduplicated. Missing donors cause a recorded skip, not an analytic fallback.\n- Defaults are mixing 0.2, 200 outer iterations, outer DIIS off, bath policy\n  `max`, and initial auxiliary correction zero. Repeated starts of one action\n  do not resubmit. After interruption, collect existing Runs before preparing\n  another action. A new action can revisit points while retaining candidates.\n- FCI/CCSD DMET work/memory estimates are currently unavailable; missing\n  estimates are not resource upper bounds.\n\n## Density Transfer Contract\n\n- `solver.options.reference_density_source` names a saved `source_case_id`,\n  optionally an exact `source_run_id`, or a fixed absolute artifact path and\n  SHA-256. The resolved donor is pinned to its Run and `dmet_mean_field_state`.\n- Transfer the full final spin-resolved mean-field 1RDM, including off-diagonal\n  entries. The target rebuilds its baseline with its own Hamiltonian and starts\n  auxiliary u at zero. Correlation potential, chemical potential, DIIS history,\n  and impurity wavefunction are not resumed.\n- Check hash, source convergence/required quality, site basis, graph, fragments,\n  spin/reference, bath and impurity settings. Only U/V may differ. Require real,\n  finite Hermitian density of shape `(2,nsite,nsite)`, correct spin traces, and\n  occupations in [0,1] within validation tolerance; never rescale the density.\n- Old Runs without the final-density artifact cannot substitute initial seeds\n  or correlated embedding densities. SSH stages local artifacts with checksum\n  verification; cross-server paths must already be accessible to the receiver.\n\n## Related Pages\n\n- [[Model Hamiltonian Solver Support]]\n- [[Model Grid Convergence Barriers]]\n- [[Correlation Diagnostic Interpretation]]",
+          "heading": "Fixed Honeycomb DMET Retry Order (Updated 2026-10-23)\n\nFixed honeycomb DMET retry order: cycles 200 -> 400; same-branch neighbor density\nat mixing 0.2; lower mixing 0.2 -> 0.1 -> 0.05; outer DIIS off; only last switch\nAFM/CDW initial guess and record branch provenance. Beta stays at 1000 throughout;\nthe user removed beta annealing from the retry strategy on 2026-10-23.\n\nFor the honeycomb 16x16 translational U/V scan with 1x2 impurity and separate\nAFM/CDW starts, use this fixed retry ladder. The initial calculation has 200\nouter cycles, mixing 0.2, beta 1000 and outer DIIS enabled. Subsequent retries\ndefault to at most 400 outer cycles; an explicitly approved cycle extension may\nraise that cap.\n\n1. Increase cycles from 200 to 400, keeping the original initial guess and mixing 0.2.\n2. Restart from a qualified same-branch neighbor density, keeping mixing 0.2.\n3. Lower mixing at beta 1000: 0.2 -> 0.1 -> 0.05, as separate attempts.\n4. Disable outer-loop DIIS at beta 1000 and mixing 0.05. Keep impurity SCF DIIS unchanged.\n5. Only last, switch the AFM/CDW analytic initial guess and record its source and the final physical branch. Remove the density-source override so the opposite analytic seed actually takes effect. Such results do not count as convergence of the original-seed scan.\n\nStop the ladder when a Run converges and passes required quality checks.\nSubsequent ladder stages are separate retries with a qualified, explicitly\npinned initialization. Hold that initialization fixed across mixing/DIIS\ncomparisons and record actual settings. Keep all candidate Runs and their\nCase/Run IDs; a failed retry must not erase earlier qualified results.\n\nClassify the neighbor by its final correlated order parameters, not its seed\nlabel. Pin the selected qualified donor's Run, artifact path and SHA-256.\nIf no compatible same-branch donor is available, record the unavailable stage;\ndo not silently substitute an opposite-branch or unconverged donor. As approved\non 2026-10-23, this scan requires absolute energy change per four-site impurity\ncell < 1e-6 and maximum consecutive mean-field 1RDM change < 1e-4, plus all\nrequired native quality checks. Density-fit residual remains diagnostic only.\n\nHere mixing means `correlation_potential_mixing`: after optional outer DIIS,\n`u_next = u_current + mixing * (u_candidate - u_current)`. It damps the outer\ncorrelation-potential update, not U/V or an explicit density interpolation.\nDensity-only warm starts rebuild the target baseline and start auxiliary u at\nzero; increasing the cycle cap does not itself resume an outer-loop checkpoint.\n\nThis is the agreed campaign policy, not a claim that the generic continuation\nAPI or every deployed controller automatically implements all five stages.\nNew grids can configure this sequence through native\n`grid_refinement.convergence_retries`; the sequence is opt-in and already\ndeployed campaigns retain their saved policy. The four CDW annealing tests\nsubmitted on CS on 2026-10-22 were cancelled at the user's request; do not\nresume that chain. Explicit finite-beta transfer remains available but is not\npart of this campaign's retry strategy. Documentation updates do not change\nrunning jobs or launch additional work.",
+          "items": []
+        },
+        {
+          "heading": "Compare Saved States\n\n- `analyze_dmet_branches(study_id, policy=None)` analyzes saved candidates without\n  submitting calculations. Use final correlated sublattice charge and magnetic\n  order, never the analytic seed name, to classify each converged state.\n- Default order thresholds are 0.001 on absolute sublattice half-differences.\n  A 20% threshold band is ambiguous; both orders give `mixed`, neither gives\n  `near_unordered`, and unavailable observations give `unknown`. Record the\n  configured policy with the analysis.\n- Energy comparison requires successful execution, explicit convergence,\n  passed required quality checks, and finite energy per site. Missing legacy\n  quality evidence is unqualified; the optional density-fit residual is not a\n  veto. Compare all indexed `candidate_runs`, including historical successful\n  Runs after a failed retry. Current task rows and candidate minima differ.\n- Energy ties default to 1e-6 per site. Order-magnitude differences above\n  `state_tolerance=0.01` mark possible hysteresis; a sign reversal alone does not.\n  AFM/CDW crossings require both branches at adjacent sampled V values. Do not\n  bridge missing points or label numerical failure as a physical spinodal.",
+          "items": []
+        },
+        {
+          "heading": "Prepare And Start A Bounded Sweep\n\n- `prepare_dmet_continuation` saves a preview and cost estimate;\n  `start_dmet_continuation` starts that saved action through the existing Study\n  retry lifecycle. Preserve cost-review requirements and the saved Study revision.\n- Default `mode=bidirectional` follows AFM toward increasing V and CDW toward\n  decreasing V at fixed U. `mode=nearest` uses scaled U/V distance and also\n  supports mixed and near-unordered branches. Automatic selection requires\n  uniform U/V, inline model specs, and compatible DMET cases in the same\n  finite-graph or translational execution mode.\n- Select the nearest qualified compatible donor again before each step,\n  including newly completed and historical Runs. Each selected physical point\n  and branch receives at most one new Run per action; equivalent seed cases are\n  deduplicated. Missing donors cause a recorded skip, not an analytic fallback.\n- Defaults are mixing 0.2, 200 outer iterations, outer DIIS off, bath policy\n  `max`, and initial auxiliary correction zero. Repeated starts of one action\n  do not resubmit. After interruption, collect existing Runs before preparing\n  another action. A new action can revisit points while retaining candidates.\n- FCI/CCSD DMET work/memory estimates are currently unavailable; missing\n  estimates are not resource upper bounds.",
+          "items": []
+        },
+        {
+          "heading": "Density Transfer Contract\n\n- `solver.options.reference_density_source` names a saved `source_case_id`,\n  optionally an exact `source_run_id`, or a fixed absolute artifact path and\n  SHA-256. The resolved donor is pinned to its Run and `dmet_mean_field_state`.\n- Transfer the full final spin-resolved mean-field 1RDM, including off-diagonal\n  entries. The target rebuilds its baseline with its own Hamiltonian and starts\n  auxiliary u at zero. Correlation potential, chemical potential, DIIS history,\n  and impurity wavefunction are not resumed.\n- Check hash, source convergence/required quality, site basis, graph, fragments,\n  spin/reference, bath and impurity settings. By default only U/V may differ. Require real,\n  finite Hermitian density of shape `(2,nsite,nsite)`, correct spin traces, and\n  occupations in [0,1] within validation tolerance; never rescale the density.\n- A pinned source may explicitly set `allow_beta_change: true` for finite-beta\n  annealing. Both source and target must enable Fermi smearing with positive\n  finite beta and the same FCI/CCSD solver; all other compatibility checks stay\n  strict. Record source and target beta in initialization provenance. Transfer\n  only density, not u, chemical potential, DIIS history or impurity wavefunction.\n  The correlated solver still computes a ground state. Automatic donor-family\n  selection remains beta-strict; this option does not make families equivalent.\n- Translated sources also require the same backend/lattice/impurity-supercell\n  layout and a translation-symmetric density. The full site density is mapped\n  to relative-cell blocks; target J/K is computed before taking the R=0 block\n  for the existing cell-local baseline. Auxiliary u starts at zero. This is a\n  fresh loop with a density-derived starting field, not an exact checkpoint.\n- Old Runs without the final-density artifact cannot substitute initial seeds\n  or correlated embedding densities. SSH stages local artifacts with checksum\n  verification; cross-server paths must already be accessible to the receiver.",
+          "items": []
+        },
+        {
+          "heading": "Related Pages\n\n- [[Model Hamiltonian Solver Support]]\n- [[Model Grid Convergence Barriers]]\n- [[Correlation Diagnostic Interpretation]]",
           "items": []
         }
       ]
@@ -2194,6 +2268,104 @@
           "heading": "Sampling And Solver Choice\n\n- Model studies use explicit solver settings under `study_mode=static`; optional\n  `grid_refinement` adapts parameter sampling. This does not enable molecular\n  initial-scan method routing or active-space selection.\n- `grid_refinement.require_converged` requires every current case to have\n  succeeded, explicitly converged, and passed required provider quality checks\n  before generating further sampling points. Missing quality evidence blocks\n  the barrier. Optional density-fit diagnostics do not independently block it.\n\n## Bounded Convergence Retry\n\n- Optional `convergence_retry` applies one numerical fallback per case, using\n  the validated mixing, iteration limit and outer-DIIS settings. The recorded\n  honeycomb policy uses mixing 0.1, 400 iterations and DIIS off; those study\n  settings are not universal provider defaults.\n- Persist fallback overrides before submission and use them during collection\n  and interrupted-receipt recovery. Preserve the canonical sampling plan,\n  analytic seed, case identity, actual execution requests and previous Runs.\n- This fallback transfers neither donor density nor correlation potential.\n  Density continuation is a separate planned action. An unsuccessful fallback\n  leaves `awaiting_convergence`; do not generate later points or retry forever.\n\n## Shared Generation Barrier\n\n- The application `grid_group` coordinator uses normal saved Study services.\n  An absolute `grid_round_target=0` permits only seed points; each additional\n  generation permits one insertion batch. Restarting a generation must not\n  resubmit completed tasks.\n- Grant generation N+1 only when every member has passed generation N. A member\n  that reaches its sampling/budget limit remains completed while others finish.\n  Errors, interrupted workers and cancellation hold the group for inspection.\n- Each Study retains its own coordinator, reports, receipts and candidate\n  history; the group records barriers and runs no numerical calculations.\n  Different studies may choose different refined coordinates after a barrier.\n- The grid group is an application coordinator, not an independently exposed\n  MCP numerical solver. Preserve the execution target and deployed runtime.\n\n## Related Pages\n\n- [[Planner Workflow Validation]]\n- [[Adaptive Scan Workflow State Machine]]\n- [[DMET Density Continuation And Branch Analysis]]",
           "items": []
         }
+      ]
+    },
+    "LibDMET2 Model DMET Workflow": {
+      "summary": "Select the independent libdmet2 model provider without changing the registered Hubbard physics, solver options or Study provenance.",
+      "sections": [
+        {
+          "heading": "Provider Selection",
+          "items": [
+            "Model libdmet2 requests share the full registered libdmet Hubbard request contract: restricted/unrestricted references, FCI/CCSD/optional block2, and translational or finite_graph execution. Select task_type=model_hamiltonian, solver.name=dmet and embedding.provider=libdmet2; omission retains legacy libdmet. Reject unknown providers instead of falling back.",
+            "Set base_task.embedding.provider in Studies and retain it through case expansion, retries, refinement and generated scripts. Selecting the provider does not enable molecular or periodic embedding approval rules for model tasks."
+          ]
+        },
+        {
+          "heading": "Hamiltonian And Fragment Boundaries",
+          "items": [
+            "Explicit execution_mode=translational supports translation-equivalent Builder U+V graphs with interacting_bath=false, after primitive-cell, supported_intersite_interaction and graph-equivalence validation. Preserve explicit mode and bath choices; reject invalid requests. Omitted mode retains finite_graph for nonzero V.",
+            "Use finite_graph for arbitrary supported, open or inhomogeneous Builder graphs and complete, nonoverlapping, possibly unequal fragment partitions. Interacting-bath V and translation-breaking graphs require finite_graph. Preserve site IDs, ordering, on-site U, intersite V, site energies and hopping.",
+            "Uniform periodic chain/ring/square and audited Builder translated cells use one representative fragment. Support primitive-cell, shape, site-count, explicit and compatible honeycomb-hexagon selectors; validate complete tiling and selector exclusivity."
+          ]
+        },
+        {
+          "heading": "References And Impurity Solvers",
+          "items": [
+            "Support restricted and unrestricted references and variable filling. Fixed nonzero spin is supported only for validated translated representative fragments; finite_graph requires nalpha=nbeta. Model references default to unrestricted. PM/AF/FM/CDW select the initial density; the initial auxiliary potential remains zero.",
+            "Keep the top-level solver dmet; impurity_solver selects FCI, CCSD or optional block2. FCI smearing is opt-in through a positive finite impurity_solver_options.beta. Omitted FCI beta retains the zero-temperature lattice/preliminary solver policy and fitting beta 1000. CCSD defaults beta=1000 shared across lattice, fitting and preliminary impurity SCF; correlated FCI/CCSD retain integer particle sectors. Preserve explicit impurity_solver_options.smearing=false: beta alone does not override that choice.",
+            "Use registered mixing, DIIS, iteration and bath defaults. The optional max spin-bath policy requires a noninteracting bath. Keep custom block2 schedules and options; block2 requires its separate optional runtime. The native libdmet2 solver factory executes FCI/CCSD or the agent-managed block2 bridge without a native legacy libdmet fallback."
+          ]
+        },
+        {
+          "heading": "Convergence And Evidence",
+          "items": [
+            "Before a periodic model DMET scan, consider a separate `kuhf` Study with the predefined `lattice_size_convergence` policy on representative U,V points and AFM and CDW seeds to check finite k-mesh convergence at fixed Fermi smearing. See [[Model Hamiltonian Solver Support]].",
+            "Require both energy change and consecutive mean-field 1RDM change for outer convergence. The stopping energy is the finite-graph total, translated U+V lattice total, or translated U-only representative-cell energy. Density-fit residual and auxiliary-potential change remain diagnostics, not extra convergence gates.",
+            "Evaluate physical U+V energy without the auxiliary correlation potential. Check particle conservation, bath orthogonality, native RDM conventions, energy reconstruction and the selected impurity solver convergence evidence. CCSD requires converged preliminary SCF and amplitudes/lambda; do not infer all intermediate HF calls converged from an FCI result.",
+            "Persist per-fragment membership, embedding dimensions, iteration history, numerical arrays, native logs and diagnostic checkpoint evidence. Preserve requested fragment/site order in local observables and array metadata. Failure or nonconvergence remains ineligible even if a finite candidate energy exists."
+          ]
+        },
+        {
+          "heading": "Continuation And Runtime",
+          "items": [
+            "reference_density_source transfers only a compatible converged mean-field density, with donor Run and checksum provenance; target auxiliary u starts at zero. Preserve the shared compatibility and optional beta-change rules. Keep providers separate in automatic branch comparisons and retain source provenance for explicit density transfer.",
+            "Install the optional user-built cafes-libdmet2 wheel separately on each execution host; CAFES release/offline payloads exclude the upstream runtime. Build it from a CAFES source checkout with python tools/package_libdmet2_namespace.py. import libdmet and import libdmet2 may coexist; serialize numerical execution and isolate scratch directories, using separate workers for concurrency. Source identity is recorded. Native checkpoint files are diagnostic only.",
+            "Reject full checkpoint restart, excited-state DMET and nonzero-spin finite_graph. Periodic ab initio DMET has a separate reviewed IAO+PAO contract; its solver options and approval artifacts do not apply to model tasks. See [[LibDMET2 Periodic DMET Workflow]]."
+          ]
+        },
+        {
+          "heading": "Web And Study Inputs",
+          "items": [
+            "The Calculation Assistant and Study Planner expose provider selection with Registry defaults and preserve loaded settings during edits. Switching away from DMET removes its provider binding.",
+            "The model form accepts an inline ModelSpec or an input-file path; an explicit file takes precedence. Blank fragment controls mean automatic selection, not an explicit empty partition. Keep nonempty implicit selectors when no fragment_definition was supplied, and reject malformed or conflicting selectors instead of silently replacing the Hamiltonian."
+          ]
+        }
+      ],
+      "aliases": [
+        "libdmet2 model",
+        "libDMET2 Hubbard",
+        "libdmet2 finite_graph"
+      ]
+    },
+    "LibDMET2 Periodic DMET Workflow": {
+      "summary": "Prepare and review restricted periodic HF IAO+PAO subspaces before native libdmet2 RDMET.",
+      "sections": [
+        {
+          "heading": "Preparation And Approval",
+          "items": [
+            "Periodic solver.name=dmet with embedding.enabled=true, embedding.provider=libdmet2 and localization_method=iao_pao supports three-dimensional single_point jobs with an unsmeared restricted spin-zero HF reference. Prepare and review the complete IAO+PAO subspace before native RDMET. Require GDF, exxdiv=none, an unshifted gamma-centered k mesh, and FCI or CCSD. Report Hartree per unit cell.",
+            "Fragments must be disjoint and cover the complete IAO+PAO unit-cell space; each contains a valence IAO and uses global localized-orbital indices. Missing fragments or [] selects one complete-cell fragment. Accept only fragment_id, label and orbital_indices; reject malformed indices, overlap, partial coverage, weights, atom/site selectors and per-fragment solver overrides.",
+            "Bind normalized fragment membership, IDs and list order to the approved audit, source identity and artifact checksums. Changes require fresh preparation and review. Approval is never inferred from a provider selection or local JSON edits."
+          ]
+        },
+        {
+          "heading": "Numerical Evidence",
+          "items": [
+            "Single-fragment execution uses full-lattice correlation-potential fitting; multiple fragments use native embedding fitting and shared solver options. Gamma multiple-fragment calculations retain environment baths; only Gamma single-full-cell execution has zero environment bath orbitals.",
+            "fragment_results records membership, valence/PAO indices, embedding/bath dimensions, basis-rank evidence, impurity populations, solver details and DMET energy contributions. Check impurity population conservation and constant-plus-fragment energy reconstruction. Full embedding electron counts include bath orbitals and must not be summed as fragment populations.",
+            "Native multi-fragment density_fit_error is the last fragment diagnostic, not a global residual or convergence gate. Reject rank-deficient or nonorthonormal baths before impurity SCF, retain failure evidence and publish no DMET final energy. Never silently remove bath orbitals."
+          ]
+        },
+        {
+          "heading": "Installation And Unsupported Requests",
+          "items": [
+            "From a CAFES source checkout, build the optional user runtime with python tools/package_libdmet2_namespace.py --source-root PATH --output DIR against a separately obtained pinned upstream checkout. Install the returned cafes-libdmet2 wheel separately with pip install --no-deps on each execution host. CAFES release/offline payloads exclude upstream libDMET/libDMET2 sources and runtime wheels. The repository builder is not an installed pyscf_agent module.",
+            "The wheel records License-Expression: GPL-3.0-only and preserves upstream source provenance, license text and per-file copyright/license notices; namespace rewriting does not change upstream licensing. The true libdmet2 namespace coexists with legacy libdmet without aliases or source modification. Never fall back to libdmet.",
+            "Serialize numerical execution in one interpreter and isolate scratch directories; use separate workers for concurrency. Namespace migration changes installed source identity, so earlier subspace audits and approvals require fresh preparation and review.",
+            "Reject frozen cores, active-space truncation, orbital processing, custom interactions, UHF/DFT references, DMRG impurities, molecular DMET and automatic restart. Native checkpoint artifacts are diagnostic only. Model density-continuation settings and model solver options do not apply to this periodic route; periodic beta does not authorize reference-HF smearing."
+          ]
+        },
+        {
+          "heading": "Web Review Boundary",
+          "items": [
+            "The Calculation Assistant exposes periodic DMET controls and ordered fragments. Subspace approval retains the reviewed artifact identities and checksums. Editing the HF reference, localization or fragment partition invalidates approval and requires fresh preparation/review. Form selection never approves a subspace. Periodic Planner scans remain unsupported."
+          ]
+        }
+      ],
+      "aliases": [
+        "libdmet2 periodic",
+        "periodic RDMET",
+        "libDMET2 IAO PAO"
       ]
     }
   }

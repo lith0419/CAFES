@@ -10,12 +10,14 @@ from unittest import mock
 import numpy as np
 
 from pyscf_agent.providers.libdmet import libdmet_availability
+from tests.pyscf_agent.libdmet_fixture import LegacyLibDmetTestCase
 from pyscf_agent.providers.libdmet.dmet import _solver, normalize_dmet_options
 
 
 @unittest.skipUnless(libdmet_availability()['available'], 'libDMET is optional')
-class CCSDImpuritySCFTests(unittest.TestCase):
+class CCSDImpuritySCFTests(LegacyLibDmetTestCase):
     def setUp(self):
+        super().setUp()
         from libdmet.dmet import Hubbard
         from libdmet.system.integral import Integral
         from libdmet.utils import logger

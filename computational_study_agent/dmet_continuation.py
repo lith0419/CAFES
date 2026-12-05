@@ -68,6 +68,8 @@ def resolve_dmet_density(case, study_state):
         'path': artifact['path'],
         'sha256': artifact['sha256'],
     }
+    if 'allow_beta_change' in source:
+        resolved['allow_beta_change'] = source['allow_beta_change']
     try:
         resolved = normalize_density_source(resolved)
     except ValueError as exc:

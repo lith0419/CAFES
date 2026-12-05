@@ -4,7 +4,7 @@ import json
 import re
 from typing import Any, Dict, Optional
 
-from ..registry.platform import normalize_molecular_method
+from ..registry.platform import molecular_method_request_variant, normalize_molecular_method
 from ..contracts import (
     BASIS_SET_PATTERN,
     COMMON_XC_FUNCTIONALS,
@@ -223,17 +223,17 @@ def parse_user_request(user_request: str) -> Dict[str, Any]:
             parsed['method'] = 'dft'
     elif isinstance(parsed.get('method'), str):
         explicit_method = parsed['method'].strip().lower()
-        if explicit_method in ('rhf', 'uhf'):
-            parsed['method'] = 'hf'
-            parsed['restricted'] = explicit_method == 'rhf'
+        variant = molecular_method_request_variant(explicit_method)
+        if variant:
+            parsed.update(variant)
         else:
             parsed['method'] = _normalize_method_name(parsed['method'])
 
     if parsed.get('method') == 'hf':
         if re.search(r'\buhf\b', lower):
-            parsed['restricted'] = False
+            parsed.update(molecular_method_request_variant('uhf'))
         elif re.search(r'\brhf\b', lower):
-            parsed['restricted'] = True
+            parsed.update(molecular_method_request_variant('rhf'))
 
     if parsed.get('task_type') == 'model_hamiltonian' and 'solver' not in parsed:
         method_as_solver = _normalize_method_name(parsed.get('method'))

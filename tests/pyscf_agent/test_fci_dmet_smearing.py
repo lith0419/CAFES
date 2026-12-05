@@ -7,6 +7,7 @@ from unittest import mock
 from pyscf_agent.providers.libdmet import libdmet_availability, normalize_dmet_options
 from pyscf_agent.providers.libdmet import dmet as adapter
 from pyscf_agent.backend.model_hamiltonian.solver import run_model_hamiltonian_solver
+from tests.pyscf_agent.libdmet_fixture import LegacyLibDmetTestCase
 from tests.pyscf_agent.test_noninteracting_v_bath import model
 
 class FciSmearingContractTests(unittest.TestCase):
@@ -28,7 +29,7 @@ class FciSmearingContractTests(unittest.TestCase):
             normalize_dmet_options({'impurity_solver':'fci','impurity_solver_options':{'smearing':'sometimes'}})
 
 @unittest.skipUnless(libdmet_availability()['available'],'libDMET unavailable')
-class FciSmearingExecutionTests(unittest.TestCase):
+class FciSmearingExecutionTests(LegacyLibDmetTestCase):
     def test_beta_reaches_three_stages_with_nonzero_v(self):
         from libdmet.dmet import Hubbard as dmet
         from libdmet.routine import slater

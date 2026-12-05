@@ -33,6 +33,7 @@ class StudySpec:
     study_workflow: Dict[str, Any] = field(default_factory=dict)
     quality_gates: Dict[str, Any] = field(default_factory=dict)
     grid_refinement: Dict[str, Any] = field(default_factory=dict)
+    lattice_size_convergence: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
         self.system_type = normalize_system_type(self.system_type)
@@ -75,10 +76,13 @@ class StudySpec:
             study_workflow=copy.deepcopy(payload.get('study_workflow') or {}),
             quality_gates=copy.deepcopy(payload.get('quality_gates') or {}),
             grid_refinement=copy.deepcopy(payload.get('grid_refinement', {})),
+            lattice_size_convergence=copy.deepcopy(payload.get('lattice_size_convergence', {})),
         )
 
     def to_dict(self) -> Dict[str, Any]:
         payload = asdict(self)
+        if not self.lattice_size_convergence:
+            payload.pop('lattice_size_convergence')
         payload['schema'] = STUDY_SPEC_SCHEMA
         return payload
 
@@ -91,6 +95,7 @@ class StudyCase:
     variables: Dict[str, Any] = field(default_factory=dict)
     operations: List[Dict[str, Any]] = field(default_factory=list)
     model_spec: Dict[str, Any] = field(default_factory=dict)
+    prepared_task: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, payload: Dict[str, Any]) -> 'StudyCase':
@@ -103,6 +108,7 @@ class StudyCase:
             variables=copy.deepcopy(payload.get('variables') or {}),
             operations=copy.deepcopy(payload.get('operations') or []),
             model_spec=copy.deepcopy(payload.get('model_spec') or {}),
+            prepared_task=copy.deepcopy(payload.get('prepared_task') or {}),
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -129,6 +135,7 @@ class StudyPlan:
     gate_provenance: Dict[str, Any] = field(default_factory=dict)
     gate_decisions: List[Dict[str, Any]] = field(default_factory=list)
     lifecycle: Dict[str, Any] = field(default_factory=dict)
+    lattice_size_convergence: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.lifecycle = ensure_lifecycle(
@@ -165,10 +172,13 @@ class StudyPlan:
             gate_provenance=copy.deepcopy(payload.get('gate_provenance') or {}),
             gate_decisions=copy.deepcopy(payload.get('gate_decisions') or []),
             lifecycle=copy.deepcopy(payload.get('lifecycle') or {}),
+            lattice_size_convergence=copy.deepcopy(payload.get('lattice_size_convergence', {})),
         )
 
     def to_dict(self) -> Dict[str, Any]:
         payload = asdict(self)
+        if not self.lattice_size_convergence:
+            payload.pop('lattice_size_convergence')
         payload['schema'] = STUDY_PLAN_SCHEMA
         payload['cases'] = [case.to_dict() for case in self.cases]
         return payload
@@ -198,6 +208,7 @@ class StudyReport:
     adaptive: Optional[Dict[str, Any]] = None
     postprocessing: Optional[Dict[str, Any]] = None
     schema: str = STUDY_REPORT_SCHEMA
+    lattice_size_convergence: Dict[str, Any] = field(default_factory=dict)
     _extra_fields: Dict[str, Any] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -217,6 +228,8 @@ class StudyReport:
 
     def to_dict(self) -> Dict[str, Any]:
         payload = asdict(self)
+        if not self.lattice_size_convergence:
+            payload.pop('lattice_size_convergence')
         extra_fields = payload.pop('_extra_fields')
         # Additive v1 fields remain at their original top-level keys. Declared
         # fields always reflect the current object, including caller edits.

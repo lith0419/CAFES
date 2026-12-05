@@ -27,6 +27,11 @@ def dmet_scf_recovery(
         return None
     if not configuration['impurity_scf_diis']:
         return None
+    return impurity_diis_recovery_proposal()
+
+
+def impurity_diis_recovery_proposal() -> Dict[str, Any]:
+    """Provider-independent review action after a verified impurity DIIS failure."""
     return {
         'schema': 'pyscf-agent.dmet-recovery-recommendation.v1',
         'status': 'review_required',
@@ -56,11 +61,14 @@ def dmet_task_recovery(
     if str(name or '').strip().lower() != 'dmet':
         return None
     options = (solver.get('options') or {}) if isinstance(solver, Mapping) else {}
+    classify = dmet_scf_recovery
+    if (task.get('embedding') or {}).get('provider') == 'libdmet2':
+        from ..libdmet2.recovery import dmet_scf_recovery as classify
     for error in reversed(task_report.get('errors') or []):
         if not isinstance(error, Mapping) or error.get('stage') != 'execution':
             continue
         details = error.get('details') or {}
-        return dmet_scf_recovery(
+        return classify(
             options, exception_type=error.get('exception_type') or '',
             traceback_text=details.get('traceback') or '',
         )

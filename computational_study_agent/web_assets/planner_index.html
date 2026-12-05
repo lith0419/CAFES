@@ -17,26 +17,12 @@
       <div class="top-actions">
         <a class="link-button secondary" href="/">Single Calculation</a>
         <button id="top-open-model-builder" type="button" class="secondary">Model Builder</button>
+        <a class="link-button secondary" href="/wiki/">Wiki</a>
       </div>
     </header>
 
     <section class="layout">
       <div class="stack">
-        <div class="panel stack">
-          <h2 class="section-title">Saved Studies</h2>
-          <label>Report examples <select id="report-example-select" aria-label="Report example"><option value="">Loading examples…</option></select></label>
-          <button id="open-report-example" type="button" class="secondary" disabled>Open Example</button>
-          <p id="report-example-status" class="hint" role="status">Open saved results and figures without submitting calculations.</p>
-          <label>Study ID <input id="saved-study-id" type="text" autocomplete="off" placeholder="Paste a Study ID from Codex"></label>
-          <div class="top-actions">
-            <button id="open-saved-study" type="button">Open Study</button>
-            <button id="refresh-saved-studies" type="button" class="secondary">List Studies</button>
-            <button id="refresh-saved-study" type="button" class="secondary" disabled>Refresh Status</button>
-            <button id="collect-saved-study" type="button" class="secondary" disabled>Collect Results</button>
-          </div>
-          <label>Saved in this work directory <select id="saved-study-list"><option value="">Select a Study</option></select></label>
-          <p id="saved-study-status" class="hint" role="status">Open an existing Study to view its plan, review decisions and results.</p>
-        </div>
         <div class="panel stack">
           <div>
             <label class="inline-field">
@@ -172,19 +158,27 @@
                 </select>
               </label>
             </div>
-            <fieldset id="planner-grid-refinement" class="stack">
-              <legend>Automatic Parameter Grid Refinement</legend>
-              <label><input id="grid-refinement-enabled" type="checkbox"> Add points automatically where the results need finer sampling</label>
+            <fieldset id="planner-lattice-size-scan" class="stack" aria-labelledby="lattice-scan-label">
+              <label id="lattice-scan-label"><input id="lattice-scan-expanded" type="checkbox" aria-controls="lattice-scan-controls"> Lattice Size Scan</label>
+              <div id="lattice-scan-controls" class="stack hidden">
+                <div class="mode-grid">
+                  <label>Lx values <input id="lattice-scan-Lx" type="text" placeholder="2" aria-label="Lx scan values"></label>
+                  <label>Ly values <input id="lattice-scan-Ly" type="text" placeholder="2, 4, 6, 8" aria-label="Ly scan values"></label>
+                </div>
+              </div>
+            </fieldset>
+            <fieldset id="planner-grid-refinement" class="stack" aria-labelledby="grid-refinement-label">
+              <label id="grid-refinement-label"><input id="grid-refinement-enabled" type="checkbox" aria-controls="grid-refinement-controls"> Adaptive Refinement</label>
               <div id="grid-refinement-controls" class="stack hidden">
                 <div class="mode-grid">
-                  <label>First parameter <select id="grid-axis-1"><option value="U">U</option><option value="V">V</option><option value="t">t</option><option value="epsilon">epsilon</option></select></label>
-                  <label>Second parameter (optional) <select id="grid-axis-2"><option value="">None</option><option value="U">U</option><option value="V">V</option><option value="t">t</option><option value="epsilon">epsilon</option></select></label>
-                  <label>Minimum spacing, first parameter <input id="grid-spacing-1" type="number" min="0" step="any" value="0.0001"></label>
-                  <label>Minimum spacing, second parameter <input id="grid-spacing-2" type="number" min="0" step="any" value="0.0001"></label>
-                  <label>Maximum interval, first parameter (optional) <input id="grid-width-1" type="number" min="0" step="any"></label>
-                  <label>Maximum interval, second parameter (optional) <input id="grid-width-2" type="number" min="0" step="any"></label>
-                  <label>Maximum new calculation points <input id="grid-max-points" type="number" min="1" step="1" value="64"></label>
-                  <label>Maximum refinement levels <input id="grid-max-rounds" type="number" min="1" step="1" value="4"></label>
+                  <label>Parameter 1 <select id="grid-axis-1"><option value="U">U</option><option value="V">V</option><option value="t">t</option><option value="epsilon">epsilon</option></select></label>
+                  <label>Parameter 2 <select id="grid-axis-2"><option value="">None</option><option value="U">U</option><option value="V">V</option><option value="t">t</option><option value="epsilon">epsilon</option></select></label>
+                  <label>Min spacing · P1 <input id="grid-spacing-1" type="number" min="0" step="any" value="0.0001"></label>
+                  <label>Min spacing · P2 <input id="grid-spacing-2" type="number" min="0" step="any" value="0.0001"></label>
+                  <label>Max interval · P1 <input id="grid-width-1" type="number" min="0" step="any" placeholder="Optional"></label>
+                  <label>Max interval · P2 <input id="grid-width-2" type="number" min="0" step="any" placeholder="Optional"></label>
+                  <label>Max new points <input id="grid-max-points" type="number" min="1" step="1" value="64"></label>
+                  <label>Max levels <input id="grid-max-rounds" type="number" min="1" step="1" value="4"></label>
                 </div>
                 <div class="table-wrap"><table><thead><tr><th>Quantity</th><th>Absolute tolerance</th></tr></thead><tbody>
 <tr><td><label><input id="grid-metric-energy_per_site" type="checkbox"> Energy per site</label></td><td><input id="grid-atol-energy_per_site" aria-label="Energy per site absolute tolerance" type="number" min="0" step="any" value="0.001"></td></tr>
@@ -199,6 +193,10 @@
             <div id="planner-dmet-controls" class="model-solver-controls stack hidden">
               <h3 class="section-title">DMET Configuration</h3>
               <div class="mode-grid">
+                <label>
+                  DMET Provider
+                  <select id="planner-dmet-provider">__DMET_PROVIDER_OPTIONS__</select>
+                </label>
                 <label>
                   Representation
                   <select id="planner-dmet-execution-mode">
@@ -243,14 +241,16 @@
                 <label id="planner-dmet-block2-preset-control" class="hidden">
                   DMRG Preset
                   <select id="planner-dmet-block2-preset">
+                    <option value="">Solver default</option>
                     <option value="screening">Screening</option>
-                    <option value="balanced" selected>Balanced</option>
+                    <option value="balanced">Balanced</option>
                     <option value="high_accuracy">High accuracy</option>
                   </select>
                 </label>
                 <label id="planner-dmet-block2-ordering-control" class="hidden">
                   DMRG Orbital Ordering
                   <select id="planner-dmet-block2-ordering">
+                    <option value="">Solver default</option>
                     <option value="canonical">Canonical</option>
                     <option value="fiedler">Fiedler</option>
                   </select>
@@ -269,20 +269,32 @@
                   </select>
                 </label>
                 <label id="planner-dmet-ccsd-beta-control" class="hidden">
-                  CCSD / DMET β
-                  <input id="planner-dmet-ccsd-beta" type="number" min="0" step="any" placeholder="1000 (default)" disabled>
+                  DMET β (optional)
+                  <input id="planner-dmet-ccsd-beta" type="number" min="0" step="any" placeholder="Solver default" disabled>
                 </label>
                 <label>
                   Maximum Iterations
-                  <input id="planner-dmet-max-iterations" type="number" min="1" step="1" value="50">
+                  <input id="planner-dmet-max-iterations" type="number" min="1" step="1">
+                </label>
+                <label>Mixing
+                  <input id="planner-dmet-mixing" type="number" min="0" max="1" step="0.1">
+                </label>
+                <label>Seed Bias
+                  <input id="planner-dmet-seed-bias" type="number" min="0" step="0.05">
+                </label>
+                <label>Bath Policy
+                  <select id="planner-dmet-bath-policy">
+                    <option value="native">Native</option>
+                    <option value="max">Max</option>
+                  </select>
                 </label>
                 <label>
                   Energy Tolerance
-                  <input id="planner-dmet-energy-tolerance" type="number" min="1e-12" step="1e-6" value="1e-6">
+                  <input id="planner-dmet-energy-tolerance" type="number" min="1e-12" step="1e-6">
                 </label>
                 <label>
                   1RDM Tolerance
-                  <input id="planner-dmet-density-tolerance" type="number" min="1e-12" step="1e-5" value="1e-4">
+                  <input id="planner-dmet-density-tolerance" type="number" min="1e-12" step="1e-5">
                 </label>
               </div>
             </div>
@@ -320,6 +332,25 @@
           <div id="draft-status" class="status"></div>
         </div>
 
+        <details id="saved-studies-panel" class="panel saved-studies">
+          <summary>Open a saved Study or example</summary>
+          <div class="stack">
+            <div class="open-row">
+              <select id="saved-study-select" aria-label="Saved Study or report example">
+                <option value="">Select a saved Study or example</option>
+                <optgroup id="report-example-group" label="Report examples"></optgroup>
+                <optgroup id="saved-study-group" label="Saved in this work directory"></optgroup>
+              </select>
+              <button id="open-selected-study" type="button" disabled>Open</button>
+            </div>
+            <div class="open-row">
+              <input id="saved-study-id" type="text" autocomplete="off" aria-label="Study ID" placeholder="Study ID from the page URL or from Codex/MCP">
+              <button id="open-saved-study" type="button" class="secondary">Open by ID</button>
+            </div>
+            <p id="saved-study-status" class="hint" role="status"></p>
+          </div>
+        </details>
+
       </div>
 
       <div class="stack">
@@ -332,6 +363,8 @@
             <button id="build-plan" type="button">Build Plan</button>
             <button id="run-study" type="button">Run Plan</button>
             <button id="stop-saved-study" type="button" class="secondary stop-calculation" disabled>Stop Calculation</button>
+            <button id="refresh-saved-study" type="button" class="secondary" disabled>Refresh Status</button>
+            <button id="collect-saved-study" type="button" class="secondary" disabled>Collect Results</button>
           </div>
           <div id="run-status" class="status"></div>
           <div id="plan-summary" class="cards"></div>
@@ -417,8 +450,11 @@
           <div id="report-summary" class="empty">No run yet.</div>
           <div class="button-row">
             <button id="analyze-study-results" type="button" class="secondary">Analyze Results</button>
+            <button id="extract-study-wiki-candidates" type="button" class="secondary" hidden>Extract and Stage Wiki Candidates</button>
           </div>
           <div id="analysis-status" class="status"></div>
+          <div id="study-wiki-extraction-status" class="status" role="status" aria-live="polite"></div>
+          <div id="study-wiki-extraction-links"></div>
           <div id="study-result-analysis" class="empty analysis-box">Run first.</div>
         </div>
       </div>
@@ -431,6 +467,7 @@
     const DEFAULT_WORK_DIR = __DEFAULT_WORK_DIR__;
     const LLM_CONFIGURED = __LLM_CONFIGURED__;
     const ADAPTIVE_INITIAL_SCAN_STRATEGIES = __ADAPTIVE_INITIAL_SCAN_STRATEGIES__;
+    const DMET_UI_CONTRACT = __DMET_UI_CONTRACT__;
     let currentPlan = null;
     let currentReport = null;
     let currentAdaptivePreview = null;

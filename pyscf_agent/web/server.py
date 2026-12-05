@@ -41,6 +41,7 @@ from pyscf_agent.web.api import (
     handle_run_submit_request,
 )
 from pyscf_agent.web.ui import build_index_html
+from pyscf_agent.web.wiki_api import handle_wiki_request
 from computational_study_agent.web_api import (
     handle_saved_study_request,
     handle_example_study_request,
@@ -271,6 +272,11 @@ class AgentWebHandler(BaseHTTPRequestHandler):
             body = build_study_index_html(work_dir=self.study_work_dir).encode('utf-8')
             self._write_response(HTTPStatus.OK, {'Content-Type': 'text/html; charset=utf-8'}, body)
             return
+        if path in ('/wiki', '/wiki/'):
+            from pyscf_agent.web.wiki_ui import render_wiki_page
+            self._write_response(HTTPStatus.OK, {'Content-Type': 'text/html; charset=utf-8'},
+                                 render_wiki_page().encode('utf-8'))
+            return
         if path in ('/task-monitor', '/task-monitor/'):
             from pyscf_agent.task_monitor import task_monitor_html
             self._write_response(HTTPStatus.OK, {'Content-Type': 'text/html; charset=utf-8'},
@@ -290,6 +296,19 @@ class AgentWebHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         content_length = int(self.headers.get('Content-Length', '0'))
         request_body = self.rfile.read(content_length)
+        if path.startswith('/api/wiki/'):
+            origin = self.headers.get('Origin')
+            if (self.headers.get('Sec-Fetch-Site') == 'cross-site' or
+                    (origin and (urlparse(origin).scheme not in ('http', 'https')
+                                 or urlparse(origin).netloc != self.headers.get('Host')))):
+                self._write_response(HTTPStatus.FORBIDDEN, {'Content-Type': 'application/json'},
+                                     b'{"error":"Wiki requests must originate from this application"}')
+                return
+            status, headers, body = handle_wiki_request(
+                request_body, action=path[len('/api/wiki/'):], llm_request_builder=llm_request_builder,
+            )
+            self._write_response(status, headers, body)
+            return
         if path.startswith('/api/study-') and self.study_work_dir:
             try:
                 payload = json.loads(request_body)

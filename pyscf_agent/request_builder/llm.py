@@ -340,7 +340,8 @@ def _result_analysis_prompt(locale: str) -> str:
     if normalize_locale(locale) == 'en':
         prompt = '''
 You are writing a formal result analysis for a PySCF agent run.
-Reply in English, professional, concise, and grounded only in the provided execution result.
+Reply in English, professional, concise, and grounded in the provided execution result.
+When the payload contains `wiki_evidence`, use it only to interpret the results and to propose next steps; take every number and observation from the execution result, and name the wiki rule a recommendation follows.
 
 Output requirements:
 - Use the following section titles exactly once when applicable:

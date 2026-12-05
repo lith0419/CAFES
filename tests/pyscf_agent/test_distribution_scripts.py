@@ -216,6 +216,9 @@ class DistributionScriptTests(unittest.TestCase):
             script = root / 'distribution' / 'package.sh'
             script.parent.mkdir()
             script.write_bytes((self.repo_root / 'distribution' / 'package.sh').read_bytes())
+            (script.parent / 'check_optional_payloads.py').write_bytes(
+                (self.repo_root / 'distribution' / 'check_optional_payloads.py').read_bytes()
+            )
             (root / 'pyproject.toml').write_text('version = "0.0.0"\n')
             excluded = (
                 'datasets/QM9_CCSD_upload/dataset.h5',

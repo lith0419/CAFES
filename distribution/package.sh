@@ -10,6 +10,7 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUTPUT_DIR="$ROOT_DIR/dist"
 PACKAGE_NAME=""
 INCLUDE_RUNS=0
+PYTHON_COMMAND="${PYTHON:-python3}"
 
 usage() {
   cat <<'EOF'
@@ -162,6 +163,11 @@ echo "[package] staging current working tree"
 # Keep the private root-level environment out of the source snapshot.
 rm -f -- "$STAGING_ROOT/llm.env"
 
+# The optional runtimes are user-built dependencies, not CAFES payloads.
+# Check staging so ordinary dist/build exclusions remain effective. Refuse
+# unexpected vendored sources or renamed wheels before publishing an archive.
+"$PYTHON_COMMAND" "$SCRIPT_DIR/check_optional_payloads.py" "$STAGING_ROOT"
+
 cat > "$STAGING_ROOT/DISTRIBUTION_MANIFEST.txt" <<EOF
 Package: pyscf-agent
 Version: $VERSION
@@ -171,6 +177,7 @@ Working tree: $TREE_STATE
 Distribution type: source snapshot
 Python requirement: >=3.10
 Runs included: $([[ "$INCLUDE_RUNS" -eq 1 ]] && printf 'yes' || printf 'no')
+Optional libDMET/libdmet2 runtime payloads: excluded
 
 This archive was built from the current working tree. Local caches, virtual
 environments, Git metadata, build outputs, and private Slurm configuration were

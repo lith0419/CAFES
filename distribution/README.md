@@ -1,24 +1,66 @@
 # CAFES Distribution
 
-CAFES has three distinct distribution products:
+Run the build commands from the repository root. Artifacts go to `dist/` by
+default. Install the build frontend for wheels, sdists, and offline bundles.
 
-- `python -m build` creates the formal Python wheel and sdist release.
-- `package.sh` creates a timestamped source snapshot of the current working
-  tree for research and development transfer; it is not a Python sdist.
-  Local QM9 numerical upload packages and manuscript material under
-  `docs/si/` and `manuscript/` are excluded.
-- `offline/package.sh` creates a self-contained Linux x86_64 HPC bundle from a
-  fully pinned, version-specific target-platform lock.
-- `offline/install.sh` is the installer template copied into that bundle as
-  `install_offline.sh`; it verifies all wheel hashes before installation.
-- `offline/requirements-linux-x86_64.in` records intentional direct inputs;
-  `offline/generate-locks.sh` resolves the complete Python-version locks.
+```sh
+python -m pip install 'build>=1.2,<2'
+```
 
-Verified wheel-only locks currently cover CPython 3.10-3.14. Python 3.10-3.13
-target manylinux2014/glibc 2.17+, while Python 3.14 targets glibc 2.28+ because
-current h5py wheels no longer support the older baseline. Python 3.15 remains a
-readiness target until its required scientific wheels are published.
+| Product | Command | Purpose |
+| --- | --- | --- |
+| Python wheel and sdist | `python -m build` | Formal Python release, installable without a checkout |
+| Source snapshot | `./distribution/package.sh` | Timestamped copy of the working tree for research transfer |
+| Offline bundle | [Build an offline bundle](#offline-bundles) | Source snapshot, CAFES wheel, and pinned Linux x86_64 dependency wheels |
 
-See [Verification and distribution](../docs/guides/verification-and-distribution.md)
-and [Installation](../docs/guides/installation.md) for commands and supported
-platform boundaries.
+Source snapshots and offline bundles omit private configuration, Git metadata,
+environments, caches, build outputs, local QM9 upload packages, and manuscript
+material (`docs/si/`, `manuscript/`). Run data are omitted by default.
+
+## Offline bundles
+
+Build on a machine with internet access. Set `--python-version` to match the
+target host's CPython version.
+
+```sh
+./distribution/offline/package.sh --python-version 3.10
+```
+
+The bundle's `install_offline.sh` verifies all wheel hashes before installing.
+See the [target-host installation steps](../docs/guides/installation.md#offline-linux-bundles).
+
+### Regenerating locks
+
+The input file is `offline/requirements-linux-x86_64.in`. Regenerate the locks
+for CPython 3.10–3.14 with these commands.
+
+```sh
+python -m pip install 'uv>=0.8,<1'
+./distribution/offline/generate-locks.sh
+```
+
+The minimum glibc version is 2.17 for Python 3.10–3.13 and 2.28 for Python 3.14.
+Passing `--python-version 3.15` to the lock generator runs a readiness check.
+
+## Optional runtimes are not distributed
+
+libDMET, libDMET2 and user-built `cafes-libdmet2` wheels must not be included in
+the CAFES wheel, sdist, source snapshot or offline bundle; only the CAFES
+adapters, examples and documentation are. Users build the wheel themselves with
+[`tools/package_libdmet2_namespace.py`](../tools/package_libdmet2_namespace.py),
+as described in the [libDMET2 guide](../docs/guides/libdmet2.md).
+
+The packaging scripts enforce this: they check the staged source, the
+requirements, the downloaded or built wheels and the final wheelhouse, and stop
+with an error (without deleting user files) if a runtime payload is found,
+including renamed wheels. Check a formal release before publishing:
+
+```sh
+python distribution/check_optional_payloads.py dist/pyscf_agent-*.whl dist/pyscf_agent-*.tar.gz
+```
+
+The check accepts wheels, source archives, staged source trees and wheelhouse
+directories, and builds or installs nothing.
+
+See the [verification guide](../docs/guides/verification-and-distribution.md)
+for tests and scientific benchmarks.

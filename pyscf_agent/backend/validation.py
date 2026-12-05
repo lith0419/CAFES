@@ -229,6 +229,12 @@ def _validate_embedding_spec(task_spec: TaskSpec) -> List[Dict[str, Any]]:
     embedding = task_spec.embedding
     if not embedding.enabled:
         return errors
+    if embedding.provider == 'libdmet2' and task_spec.task_type not in ('periodic', 'model_hamiltonian'):
+        errors.append(_make_error(
+            'validation',
+            'libdmet2_requires_embedding_task',
+            'The libDMET2 provider requires a supported periodic or model_hamiltonian DMET task.',
+        ))
     registry = default_registry()
     if not registry.capability_is_allowed(
         embedding.provider, namespace='embedding.backend'
@@ -606,9 +612,19 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
     errors = []
     solver_name = str(task_spec.solver.name or '').strip().lower().replace('-', '_')
     options = task_spec.solver.options if isinstance(task_spec.solver.options, dict) else {}
+    if task_spec.embedding.provider == 'libdmet2' and solver_name != 'dmet':
+        return [_make_error('validation', 'unsupported_libdmet2_model_solver',
+                            'embedding.provider=libdmet2 requires model solver=dmet.')]
     if options.get('restart_geometry_policy') == 'transport':
         errors.append(_make_error('validation', 'invalid_mps_transport',
                                   'Geometry MPS transport requires molecular CASSCF.'))
+    if solver_name == 'kuhf':
+        from .model_hamiltonian.kuhf import prepare_kuhf_model
+
+        try:
+            prepare_kuhf_model(model_spec, options)
+        except (TypeError, ValueError) as exc:
+            errors.append(_make_error('validation', 'invalid_kuhf_model_request', str(exc)))
     if solver_name == 'block2_dmrg':
         from ..providers.block2.config import normalize_block2_options
         try:
@@ -616,7 +632,14 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
         except (TypeError, ValueError) as exc:
             errors.append(_make_error('validation', 'invalid_block2_options', str(exc)))
     if solver_name == 'dmet':
-        from ..providers.libdmet import validate_dmet_model_request  # pylint: disable=import-outside-toplevel
+        provider = task_spec.embedding.provider
+        if provider == 'libdmet2':
+            from ..providers.libdmet2.model_contracts import validate_model_dmet_request as validate_dmet_model_request
+        elif provider == 'libdmet':
+            from ..providers.libdmet import validate_dmet_model_request  # pylint: disable=import-outside-toplevel
+        else:
+            return [_make_error('validation', 'unsupported_model_dmet_provider',
+                                'Model DMET requires embedding.provider=libdmet or libdmet2.')]
 
         request_errors, _configuration = validate_dmet_model_request(model_spec, options)
         errors.extend(
@@ -624,7 +647,7 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
                 'validation',
                 'invalid_dmet_model_request',
                 message,
-                details={'solver': 'dmet'},
+                details={'solver': 'dmet', 'provider': provider},
             )
             for message in request_errors
         )

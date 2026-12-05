@@ -45,10 +45,26 @@ validation remain the execution authority.
 | Structured PBC I/O | `implemented` for task, input/effective normalized cells, SeeK-path transformation audit, numerics, orbital spectrum, SCF, and band-path artifacts |
 | Periodic G0W0 | `implemented` as an optional restricted fcDMFT single-task provider with registered self-energy artifacts and no fabricated total energy |
 | Periodic HF+DMFT/GW+DMFT | `implemented` as optional approval-gated fcDMFT single-task workflows; physical baselines and Planner routing remain roadmap |
+| Periodic DMET | `implemented` as optional `libdmet2` restricted-HF single-task workflow with GDF, exxdiv=none, an unshifted gamma-centered mesh, approved disjoint fragments covering the complete IAO+PAO unit cell, each with a valence IAO, and FCI/CCSD impurities |
 | Periodic MP2/CC | `roadmap` |
 
 ## Implemented Contract
 
+- Periodic DMET uses `solver.name=dmet`, `embedding.provider=libdmet2`,
+  `embedding.localization_method=iao_pao` and PAOs. First prepare the subspace
+  audit, then review and approve it for execution. Artifact checksums and
+  installed source identity bind approval, together with the ordered partition
+  of global localized-orbital indices. Omitted fragments default to one full
+  cell. Explicit fragments must be nonoverlapping, cover all IAO/PAO orbitals,
+  and each contain a valence IAO. Single-fragment execution uses full-lattice
+  fitting; multiple fragments use native embedding fitting and retain baths at
+  Gamma. Partition changes require new preparation and review; migration to the independent
+  `libdmet2` namespace requires fresh preparation and review. This package
+  coexists with legacy `libdmet` in one interpreter, with serial numerical
+  execution and isolated scratch directories. Report converged DMET energy
+  in Hartree per cell. UHF/DFT references, frozen cores, custom interactions,
+  molecular DMET, checkpoint continuation and periodic Planner scans remain
+  outside this provider contract.
 - Do not convert a periodic user request into molecular `atom` input.
 - Use `task_type: periodic` with nested structure, basis/pseudopotential,
   k-point, numerical-grid, density-fitting, exchange-divergence, and smearing

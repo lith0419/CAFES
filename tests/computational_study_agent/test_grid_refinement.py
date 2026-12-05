@@ -94,6 +94,15 @@ class GridRefinementTests(unittest.TestCase):
         self.assertLessEqual(len(executor.calls), 104)
         self.assertEqual(report.grid_refinement['status'], 'budget_exhausted')
 
+    def test_local_round_limit_keeps_last_round_edges_but_excludes_next_centers(self):
+        spec = grid_spec(['U', 'V'], max_new_points=200, max_rounds=4, max_local_round=3)
+        _, _, report, _ = self.run_grid(spec, lambda s: s['sites'][0]['U'] ** 2 + s['bonds'][0]['V'] ** 2)
+        rows = report.comparison_table
+        self.assertEqual(report.grid_refinement['status'], 'max_rounds_reached')
+        self.assertEqual(max(row['grid_round'] for row in rows), 3)
+        self.assertIn((3, '0.0 a.u.', '0.5 a.u.'), [(row['grid_round'], row['U'], row['V']) for row in rows])
+        self.assertFalse(any(row['U'] == '0.25 a.u.' and row['V'] == '0.25 a.u.' for row in rows))
+
     def test_bilinear_surface_probes_interior(self):
         _, executor, report, _ = self.run_grid(grid_spec(['U', 'V']),
             lambda s: s['sites'][0]['U'] * s['bonds'][0]['V'])

@@ -57,8 +57,8 @@ def normalize_policy(raw):
         raise ValueError('grid_refinement must be an object')
     if not raw:
         return {}
-    allowed = {'enabled', 'axes', 'metrics', 'max_new_points', 'max_rounds', 'min_spacing', 'max_interval',
-               'require_converged', 'convergence_retry'}
+    allowed = {'enabled', 'axes', 'metrics', 'max_new_points', 'max_rounds', 'max_local_round', 'min_spacing', 'max_interval',
+               'require_converged', 'convergence_retry', 'convergence_retries'}
     if set(raw) - allowed:
         raise ValueError('Unknown grid_refinement fields: ' + ', '.join(sorted(set(raw) - allowed)))
     enabled = raw.get('enabled', True)
@@ -75,6 +75,11 @@ def normalize_policy(raw):
         if not isinstance(raw['require_converged'], bool):
             raise ValueError('grid_refinement.require_converged must be a boolean')
         result['require_converged'] = raw['require_converged']
+    if 'convergence_retries' in raw:
+        from .retries import normalize_steps
+        if not result.get('require_converged') or 'convergence_retry' in raw:
+            raise ValueError('convergence_retries requires require_converged and excludes convergence_retry')
+        result['convergence_retries'] = normalize_steps(raw['convergence_retries'])
     if 'convergence_retry' in raw:
         retry = raw['convergence_retry']
         if not result.get('require_converged') or not isinstance(retry, dict) or not retry:
@@ -95,6 +100,11 @@ def normalize_policy(raw):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError('grid_refinement.' + name + ' must be a positive integer')
         result[name] = value
+    if 'max_local_round' in raw:
+        limit = raw['max_local_round']
+        if len(axes) != 2 or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= result['max_rounds']:
+            raise ValueError('grid_refinement.max_local_round requires two axes and an integer from 1 to max_rounds')
+        result['max_local_round'] = limit
     for name, default in (('min_spacing', 1e-4), ('max_interval', None)):
         value = raw.get(name, {})
         if not isinstance(value, dict) or set(value) - set(axes):
@@ -132,12 +142,17 @@ def normalize_policy(raw):
 def validate_source(spec, policy):
     if not policy:
         return
+    if set(policy['axes']) & {'Lx', 'Ly'}:
+        raise ValueError('Lx/Ly are discrete lattice sizes; use a static size scan without automatic refinement')
     if spec.system_type != 'model_hamiltonian' or spec.study_mode not in ('static', 'static_scan'):
         raise ValueError('Grid refinement currently requires a static model-Hamiltonian Study with explicit solvers')
-    if policy.get('convergence_retry'):
+    if policy.get('convergence_retry') or policy.get('convergence_retries'):
         solver = spec.base_task.get('solver')
         if not isinstance(solver, dict) or solver.get('name') != 'dmet':
             raise ValueError('Grid convergence retries require a DMET solver')
+        if (any(s['initialization'] != 'keep' for s in policy.get('convergence_retries', []))
+                and (solver.get('options') or {}).get('reference_density_guess') not in ('af', 'cdw')):
+            raise ValueError('Neighbor/opposite grid retries require an AFM or CDW original seed')
     design = spec.case_design
     if design:
         if design.get('mode', 'grid') != 'grid' or design.get('overrides'):

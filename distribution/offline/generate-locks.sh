@@ -68,6 +68,8 @@ fi
   echo "[lock] missing shared input: $INPUT_FILE" >&2
   exit 2
 }
+PYTHON_COMMAND="${PYTHON:-python3}"
+"$PYTHON_COMMAND" "$SCRIPT_DIR/../check_optional_payloads.py" --requirements "$INPUT_FILE"
 
 for version in "${PYTHON_VERSIONS[@]}"; do
   if [[ ! "$version" =~ ^3\.(10|11|12|13|14|15)$ ]]; then
@@ -99,6 +101,8 @@ for version in "${PYTHON_VERSIONS[@]}"; do
     --no-annotate \
     --no-header \
     --output-file "$temporary"
+
+  "$PYTHON_COMMAND" "$SCRIPT_DIR/../check_optional_payloads.py" --requirements "$temporary"
 
   {
     echo "# Fully resolved for Linux x86_64, $platform_label, CPython $version."

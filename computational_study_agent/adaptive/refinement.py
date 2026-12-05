@@ -13,9 +13,12 @@ from pyscf_agent.backend.parsing import task_spec_from_partial
 
 from pyscf_agent.backend.active_space_probe import build_molecular_active_space_probe_request
 
+from .cas_continuation import chain_casscf_orbital_continuation
+from .path_diagnostics import SOLUTION_JUMP_KIND
 from .active_space_contracts import (
     active_space_contract_from_case_report,
     active_space_solver_contract_from_request,
+    apply_strong_post_cas_correction,
 )
 from .initial_scan import (
     DEFAULT_METHOD_POLICY as DEFAULT_METHOD_POLICY,
@@ -180,7 +183,17 @@ def _molecular_reference_label(request: Dict[str, Any], method: Any = None) -> s
     return 'automatic'
 
 
-def _configure_molecular_method_request(request: Dict[str, Any], method: str) -> Dict[str, Any]:
+def _strong_post_cas(adaptive_options: Optional[Dict[str, Any]]) -> Optional[str]:
+    policy = (adaptive_options or {}).get('molecular_method_policy')
+    return policy.get('strong_post_cas') if isinstance(policy, dict) else None
+
+
+def _configure_molecular_method_request(
+    request: Dict[str, Any],
+    method: str,
+    *,
+    strong_post_cas: Optional[str] = None,
+) -> Dict[str, Any]:
     """Apply method/reference compatibility rules to an adaptive molecular request."""
     method_name = str(method or '').strip().lower()
     request['method'] = method_name
@@ -200,7 +213,7 @@ def _configure_molecular_method_request(request: Dict[str, Any], method: str) ->
         # Adaptive diagnostics may use UHF/UMP2, but the executable CAS route is
         # spin adapted so open-shell cases use ROHF and can support SC-NEVPT2.
         request['restricted'] = True
-        sc_nevpt2.setdefault('enabled', False)
+        apply_strong_post_cas_correction(request, strong_post_cas)
     else:
         # A CAS eigensolver belongs to the CAS task only.  Keeping it on an
         # adaptively selected MP2/CC request misstates what actually ran and
@@ -239,7 +252,7 @@ def _molecular_recovery_request(
     adaptive_options: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     request = copy.deepcopy(case.request)
-    _configure_molecular_method_request(request, method)
+    _configure_molecular_method_request(request, method, strong_post_cas=_strong_post_cas(adaptive_options))
     request['analysis'] = {'outputs': _case_outputs_for_molecular_method(observables, method)}
     if method in CAS_METHODS:
         active_space = copy.deepcopy(active_space_candidate) if active_space_candidate else _active_space_candidate_from_case_or_decision(case, decision)
@@ -389,6 +402,7 @@ def _configure_active_space_solver_request(
         options.setdefault('preset', 'balanced')
         options.setdefault('save_mps', True)
         request['solver'] = {'name': 'block2_dmrg', 'options': options}
+        apply_strong_post_cas_correction(request, None)
         orbital_processing = adaptive_options.get('active_space_orbital_processing')
         if isinstance(orbital_processing, dict) and orbital_processing:
             request['orbital_processing'] = copy.deepcopy(orbital_processing)
@@ -493,7 +507,7 @@ def _build_molecular_refined_plan_from_decisions(
             or adaptive_options['molecular_method_policy']['weak']
         ).lower()
         request = copy.deepcopy(case.request)
-        _configure_molecular_method_request(request, method)
+        _configure_molecular_method_request(request, method, strong_post_cas=_strong_post_cas(adaptive_options))
         request['analysis'] = {'outputs': _case_outputs_for_molecular_method(original_outputs, method)}
         if method in CAS_METHODS:
             review_active_space = _casscf_review_active_space(selected_decision)
@@ -556,6 +570,10 @@ def _build_molecular_refined_plan_from_decisions(
             'tags': copy.deepcopy(selected_decision.get('tags') or []),
             'reasons': copy.deepcopy(selected_decision.get('reasons') or []),
         })
+    links = {link['target_case_id']: link for link in chain_casscf_orbital_continuation(refined_cases)}
+    for entry in decision_log:
+        if entry['case_id'] in links:
+            entry['orbital_continuation'] = copy.deepcopy(links[entry['case_id']])
     return {
         'cases': refined_cases,
         'decision_log': decision_log,
@@ -883,7 +901,7 @@ def build_casscf_active_space_review_from_probe(
             continue
         request = copy.deepcopy(target_case.request)
         method = str(request.get('method') or 'casscf').strip().lower()
-        _configure_molecular_method_request(request, method)
+        _configure_molecular_method_request(request, method, strong_post_cas=_strong_post_cas(adaptive_options))
         candidate['enabled'] = True
         candidate['selection_method'] = 'manual'
         candidate['approved'] = False
@@ -1568,6 +1586,10 @@ def build_path_window_restart_plans(
     for anomaly in anomalies:
         if not isinstance(anomaly, dict):
             continue
+        if anomaly.get('kind') == SOLUTION_JUMP_KIND:
+            # Propagating an SCF-reference 1RDM does not select between solutions
+            # of the same correlated method; those need orbital continuation.
+            continue
         window_case_ids = _ordered_path_window_case_ids(
             _path_window_case_ids(anomaly),
             cases_by_id,
@@ -2165,6 +2187,8 @@ def build_path_refinement_plan(
     for anomaly in anomalies:
         if not isinstance(anomaly, dict):
             continue
+        if anomaly.get('kind') == SOLUTION_JUMP_KIND:
+            continue  # same-method branch jump: orbital continuation, not method promotion
         window_case_ids = _ordered_path_window_case_ids(
             _path_window_case_ids(anomaly),
             cases_by_id,

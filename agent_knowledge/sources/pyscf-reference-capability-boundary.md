@@ -23,9 +23,18 @@ validation are the only execution authority.
   Bloch tight binding with band, DOS, filling, and Hamiltonian artifacts.
 - Optional libDMET ground-state DMET for Builder-defined single-band Hubbard
   finite clusters, including translated and explicit finite-graph fragments,
-  restricted or broken-symmetry UHF (`Sz=0`) references, FCI/CCSD/block2 DMRG
-  impurity solvers, bounded self-consistency, and structured result/history/numerical
+  restricted or broken-symmetry UHF references (finite-graph `Sz=0`; validated
+  nonzero spin in translated mode), FCI/CCSD/block2 DMRG impurity solvers, bounded self-consistency, and structured result/history/numerical
   artifacts.
+- Optional periodic `libdmet2` DMET from restricted spin-zero HF with GDF,
+  `exxdiv=none`, an unshifted gamma-centered k mesh, and approved disjoint
+  fragments covering the complete IAO+PAO unit cell, each with a valence IAO.
+  It uses FCI/CCSD impurities, reports Hartree per
+  cell, and checks outer and impurity convergence separately. The independent
+  `libdmet2` package can coexist with model-only `libdmet`. Changed installed
+  source identity invalidates earlier subspace approval; prepare and review
+  again after namespace migration. Automatic checkpoint continuation and
+  periodic Planner scans are not part of this single-task contract.
 - Static molecular/model scans and adaptive molecular scans, plan-scoped active-space approval, case-local
   recovery, result merge, restart-safe case checkpoints, plot-data artifacts,
   and explicit resource-review gates for expensive FCI/CAS or tensor-scaled
@@ -76,7 +85,8 @@ validation are the only execution authority.
 ## Roadmap Or Reference Only
 
 - Different-spin state averaging, unrestricted DMRG-CASSCF, transition-RDM or
-  direct-wavefunction root tracking, ab initio DMET including DMRG impurities, AFQMC,
+  direct-wavefunction root tracking, molecular DMET, periodic DMET with
+  UHF/DFT/DMRG impurities or frozen core, AFQMC,
   SHCI, MCPDFT,
   MRPT, and other external
   solver interfaces.

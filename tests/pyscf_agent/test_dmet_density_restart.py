@@ -20,6 +20,7 @@ from pyscf_agent.providers.libdmet.density_restart import (
 )
 from pyscf_agent.executors.ssh_slurm import _request_attachments
 from pyscf_agent.remote.rpc_cli import _materialize_attachments
+from tests.pyscf_agent.libdmet_fixture import LegacyLibDmetTestCase
 from tests.pyscf_agent.test_libdmet_dmet import _ring_spec
 
 
@@ -98,6 +99,35 @@ class DensityRestartTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Run ID'):
             load_density_seed(self.spec, self.config, np=np)
 
+    def test_beta_transfer_is_opt_in_and_keeps_other_checks(self):
+        self.config = configuration(self.spec, impurity_solver='fci',
+                                    impurity_solver_options={'beta': 1000, 'smearing': True})
+        self.metadata = state_metadata(self.spec, self.config, converged=True)
+        self.metadata['quality_passed'] = True
+        self.save()
+        self.config['impurity_solver_options']['beta'] = 100
+        with self.assertRaisesRegex(ValueError, 'Incompatible'):
+            load_density_seed(self.spec, self.config, np=np)
+        self.config['reference_density_source']['allow_beta_change'] = True
+        rho, info = load_density_seed(self.spec, self.config, np=np)
+        np.testing.assert_array_equal(rho, self.rho)
+        self.assertEqual(info['beta_transfer']['source_beta'], 1000)
+        self.assertEqual(info['beta_transfer']['target_beta'], 100)
+        for field, value in [('beta', float('inf')), ('beta', 0), ('beta', True),
+                             ('smearing', False), ('unexpected_solver_option', 1)]:
+            bad = copy.deepcopy(self.config)
+            bad['impurity_solver_options'][field] = value
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, 'Incompatible'):
+                load_density_seed(self.spec, bad, np=np)
+        bad = copy.deepcopy(self.config)
+        bad['nalpha'] = 1
+        with self.assertRaisesRegex(ValueError, 'Incompatible'):
+            load_density_seed(self.spec, bad, np=np)
+        self.metadata['converged'] = False
+        self.save()
+        self.config['reference_density_source']['allow_beta_change'] = True
+        with self.assertRaisesRegex(ValueError, 'converged source'):
+            load_density_seed(self.spec, self.config, np=np)
     def test_source_must_have_converged_and_passed_required_quality_checks(self):
         for field in ('converged', 'quality_passed'):
             with self.subTest(field=field):
@@ -181,11 +211,11 @@ class DensityRestartTests(unittest.TestCase):
             self.spec,
             {
                 'execution_mode': 'translational',
-                'impurity_size': 2,
+                'impurity_shape': [2],
                 'reference_density_source': {'source_case_id': 'neighbor'},
             },
         )
-        self.assertTrue(any('finite_graph' in error for error in errors))
+        self.assertEqual(errors, [])
 
     def test_remote_attachment_round_trip_keeps_content_hash(self):
         self.save()
@@ -202,7 +232,7 @@ class DensityRestartTests(unittest.TestCase):
 
 
 @unittest.skipUnless(libdmet_availability()['available'], 'libDMET unavailable')
-class DensityRestartNativeTests(unittest.TestCase):
+class DensityRestartNativeTests(LegacyLibDmetTestCase):
     def test_neighbor_density_reaches_target_baseline_and_saved_run(self):
         from pyscf_agent.backend.model_hamiltonian.solver import (
             run_model_hamiltonian_solver,

@@ -59,6 +59,9 @@ def prepare_dmet_provider(state: Dict[str, Any], invocation: Any) -> Dict[str, A
     model = task_spec.get('model_hamiltonian') if isinstance(task_spec.get('model_hamiltonian'), dict) else {}
     model_spec = model.get('spec') if isinstance(model.get('spec'), dict) else {}
     options = normalize_dmet_options(solver.get('options') if isinstance(solver.get('options'), dict) else {})
+    errors, resolved = validate_dmet_model_request(model_spec, options)
+    if errors or resolved is None:
+        raise ValueError('; '.join(errors))
     if options['impurity_solver'] == 'block2_dmrg':
         block2 = block2_availability()
         if not block2.get('available'):
@@ -67,9 +70,6 @@ def prepare_dmet_provider(state: Dict[str, Any], invocation: Any) -> Dict[str, A
                     block2.get('reason') or 'provider unavailable'
                 )
             )
-    errors, resolved = validate_dmet_model_request(model_spec, options)
-    if errors or resolved is None:
-        raise ValueError('; '.join(errors))
     solver['name'] = 'dmet'
     solver['options'] = options
     task_spec['solver'] = solver

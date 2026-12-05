@@ -25,6 +25,7 @@ const context = {console, currentSavedStudy:identity,
  escapeHtml: value => String(value), setStatus: () => {},
  savedStudyRequest:() => ({study_id:context.currentSavedStudy.studyId}),
  refreshSavedStudy:async () => {refreshed++;},
+ invalidateStudyAnalysis: () => {}, snapshotCurrentTaskSession: () => {},
  document:{getElementById:id => nodes[id] ||= {innerHTML:'', addEventListener(event, handler){this[event]=handler;}}},
 };
 vm.createContext(context);

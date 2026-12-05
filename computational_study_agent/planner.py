@@ -6,8 +6,11 @@ import math
 from typing import Any, Dict, Iterable, List
 
 from pyscf_agent.identifiers import make_run_id
+from pyscf_agent.input_validation import integer
 from pyscf_agent.backend.model_hamiltonian.solver import load_model_spec_from_file, normalize_model_spec
+from pyscf_agent.backend.model_hamiltonian.lattice_resize import SIZE_AXES, resize_periodic_lattice
 from pyscf_agent.registry import default_registry as default_platform_capability_registry
+from pyscf_agent.registry.platform import task_input_fields
 from pyscf_agent.workflow_modules import compile_study_workflow
 from pyscf_agent.workflow_gates import compile_study_gates
 
@@ -234,17 +237,27 @@ def _molecular_cases(spec: StudySpec, registry: StudyCapabilityView) -> List[Stu
         base_task['workflow'] = copy.deepcopy(spec.workflow)
     normalize_molecular_geometry_fields(base_task)
     base_task['task_type'] = 'molecular'
+    input_fields = set(task_input_fields())
     cases = []
     case_items = _case_design_case_items(spec.case_design) if spec.case_design else ({'variables': variables} for variables in _cartesian_product(spec.sweep))
     for index, case_item in enumerate(case_items, start=1):
         variables = case_item.get('variables') or {}
-        request = resolve_templates(copy.deepcopy(base_task), variables)
+        used_variables: set[str] = set()
+        request = resolve_templates(base_task, variables, used_variables=used_variables)
         if spec.case_design:
             request_updates = _case_design_request_updates(spec.case_design, case_item)
             normalize_molecular_geometry_fields(request_updates)
             request.update(request_updates)
         else:
-            request.update(variables)
+            for name, value in variables.items():
+                if name in input_fields:
+                    request[name] = copy.deepcopy(value)
+                elif name not in used_variables:
+                    raise ValueError(
+                        'Molecular sweep variable {0!r} is neither a registered task input '
+                        'nor referenced by a base_task template. Bind scan coordinates in '
+                        'atom (for example "N 0 0 0; N 0 0 $bond_length").'.format(name)
+                    )
         normalize_molecular_geometry_fields(request)
         _validate_molecular_case(request, registry)
         case_id = 'case-{0:04d}'.format(index)
@@ -308,8 +321,13 @@ def _validate_model_sweep(sweep: Dict[str, List[Any]], registry: StudyCapability
             raise ValueError('Unsupported model Hamiltonian sweep parameter: {0}'.format(parameter))
 
 
-def _model_cases(spec: StudySpec, registry: StudyCapabilityView) -> List[StudyCase]:
-    base_model_spec = _load_base_model_spec(spec)
+def _model_cases(
+    spec: StudySpec,
+    registry: StudyCapabilityView,
+    *,
+    reciprocal_template: Dict[str, Any] | None = None,
+) -> List[StudyCase]:
+    base_model_spec = reciprocal_template if reciprocal_template is not None else _load_base_model_spec(spec)
     base_model_solver, base_model_solver_options = solver_contract(base_model_spec.get('solver'))
     base_model_solver = base_model_solver.lower()
     default_solver_value = spec.base_task.get('solver') or base_model_solver
@@ -328,17 +346,21 @@ def _model_cases(spec: StudySpec, registry: StudyCapabilityView) -> List[StudyCa
     for index, case_item in enumerate(case_items, start=1):
         variables = case_item.get('variables') or {}
         model_spec = copy.deepcopy(base_model_spec)
+        sizes = {axis: variables[axis] for axis in SIZE_AXES if axis in variables}
+        if sizes and reciprocal_template is None:
+            model_spec = resize_periodic_lattice(model_spec, sizes)
         operations: List[Dict[str, Any]] = []
         request_updates: Dict[str, Any] = {}
         if spec.case_design:
             operations = _case_design_operations(spec.case_design, case_item)
             request_updates = _case_design_request_updates(spec.case_design, case_item)
-            model_spec = apply_model_operations(
-                model_spec, operations, path='cases[{0}].operations'.format(index - 1),
-            )
+            if operations or not sizes:
+                model_spec = apply_model_operations(
+                    model_spec, operations, path='cases[{0}].operations'.format(index - 1),
+                )
         else:
             for parameter, value in variables.items():
-                if parameter == 'solver':
+                if parameter == 'solver' or parameter in SIZE_AXES:
                     continue
                 _apply_model_override(model_spec, parameter, value)
         model_solver_name, model_solver_options = solver_contract(model_spec.get('solver'))
@@ -356,14 +378,34 @@ def _model_cases(spec: StudySpec, registry: StudyCapabilityView) -> List[StudyCa
                 solver_options = copy.deepcopy(default_solver_options)
             elif solver == model_solver:
                 solver_options = copy.deepcopy(model_solver_options)
+        if sizes:
+            if 'model_hamiltonian' in request_updates:
+                raise ValueError('Lx/Ly scans cannot replace the resized model through request_updates')
+            if solver == 'dmet' and solver_options.get('impurity_shape'):
+                shape = solver_options['impurity_shape']
+                if isinstance(shape, str):
+                    shape = shape.lower().replace('x', ',').replace(' ', ',').split(',')
+                    shape = [value for value in shape if value]
+                shape = [integer(value, 'impurity_shape') for value in shape]
+                lengths = model_spec['primitive_cell']['repetitions']
+                if len(shape) != 2 or any(n <= 0 or length % n for length, n in zip(lengths, shape)):
+                    raise ValueError('Lx/Ly must be divisible by the fixed DMET impurity_shape; partial fragments are not allowed in size scans')
         request = {
             'task_type': 'model_hamiltonian',
             'model_hamiltonian': {'spec': model_spec},
             'solver': solver_payload(solver, solver_options),
-            'analysis': {'outputs': _model_study_observables(spec.observables, registry)},
+            'analysis': {'outputs': (
+                [registry.model_observable_output(value) or value for value in spec.observables or ['energy']]
+                if solver == 'kuhf' else _model_study_observables(spec.observables, registry)
+            )},
         }
+        if 'embedding' in spec.base_task:
+            request['embedding'] = copy.deepcopy(spec.base_task['embedding'])
         if spec.workflow:
             request['workflow'] = copy.deepcopy(spec.workflow)
+        embedding_update = request_updates.get('embedding')
+        if isinstance(request.get('embedding'), dict) and isinstance(embedding_update, dict):
+            request_updates['embedding'] = {**request['embedding'], **embedding_update}
         request.update({
             key: value
             for key, value in request_updates.items()
@@ -382,21 +424,45 @@ def _model_cases(spec: StudySpec, registry: StudyCapabilityView) -> List[StudyCa
     return cases
 
 
+def _lattice_size_cases(study_spec: StudySpec, registry: StudyCapabilityView, policy: Dict[str, Any]):
+    from . import lattice_size_convergence as size_check
+
+    model_template = _load_base_model_spec(study_spec)
+    policy = size_check.with_model_points(policy, model_template)
+    repetitions = (model_template.get('primitive_cell') or {}).get('repetitions')
+    # Solve on reciprocal meshes while storing the finite stencil once at a
+    # small auditable size in each TaskSpec. Large real-space graphs are not
+    # part of this KUHF computational contract.
+    if isinstance(repetitions, list) and len(repetitions) == 2 and max(repetitions) > 4:
+        template_size = {axis: min(size, 4) for axis, size in zip(SIZE_AXES, repetitions)}
+        model_template = resize_periodic_lattice(model_template, template_size)
+    case_spec = copy.copy(study_spec)
+    _, options = solver_contract(study_spec.base_task.get('solver'))
+    case_spec.base_task = {**study_spec.base_task, 'solver': size_check.SOLVER_ID}
+    case_spec.case_design = size_check.case_design(policy, options)
+    return _model_cases(case_spec, registry, reciprocal_template=model_template), policy
+
+
 def build_study_plan(spec: Any, registry: StudyCapabilityView = None) -> StudyPlan:
     study_spec = _as_study_spec(spec)
     capability_registry = registry or default_study_capabilities()
     if study_spec.system_type == 'model_hamiltonian':
         validate_model_parameter_updates(study_spec.case_design)
     from computational_study_agent.grid.refinement import normalize_policy, prepare_source, validate_source
+    from . import lattice_size_convergence as size_check
     grid_policy = normalize_policy(study_spec.grid_refinement)
     validate_source(study_spec, grid_policy)
+    size_policy = size_check.normalize_policy(study_spec.lattice_size_convergence)
+    size_check.validate_source(study_spec, size_policy)
     system_type = normalize_system_type(study_spec.system_type)
     workflow_mode = normalize_study_mode(study_spec.study_mode)
     if workflow_mode not in supported_study_modes(system_type):
         raise ValueError(
             'Model Hamiltonian studies support static scans only; choose an explicit solver for the planned cases.'
         )
-    if system_type == 'molecular':
+    if size_policy:
+        cases, size_policy = _lattice_size_cases(study_spec, capability_registry, size_policy)
+    elif system_type == 'molecular':
         cases = _molecular_cases(study_spec, capability_registry)
     elif system_type == 'model_hamiltonian':
         cases = _model_cases(study_spec, capability_registry)
@@ -419,24 +485,30 @@ def build_study_plan(spec: Any, registry: StudyCapabilityView = None) -> StudyPl
     validate_study_gate_runtime(gate_configuration.to_dict())
     workflow_payload = workflow_configuration.to_dict()
     workflow_payload['gate_configuration'] = gate_configuration.to_dict()
+    workflow_provenance = copy.deepcopy(workflow_configuration.provenance)
+    if size_policy:
+        workflow_provenance['lattice_size_convergence'] = copy.deepcopy(size_policy)
+    observables = list(study_spec.observables or ['energy'])
+    if system_type == 'model_hamiltonian':
+        if size_policy:
+            observables = [capability_registry.model_observable_output(value) or value for value in observables]
+        else:
+            observables = _model_study_observables(observables, capability_registry)
     plan = StudyPlan(
         study_id=make_run_id(),
         name=study_spec.name,
         objective=study_spec.objective,
         system_type=system_type,
         cases=cases,
-        observables=(
-            _model_study_observables(study_spec.observables, capability_registry)
-            if system_type == 'model_hamiltonian'
-            else list(study_spec.observables or ['energy'])
-        ),
+        observables=observables,
         comparison=copy.deepcopy(study_spec.comparison),
         capability_snapshot=study_capability_snapshot(capability_registry),
         resource_policy=resource_policy,
         grid_refinement=grid_policy,
         grid_refinement_source=prepare_source(study_spec, grid_policy) if grid_policy else {},
         workflow_configuration=workflow_payload,
-        workflow_provenance=copy.deepcopy(workflow_configuration.provenance),
+        workflow_provenance=workflow_provenance,
+        lattice_size_convergence=size_policy,
         gate_configuration=gate_configuration.to_dict(),
         gate_provenance=copy.deepcopy(gate_configuration.provenance),
     )

@@ -1,37 +1,53 @@
 # CAFES Documentation
 
-This directory is the single entry point for human-readable project
-documentation.
+This directory holds the documentation for people who use or maintain CAFES.
+Commands use `your_username`, `your_node`, and `cluster.example.edu` as
+placeholders; replace them with your own settings.
 
-## Current Documentation
-
-- [Lutein and Honeycomb report examples](../examples/README.md)
-
-- [Architecture and ownership](architecture.md)
-- [Architecture maintenance and migration](guides/architecture-maintenance.md)
-- [PySCF example baselines](pyscf_example_baselines.md)
-
-## User Guides
+## Getting started
 
 - [Installation](guides/installation.md)
+- [Report examples](../examples/README.md): saved lutein and honeycomb Studies
+- [Reproducible studies](../reproduction/README.md): version-pinned inputs and checks
+
+## User guides
+
+Running calculations:
+
 - [Remote and Slurm execution](guides/remote-execution.md)
 - [Optional LLM configuration](guides/llm-configuration.md)
-- [Python API boundaries](guides/python-api.md)
-- [MCP interface](guides/mcp.md)
-- [Codex plugin setup](../plugins/pyscf-agent/README.md)
+- [Python API](guides/python-api.md)
+- [libDMET2: Hubbard models and periodic DMET](guides/libdmet2.md)
+
+Interfaces:
+
+- [MCP interface](guides/mcp.md) and [MCP Apps Study card](guides/mcp-study-card.md)
+- [Codex plugin](../plugins/pyscf-agent/README.md)
 - [Saved Study workbench](guides/study-workbench.md)
-- [Selected-case retry actions and previews](guides/selected-case-retries.md)
-- [MCP Apps Study card](guides/mcp-study-card.md)
-- [Task monitor and automatic progress refresh](guides/task-monitor.md)
+- [Selected-case retries](guides/selected-case-retries.md)
+- [Task monitor](guides/task-monitor.md)
+- [Wiki browsing and review](guides/wiki-review.md)
+
+Verification:
+
 - [Verification and distribution](guides/verification-and-distribution.md)
 
-## Directory Boundaries
+## Architecture and status
 
-- `docs/` contains documentation intended for people to read and maintain.
-- Benchmark and verification commands write evidence to user-selected output directories.
-- `agent_knowledge/` contains source and compiled knowledge consumed by the
+- [Architecture and ownership](architecture.md)
+- [Architecture maintenance](guides/architecture-maintenance.md)
+- [Platform status](platform-status.md): supported
+  methods, scientific boundaries, and limitations
+- [PySCF example baselines](pyscf_example_baselines.md)
+
+## Directory boundaries
+
+- `docs/`: documentation for people.
+- Benchmark and verification commands write evidence to user-selected output
+  directories.
+- `agent_knowledge/`: knowledge sources and the compiled wiki used by the
   LLM-assisted runtime.
-- Component-level `README.md` files remain beside the component they describe.
+- Component `README.md` files stay beside the component they describe.
 
-Architecture figures used in papers or presentations should be maintained with
-their source document rather than copied into this repository as stale exports.
+Figures for papers or presentations are kept with their source documents, not
+copied here.

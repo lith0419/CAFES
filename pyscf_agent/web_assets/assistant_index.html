@@ -16,6 +16,7 @@
         </div>
         <div class="hero-actions">
           <a id="study-agent-link" class="ghost-link" href="/computational-study/">Planner Agent</a>
+          <a id="wiki-link" class="ghost-link" href="/wiki/">Wiki</a>
           <button id="lang-toggle" type="button" class="ghost" hidden disabled aria-hidden="true">English</button>
         </div>
       </div>
@@ -72,6 +73,11 @@
             <p class="field-hint">Lowest many-body states in the selected particle and spin sector.</p>
           </div>
           <div id="model-dmet-controls" class="form-section stack hidden">
+            <div>
+              <label for="model-dmet-provider"><strong>DMET Provider</strong></label>
+              <select id="model-dmet-provider">{model_dmet_provider_options}</select>
+              <p class="field-hint">The selected provider must be installed on the execution host.</p>
+            </div>
             <h4>DMET Settings</h4>
             <div>
               <label for="model-dmet-execution-mode"><strong>DMET Representation</strong></label>
@@ -85,6 +91,7 @@
               <label for="model-dmet-fragment-mode"><strong>Fragment Definition</strong></label>
               <select id="model-dmet-fragment-mode">
                 <option value="">Automatic</option>
+                <option value="explicit">Explicit partition (imported)</option>
                 <option value="primitive_cell">Primitive cell</option>
                 <option value="cell_shape">Cell block</option>
                 <option value="honeycomb_hexagon">Honeycomb hexagon (6 sites)</option>
@@ -120,14 +127,16 @@
               <div id="model-dmet-block2-preset-control" class="hidden">
                 <label for="model-dmet-block2-preset"><strong>DMRG Preset</strong></label>
                 <select id="model-dmet-block2-preset">
+                  <option value="" selected>Provider default</option>
                   <option value="screening">Screening</option>
-                  <option value="balanced" selected>Balanced</option>
+                  <option value="balanced">Balanced</option>
                   <option value="high_accuracy">High accuracy</option>
                 </select>
               </div>
               <div id="model-dmet-block2-ordering-control" class="hidden">
                 <label for="model-dmet-block2-ordering"><strong>DMRG Orbital Ordering</strong></label>
                 <select id="model-dmet-block2-ordering">
+                  <option value="">Provider default</option>
                   <option value="canonical">Canonical</option>
                   <option value="fiedler">Fiedler</option>
                 </select>
@@ -146,8 +155,9 @@
                 </select>
               </div>
               <div id="model-dmet-ccsd-beta-control" class="hidden">
-                <label for="model-dmet-ccsd-beta"><strong>CCSD / DMET β</strong></label>
-                <input id="model-dmet-ccsd-beta" type="number" min="0" step="any" placeholder="1000 (default)" disabled>
+                <label for="model-dmet-ccsd-beta"><strong>Impurity SCF / DMET β</strong></label>
+                <input id="model-dmet-ccsd-beta" type="number" min="0" step="any" placeholder="Solver default" disabled>
+                <p class="field-hint">Blank uses the solver default: zero-temperature FCI or shared CCSD beta. An explicit beta opts FCI into shared smearing.</p>
               </div>
               <div id="model-dmet-spin-sector" class="dmet-spin-sector">
                 <div class="dmet-spin-sector-heading">Target Spin Sector</div>
@@ -253,6 +263,21 @@
                 <input id="periodic-gw-finite-size-correction" type="checkbox" checked>
                 <span>Finite-size exchange correction</span>
               </label>
+            </div>
+            <div id="periodic-dmet-controls" class="form-subsection hidden">
+              <h4>libDMET2 DMET</h4>
+              <p class="field-hint">Restricted HF, GDF, complete IAO+PAO space. Prepare and review the localized orbitals before execution.</p>
+              <div class="grid-two">
+                <div><label for="periodic-dmet-impurity-solver"><strong>Impurity Solver</strong></label>
+                  <select id="periodic-dmet-impurity-solver">{periodic_dmet_impurity_solver_options}</select></div>
+                <div><label for="periodic-dmet-minimal-basis"><strong>IAO Minimal Basis</strong></label>
+                  <input id="periodic-dmet-minimal-basis" type="text" value="minao"></div>
+                {periodic_dmet_controls}
+              </div>
+              <label for="periodic-dmet-fragments"><strong>Ordered Fragment Partition</strong></label>
+              <textarea id="periodic-dmet-fragments" rows="4" spellcheck="false" placeholder="[]"></textarea>
+              <p class="field-hint">Leave [] for one complete cell. Explicit fragments use fragment_id and global localized orbital_indices; their disjoint union must cover the complete cell. Edits require new preparation and review.</p>
+              <p id="periodic-dmet-review-status" class="field-hint">Subspace preparation and review required.</p>
             </div>
             <div id="periodic-dmft-controls" class="form-subsection hidden">
               <h4 id="periodic-dmft-controls-title">HF+DMFT</h4>
@@ -674,6 +699,11 @@
           <div>
             <div id="summary" class="result-table-block"></div>
           </div>
+          <div id="wiki-extraction-controls" class="hidden">
+            <button id="extract-wiki-candidates" type="button" class="secondary">Extract and Stage Wiki Candidates</button>
+            <p id="wiki-extraction-status" role="status" aria-live="polite"></p>
+            <div id="wiki-extraction-links"></div>
+          </div>
           <div id="strong-correlation-diagnostics-panel" class="detail-panel hidden">
             <h4 id="strong-correlation-diagnostics-title">Strong Correlation Diagnostics</h4>
             <div id="strong-correlation-diagnostics" class="result-table-block"></div>
@@ -800,6 +830,7 @@
     const DEFAULT_MOLECULAR_OUTPUTS = {default_molecular_outputs_json};
     const DEFAULT_PERIODIC_OUTPUTS = {default_periodic_outputs_json};
     const DEFAULT_PERIODIC_BASIS = {default_periodic_basis_json};
+    const DMET_UI_CONTRACT = {dmet_ui_contract_json};
 
     const AUXBASIS_RECOMMENDATIONS = {auxbasis_recommendations_json};
   </script>

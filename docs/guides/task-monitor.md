@@ -1,60 +1,49 @@
 # Task Monitor
 
-Use `show_task(handle)` for an existing standalone Task, or any Study child Run
-whose exact JobHandle is available. It returns a compact status projection and
-an MCP Apps resource for hosts that support inline components. Use
-`open_task_monitor(handle)` for the same monitor in the local browser workbench.
-Opening or refreshing never submits, retries, collects, analyzes or cancels work.
+`show_task(handle)` shows the status of a standalone Task, or of a Study child
+Run whose JobHandle is known, as a compact projection with an MCP Apps resource
+for hosts that render inline components. `open_task_monitor(handle)` opens the
+same monitor in the local browser workbench. Opening or refreshing never
+submits, retries, collects, analyzes or cancels work.
 
-The browser URL retains the exact handle and execution target in its fragment.
-Reloading reconnects to that Run; it creates no Study, Run, or alternate task store.
-The execution target must be the one that owns the original handle.
+The browser URL keeps the handle and execution target in its fragment, so
+reloading reconnects to the same Run. The target must be the one that owns the
+handle.
 
-## What Is Displayed
+## What is shown
 
-- Execution state and scientific task status separately. A completed worker can
-  have a failed or unconverged TaskReport.
-- Elapsed time, report availability, saved task energy when reported, and failure
-  messages. No final energy is invented from an intermediate solver sweep.
-- Observed block2 sweep index, M, energy change and discarded weight when a
-  readable text log contains them. The displayed completed-sweep metrics remain
-  attached to their own sweep header, even while the next sweep is in progress.
-- Recent bounded text-log excerpts and their modification times.
+- Execution state and scientific task status, separately: a finished worker
+  can still have a failed or unconverged TaskReport.
+- Elapsed time, report availability, the saved task energy if reported, and
+  failure messages. No final energy is inferred from an intermediate sweep.
+- For Block2, the last observed sweep index, bond dimension, energy change and
+  discarded weight, read from the text log.
+- Recent excerpts of text logs with their modification times.
 
-The view refreshes every 15 seconds while active and visible. It stops on a
-terminal executor status, can be paused, and backs off to at most 60 seconds
-between checks after errors. Manual refresh remains available after completion.
-Closing the view or hiding it stops automatic polling; closing it never stops a
-calculation. Browser refresh is an HTTP request; embedded refresh is an app-only
-MCP call. Neither invokes an LLM nor feeds every log update into the conversation.
+The view refreshes every 15 seconds while visible, stops at a terminal status,
+can be paused, and backs off to at most 60 seconds after errors. Closing it stops
+polling but never stops the calculation. Refreshes do not call an LLM.
 
-## Evidence And Limits
+## Sources and limits
 
-`CalculationApplicationService.inspect_task` delegates to the configured executor.
-Local, local-process and direct Slurm executors read their own saved evidence;
-SSH-to-Slurm uses one `inspect-task` RPC, with the same projection on the remote
-host. The remote runtime must include this operation. An older remote runtime
-returns an explicit error; this change does not deploy software to a cluster.
-Third-party executors without the optional inspection port return status only
-with a notice that solver details are unavailable.
+`CalculationApplicationService.inspect_task` asks the executor: local and direct
+Slurm executors read their own records, and SSH-to-Slurm makes one
+`inspect-task` RPC (an older remote runtime returns an explicit error).
+Executors without inspection support return only the status.
 
-Inspection reads at most eight recent log tails of 64 KiB each, returning at most
-30 lines / 6,000 characters per log. It searches the Run root and two directory
-levels for text logs, not binary checkpoints or external symlink targets. Saved
-reports up to 16 MiB are projected to compact fields; larger reports need the
-existing full-report collection interface. No raw arrays, full reports or full
-logs are sent on each refresh.
+Each refresh reads at most eight log tails of 64 KiB (30 lines or 6,000
+characters each) from the Run directory and two levels below, ignoring binary
+checkpoints and external symlinks. Reports up to 16 MiB are summarized;
+larger ones need the full collection interface. No arrays or full logs are
+sent.
 
-Solver fields are **last observed evidence**, not a reliable indication of the
-current phase after that log entry. A provider may buffer its output, stop
-printing, or proceed into RDM evaluation. Sweep indices start at zero and reset
-between calls/stages. Missing fields remain absent; the monitor does not derive
-numerical convergence, progress percentages, or time-to-completion estimates.
-Currently only block2's native sweep output has a structured parser. Other
-methods still show execution status, saved results and available log excerpts.
+Solver fields are the last observed values, not the current phase: a solver may
+buffer output or move on to RDM evaluation, and sweep indices restart for each
+call. The monitor does not estimate progress or remaining time. Only Block2
+sweep output is parsed; other methods show status, saved results and log
+excerpts.
 
-The resource is `ui://pyscf-agent/task-v1.html` with MCP Apps metadata. The browser
-and MCP resource use the same HTML/CSS/JavaScript. Actual Codex inline rendering
-remains host-dependent and is not established by a browser preview. Start a new
-Codex task after updating the plugin to discover `show_task`,
+The resource is `ui://pyscf-agent/task-v1.html`; the browser and MCP views use
+the same files. Inline rendering in Codex depends on the host. After updating
+the plugin, start a new Codex task to discover `show_task`,
 `refresh_task_view` (app-only) and `open_task_monitor`.

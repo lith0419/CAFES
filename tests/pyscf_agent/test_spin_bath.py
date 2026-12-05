@@ -13,6 +13,7 @@ from pyscf_agent.providers.libdmet.dmet import (
     validate_dmet_model_request,
     _construct_finite_graph_impurity_hamiltonian,
 )
+from tests.pyscf_agent.libdmet_fixture import LegacyLibDmetTestCase
 from tests.pyscf_agent.test_libdmet_dmet import _ring_spec
 
 
@@ -76,7 +77,7 @@ class MaxSpinBathTests(unittest.TestCase):
             ):
                 normalize_dmet_options({'bath_spin_dimension_policy': invalid})
 
-    def test_max_policy_requires_finite_graph_noninteracting_bath(self):
+    def test_max_policy_requires_noninteracting_bath(self):
         for mode, interacting in (
             ('finite_graph', False),
             ('finite_graph', True),
@@ -88,10 +89,10 @@ class MaxSpinBathTests(unittest.TestCase):
                     'bath_spin_dimension_policy': 'max',
                     'execution_mode': mode,
                     'interacting_bath': interacting,
-                    'impurity_size': 2,
+                    **({'impurity_size': 2} if mode == 'finite_graph' else {'impurity_shape': [2]}),
                 },
             )
-            if mode == 'finite_graph' and not interacting:
+            if not interacting:
                 self.assertEqual(errors, [])
                 self.assertEqual(config['bath_spin_dimension_policy'], 'max')
             else:
@@ -119,10 +120,10 @@ class MaxSpinBathTests(unittest.TestCase):
 
     def test_invalid_lattice_and_density(self):
         rho = np.array([np.diag([0.5, 0.5, 0, 0.3, 0.7, 1])] * 2)[:, None]
-        for attribute, value in (('ncells', 2), ('val_idx', [0])):
+        for attribute, value, message in (('ncells', 2, 'lattice size'), ('val_idx', [0], 'all-valence')):
             lat = lattice()
             setattr(lat, attribute, value)
-            with self.assertRaisesRegex(ValueError, 'single-cell all-valence'):
+            with self.assertRaisesRegex(ValueError, message):
                 max_spin_eigen_bath(lat, rho)
         for value, message in (
             (float('nan'), 'Nonfinite'),
@@ -177,7 +178,7 @@ class MaxSpinBathTests(unittest.TestCase):
 
 
 @unittest.skipUnless(libdmet_availability()['available'], 'libDMET unavailable')
-class MaxSpinBathNativeTests(unittest.TestCase):
+class MaxSpinBathNativeTests(LegacyLibDmetTestCase):
     def test_finite_graph_execution_records_max_policy(self):
         for reference in ('restricted', 'unrestricted'):
             with (

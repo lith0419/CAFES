@@ -336,8 +336,10 @@ def run_continuation_invocation(self, directory, request):
                         'max_iterations',
                         'diis_enabled',
                         'bath_spin_dimension_policy',
+                        'bath_construction',
                         'initial_correlation_potential',
                     )
+                    if k in options
                 }
                 overrides['solver.options.reference_density_source'] = source
                 action = RetryAction(

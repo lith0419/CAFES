@@ -6,7 +6,6 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import sys
 import webbrowser
 
@@ -15,7 +14,8 @@ EXAMPLES = Path(__file__).resolve().parent
 ROOT = EXAMPLES.parent
 sys.path.insert(0, str(ROOT))
 
-from computational_study_agent.example_storage import materialize_study, read_example_json  # noqa: E402
+from computational_study_agent.application import StudyApplicationService  # noqa: E402
+from computational_study_agent.example_storage import read_example_json  # noqa: E402
 
 
 def verify_sources() -> int:
@@ -35,28 +35,10 @@ def verify_sources() -> int:
 
 
 def prepare(work_dir: Path) -> list[str]:
-    """Materialize portable Study files, preserving existing local copies."""
-    work_dir = work_dir.expanduser().resolve()
-    work_dir.mkdir(parents=True, exist_ok=True)
-    manifest = json.loads((EXAMPLES / 'manifest.json').read_text())
-    ids = []
-    for item in manifest['studies']:
-        study_id = item['study_id']
-        destination = work_dir / study_id
-        marker = destination / 'example-origin.json'
-        if destination.exists():
-            if not marker.is_file():
-                raise FileExistsError(f'Refusing to replace an existing Study: {destination}')
-        else:
-            shutil.copytree(EXAMPLES / 'studies' / study_id, destination)
-            materialize_study(destination)
-            report_path = destination / 'study-report.json'
-            report = json.loads(report_path.read_text())
-            report['work_dir'] = str(destination)
-            report_path.write_text(json.dumps(report, indent=2) + '\n')
-            marker.write_text(json.dumps(item, indent=2) + '\n')
-        ids.append(study_id)
-    return ids
+    """Import results and regenerate figures through the same path as the Web app."""
+    service = StudyApplicationService()
+    return [service.import_example(item['study_id'], work_dir=str(work_dir))['study_id']
+            for item in service.list_examples()]
 
 
 def main() -> int:

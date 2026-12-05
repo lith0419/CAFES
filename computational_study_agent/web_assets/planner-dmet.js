@@ -55,6 +55,8 @@ document.getElementById('report-summary').addEventListener('click', async event 
     } else if (action === 'start') {
       const preview = dmetContinuationPreview;
       if (!preview || preview.identity !== identity) return;
+      invalidateStudyAnalysis();
+      snapshotCurrentTaskSession();
       dmetContinuationPreview = null;
       const response = await postJson('/api/study-dmet-continuation-start', {
         ...savedStudyRequest(), action_id: preview.action.action_id,

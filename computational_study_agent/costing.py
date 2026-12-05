@@ -202,6 +202,33 @@ def _solver_options(request: Dict[str, Any]) -> Dict[str, Any]:
     return {}
 
 
+def _kuhf_cost(request: Dict[str, Any]) -> Dict[str, Any]:
+    model = request.get('model_hamiltonian')
+    spec = model.get('spec') if isinstance(model, dict) else None
+    primitive = spec.get('primitive_cell') if isinstance(spec, dict) else None
+    repetitions = primitive.get('repetitions') if isinstance(primitive, dict) else None
+    options = _solver_options(request)
+    mesh = options.get('kmesh', repetitions)
+    if not isinstance(mesh, (list, tuple)) or len(mesh) != 2 or any(
+        type(width) is not int or not 2 <= width <= 64 for width in mesh
+    ):
+        return {}
+    kpoint_count = math.prod(mesh)
+    orbital_count = 2  # This solver's admitted primitive cell has two lattice orbitals.
+    capability = default_platform_capability_registry().capability('kuhf', namespace='model_hamiltonian.solver')
+    if capability is None:
+        return {}
+    cycle_limit = (capability.metadata.get('numerics') or {}).get('max_cycle')
+    if type(cycle_limit) is not int or cycle_limit <= 0:
+        return {}
+    return {
+        'norb': kpoint_count * orbital_count, 'nalpha': kpoint_count, 'nbeta': kpoint_count,
+        'source': 'kuhf_kmesh',
+        'work_units': cycle_limit * kpoint_count * orbital_count ** 3,
+        'memory_mb': round(kpoint_count * orbital_count ** 2 * 2 * 16 * 32 / (1024 ** 2), 2),
+    }
+
+
 def _job_name(request: Dict[str, Any]) -> str:
     raw = request.get('job')
     if isinstance(raw, dict):
@@ -410,6 +437,13 @@ def estimate_case_cost(case: Any, system_type: str) -> Dict[str, Any]:
             work_units = doubles * multiplier
             memory_mb = round(doubles * 8 * (2 if method == 'mp2' else 8) / (1024 ** 2), 2)
             model = '{0}_tensor_proxy'.format(method)
+    elif method == 'kuhf':
+        estimate = _kuhf_cost(request)
+        if estimate:
+            dimensions = estimate
+            norb, nalpha, nbeta = estimate['norb'], estimate['nalpha'], estimate['nbeta']
+            work_units, memory_mb = estimate['work_units'], estimate['memory_mb']
+            model = 'kuhf_kmesh_scf_proxy'
     elif method in ('hf', 'dft') and norb is not None:
         # SCF and analytic-gradient work are represented by a transparent
         # quartic AO proxy.  BOMD performs one such electronic-structure and

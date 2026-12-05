@@ -37,6 +37,12 @@ from ..providers.block2.module import (
     prepare_block2_provider,
 )
 from ..providers.libdmet.module import configure_reference_density, prepare_dmet_provider
+from ..providers.libdmet2.model import prepare_model_dmet_provider
+from ..providers.libdmet2.module import (
+    execute_periodic_dmet,
+    prepare_periodic_dmet_provider,
+    prepare_periodic_dmet_subspace,
+)
 from ..providers.fcdmft.module import (
     execute_gw_dmft,
     execute_hf_dmft,
@@ -103,6 +109,30 @@ def build_default_runtime_registry() -> ModuleRuntimeRegistry:
             prepare_dmet_provider,
             ('task.prepare',),
             description='Validate and configure the libDMET Hubbard self-consistency workflow.',
+        ),
+        ModuleRuntimeAdapter(
+            'pyscf_agent.providers.libdmet2.model.prepare_model_dmet_provider',
+            prepare_model_dmet_provider,
+            ('task.prepare',),
+            description='Validate and configure libDMET2 model DMET without the legacy dependency.',
+        ),
+        ModuleRuntimeAdapter(
+            'pyscf_agent.providers.libdmet2.module.prepare_periodic_dmet_provider',
+            prepare_periodic_dmet_provider,
+            ('task.prepare',),
+            description='Validate the libDMET2 runtime and configure periodic restricted DMET.',
+        ),
+        ModuleRuntimeAdapter(
+            'pyscf_agent.providers.libdmet2.module.prepare_periodic_dmet_subspace',
+            prepare_periodic_dmet_subspace,
+            ('task.execute',),
+            description='Prepare reviewable libDMET2 periodic IAO+PAO artifacts.',
+        ),
+        ModuleRuntimeAdapter(
+            'pyscf_agent.providers.libdmet2.module.execute_periodic_dmet',
+            execute_periodic_dmet,
+            ('task.execute',),
+            description='Run the terminal libDMET2 periodic DMET numerical stage.',
         ),
         ModuleRuntimeAdapter(
             'pyscf_agent.providers.fcdmft.prepare_hf_dmft',

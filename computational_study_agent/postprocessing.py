@@ -31,8 +31,13 @@ NUMERIC_WITH_UNIT_PATTERN = re.compile(
 )
 DEFAULT_FIGURE_STYLE = 'pyscf_agent_classic'
 DEFAULT_FIGURE_DPI = 600
-DEFAULT_FIGURE_SIZE = (16.0 / 2.54, 12.8 / 2.54)  # Matplotlib uses inches.
-DEFAULT_HEATMAP_SIZE = (16.0 / 2.54, 16.0 / 2.54)
+DEFAULT_FIGURE_SIZE = (20.5 / 2.54, 17.0 / 2.54)  # Full canvas; Matplotlib uses inches.
+# The data frame is 16 x 12.8 cm on the default canvas. Reserve the margins
+# for labels and title instead of letting tight_layout shrink the data frame.
+DEFAULT_AXES_RECT = (3.8 / 20.5, 2.2 / 17.0, 16.0 / 20.5, 12.8 / 17.0)
+DEFAULT_HEATMAP_SIZE = (20.5 / 2.54, 20.5 / 2.54)
+DEFAULT_HEATMAP_AXES_RECT = (1.8 / 20.5, 2.2 / 20.5, 16.0 / 20.5, 16.0 / 20.5)
+DEFAULT_COLORBAR_RECT = (18.0 / 20.5, 2.2 / 20.5, 0.3 / 20.5, 16.0 / 20.5)
 DEFAULT_FIGURE_FONT = 'Arial'
 PLOT_ARTIFACT_PREFIX = 'plot-'
 POSTPROCESSING_INTERNAL_COLUMNS = frozenset({
@@ -854,11 +859,51 @@ def _apply_colorbar_style(colorbar: Any) -> None:
         label.set_fontweight('bold')
 
 
+def _available_figure_font() -> str:
+    from matplotlib import font_manager  # pylint: disable=import-outside-toplevel
+
+    # Arial is optional on Linux. Resolve once before styling instead of asking
+    # every Text artist to fall back (and log a missing-font warning) on each draw.
+    for family in dict.fromkeys((DEFAULT_FIGURE_FONT, 'Liberation Sans', 'DejaVu Sans')):
+        try:
+            font_manager.findfont(font_manager.FontProperties(family=[family]), fallback_to_default=False)
+        except ValueError:
+            continue
+        return family
+    return font_manager.FontProperties().get_name()
+
+
+def _fit_horizontal_decorations(fig: Any) -> None:
+    from matplotlib.ticker import ScalarFormatter  # pylint: disable=import-outside-toplevel
+
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    padding = 0.5 * fig.dpi / 72.0
+    # A wider fallback font may exhaust the fixed margins. Compact numeric
+    # labels with an explicit scale/offset before moving axes; never shrink the
+    # physical data frame, the font, or the full output canvas.
+    for ax in fig.axes:
+        bounds = ax.get_tightbbox(renderer)
+        formatter = ax.yaxis.get_major_formatter()
+        if (bounds.x0 < padding or bounds.x1 > fig.bbox.width - padding) and isinstance(formatter, ScalarFormatter):
+            formatter.set_powerlimits((0, 0))
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    for ax in fig.axes:
+        bounds = ax.get_tightbbox(renderer)
+        shift = max(padding - bounds.x0, 0.0) + min(fig.bbox.width - padding - bounds.x1, 0.0)
+        if shift:
+            position = ax.get_position()
+            ax.set_position((position.x0 + shift / fig.bbox.width, position.y0,
+                             position.width, position.height))
+
+
 def _save_styled_figure(fig: Any, spec: Dict[str, Any], output_path: Path) -> None:
     from matplotlib.text import Text  # pylint: disable=import-outside-toplevel
 
+    font = _available_figure_font()
     for text in fig.findobj(Text):
-        text.set_fontfamily(DEFAULT_FIGURE_FONT)
+        text.set_fontfamily(font)
     for ax in fig.axes:
         for axis in (ax.xaxis, ax.yaxis):
             axis.get_offset_text().set_fontsize(22)
@@ -885,7 +930,12 @@ def _save_styled_figure(fig: Any, spec: Dict[str, Any], output_path: Path) -> No
                     line = candidate
             lines.append(line)
         title.set_text('\n'.join(lines))
-    fig.tight_layout()
+    if spec.get('tool') == 'heatmap':
+        fig.axes[0].set_position(DEFAULT_HEATMAP_AXES_RECT)
+    else:
+        # Explicit figure_size overrides scale this layout proportionally.
+        fig.axes[0].set_position(DEFAULT_AXES_RECT)
+    _fit_horizontal_decorations(fig)
     if title is not None:
         # Place the title just above the axes decorations, avoiding endpoint labels.
         fig.canvas.draw()
@@ -1028,7 +1078,8 @@ def _plot_heatmap(
     ax.set_yticks(endpoint_ticks(y_values))
     ax.set_xlim(x_values[0], x_values[-1])
     ax.set_ylim(y_values[0], y_values[-1])
-    colorbar = fig.colorbar(mesh, ax=ax, pad=0.035)
+    # A separate colorbar axes keeps its layout from shrinking the square frame.
+    colorbar = fig.colorbar(mesh, cax=fig.add_axes(DEFAULT_COLORBAR_RECT))
     if constant_center:
         colorbar.set_ticks([center])
     if spec.get('colorbar_label'):

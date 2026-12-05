@@ -31,13 +31,21 @@ phase-boundary claims.
   against applying perturbative triples without further review.
 - Weak regions route toward CCSD(T); moderate regions route toward CCSD; strong
   regions or failed single-reference refinements create CASSCF/CASCI candidates.
+  Routed CAS candidates carry SC-NEVPT2 by default
+  (`molecular_method_policy.strong_post_cas`), except block2 DMRG routes.
+  Consecutive routed PySCF CASSCF points with the same active space continue
+  orbitals from the preceding point, so a scan segment follows one CASSCF
+  solution; see [[PySCF Roadmap Multireference Active Space]].
+- Strong routes usually come from occupation evidence (broken-symmetry UHF with
+  UNO occupations, correlated natural occupations), not from the weighted total;
+  see [[Correlation Diagnostic Interpretation]].
 - Keep `diagnostic_level`, `physics_level`, `solver_stress_level`, and
   `routing_level` distinct. A strong diagnostic caused only by nonconvergence
   or a nonphysical approximate density routes to CCSD first. Correlated natural
   occupations become moderate at fractionality 0.50 and strong at 0.80.
 - Failed CCSD(T) calculations retry with CCSD before CAS promotion. Failure
   remains strong solver-stress evidence without replacing the independent
-  physics level.
+  physics level. A failed CCSD calculation is not routed back to a CCSD check.
 - The planner must describe the evidence and recommended next action without
   exposing internal score values as physical observables.
 - Scores and thresholds are current routing heuristics, not learned weights or
@@ -146,6 +154,13 @@ tracking evidence are preserved.
 
 ## Executable Model-Hamiltonian Flow
 
+Model tasks select legacy `libdmet` or independently installed `libdmet2`
+through `embedding.provider`, under the shared registered Hubbard contract.
+See [[LibDMET2 Model DMET Workflow]] for its references, fragments, solvers,
+continuation and runtime boundaries. Restricted periodic first-principles DMET
+is a separate reviewed single-task route in [[LibDMET2 Periodic DMET Workflow]];
+it does not enable periodic Planner scans or molecular DMET.
+
 - Model-Hamiltonian studies use a static scan over the full requested grid.
   Every case uses the solver explicitly selected in the study task contract;
   there is no model initial-scan strategy or ActiveSpaceAudit stage.
@@ -181,8 +196,9 @@ tracking evidence are preserved.
   fragments, FCI, CCSD, or block2 DMRG impurities, and restricted or
   broken-symmetry UHF references. Finite-graph execution requires `Sz=0`;
   translated representative fragments may use a validated nonzero spin sector.
-  Outer-loop energy, density change, and density-fit residual determine DMET
-  convergence; correlation-potential change is diagnostic only. These are
+  Outer-loop energy and consecutive mean-field density change determine DMET
+  convergence; density-fit residual and correlation-potential change are
+  diagnostics only. These are
   solver-stress evidence, not a thermodynamic phase diagnostic.
 
 ## Adaptive Recovery Rule
@@ -215,7 +231,7 @@ remain usable.
 - Unrestricted AVAS selection, chemically named fragment definitions, and rich
   orbital visualization.
 - Different-spin/unrestricted DMRG-CASSCF, transition-RDM/direct-wavefunction
-  root tracking, ab initio DMET including DMRG impurities, and AFQMC solver adapters.
+  root tracking, molecular DMET and periodic DMET with DMRG impurities, and AFQMC solver adapters.
 - State-specific orbital optimization and excited-state SC-NEVPT2.
 - Periodic MP2/CC, calibrated periodic correlated diagnostics, periodic Planner
   scans, and interacting model twist scans. Registered fcDMFT periodic

@@ -124,6 +124,11 @@ def _materialize_attachments(
     except ValueError:
         decoded_request = None
     array_paths = {ref['path'] for ref in array_references(decoded_request)}
+    from ..embedding.artifacts import embedding_artifact_references
+    array_paths.update(
+        ref['path'] for ref in embedding_artifact_references(decoded_request)
+        if ref['kind'] != 'correlated_subspace_audit'
+    )
     array_size = 0
     for index, item in enumerate(raw_attachments):
         if not isinstance(item, dict):

@@ -6,7 +6,11 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from pyscf_agent.lifecycle import ensure_lifecycle, transition_lifecycle
 from pyscf_agent.providers.libdmet.recovery import dmet_task_recovery
 
-from ..adaptive.active_space_contracts import active_space_solver_contract_from_request
+from ..adaptive.active_space_contracts import (
+    active_space_solver_contract_from_request,
+    apply_strong_post_cas_correction,
+)
+from ..adaptive.policies import adaptive_routing_policy
 from ..adaptive.refinement import _runtime_recovery_request
 from .actions import gate_action
 
@@ -203,9 +207,15 @@ def _refresh_cost_estimate(plan: Dict[str, Any]) -> None:
 
 
 def _sync_plan(adaptive: Dict[str, Any], kind: str, plan: Dict[str, Any]) -> None:
+    from ..adaptive.cas_continuation import chain_casscf_orbital_continuation_in_plan
+
     _refresh_cost_estimate(plan)
     key = _PLAN_KEY_BY_KIND.get(kind, 'refined_plan')
-    adaptive[key] = _merge_plan_cases(adaptive.get(key), plan)
+    merged = _merge_plan_cases(adaptive.get(key), plan)
+    # Chain on the whole plan: segment boundaries depend on the cases that were
+    # not part of this review action.
+    chain_casscf_orbital_continuation_in_plan(merged)
+    adaptive[key] = merged
 
 
 def _decision_entries(adaptive: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -435,6 +445,10 @@ def _active_space_for_case(
 
 
 def _configure_casscf(request: Dict[str, Any], active_space: Mapping[str, Any], *, approved: bool) -> None:
+    # A request that was already routed to CAS keeps the post-CAS correction its
+    # plan chose; a request promoted here from another method takes the routing
+    # policy's strong-route correction.
+    was_cas = str(request.get('method') or '').strip().lower() in ('casci', 'casscf')
     request['method'] = 'casscf'
     request['restricted'] = True
     request['xc'] = None
@@ -450,11 +464,8 @@ def _configure_casscf(request: Dict[str, Any], active_space: Mapping[str, Any], 
         request['solver'] = {'name': solver, 'options': options}
     elif solver == 'fci':
         request['solver'] = {'name': solver, 'options': copy.deepcopy(solver_options)}
-    post_cas = request.get('post_cas') if isinstance(request.get('post_cas'), dict) else {}
-    sc_nevpt2 = post_cas.get('sc_nevpt2') if isinstance(post_cas.get('sc_nevpt2'), dict) else {}
-    sc_nevpt2['enabled'] = False
-    post_cas['sc_nevpt2'] = sc_nevpt2
-    request['post_cas'] = post_cas
+    policy = adaptive_routing_policy()['molecular_method_policy']
+    apply_strong_post_cas_correction(request, None if was_cas else policy.get('strong_post_cas'))
 
 
 def _result(

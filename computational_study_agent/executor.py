@@ -137,7 +137,7 @@ def _case_fingerprint(case) -> str:
 
 
 def _study_fingerprint(plan: StudyPlan) -> str:
-    return json_fingerprint({
+    payload = {
         'system_type': plan.system_type,
         'observables': plan.observables,
         'comparison': plan.comparison,
@@ -146,7 +146,10 @@ def _study_fingerprint(plan: StudyPlan) -> str:
             {'case_id': case.case_id, 'fingerprint': _case_fingerprint(case)}
             for case in plan.cases
         ],
-    })
+    }
+    if plan.lattice_size_convergence:
+        payload['lattice_size_convergence'] = plan.lattice_size_convergence
+    return json_fingerprint(payload)
 
 
 def _sanitize_run_token(value: str) -> str:
@@ -738,7 +741,15 @@ def _execute_contexts(plan, executor, contexts, study_work_dir, state, *, locale
         run_id = _case_run_id(case.case_id)
         if attempt > 1 or (study_work_dir / 'cases' / run_id).exists():
             run_id += '-attempt-{0}-{1}'.format(attempt, uuid4().hex[:8])
-        tasks.append(BatchTask(task_id=case.case_id, request=_request_text(case.request),
+        request = case.request
+        if plan.system_type == 'molecular':
+            from .task_input import prepare_molecular_task
+
+            request, errors = prepare_molecular_task(case)
+            if errors:
+                raise ValueError('{0}: {1}'.format(
+                    case.case_id, '; '.join(error['message'] for error in errors)))
+        tasks.append(BatchTask(task_id=case.case_id, request=_request_text(request),
                                channel='study', locale=locale,
                                work_dir=str(study_work_dir / 'cases'), run_id=run_id))
     recoverable_batch = _supports_recoverable_batch(executor)
@@ -1462,6 +1473,10 @@ def _run_study(
     if max_case_attempts < 1:
         raise ValueError('max_case_attempts must be at least 1')
     plan = plan_or_spec if isinstance(plan_or_spec, StudyPlan) else build_study_plan(plan_or_spec)
+    if not collect_only and plan.system_type == 'molecular':
+        from .validation import assert_valid_study_plan
+
+        assert_valid_study_plan(plan)
     executor = task_executor or get_local_executor()
     cost_estimate = copy.deepcopy(plan.cost_estimate) if collect_only else require_plan_cost_approval(plan)
     root = resolve_work_dir(work_dir).resolve()
@@ -1758,6 +1773,21 @@ def _run_study(
     report = StudyReport.from_dict(update_study_report(
         previous_report, report.to_dict(), review_plan=review_plan, review_kind=review.get('kind'),
     ))
+    if full_plan.lattice_size_convergence:
+        from .lattice_size_convergence import summarize
+
+        findings = summarize(full_plan.lattice_size_convergence, report.cases, work_dir=study_work_dir)
+        report.lattice_size_convergence = findings
+        artifact = _write_json_atomic(
+            study_work_dir / 'lattice-size-convergence.json',
+            findings,
+            kind='lattice-size-convergence',
+            description='Periodic mean-field size comparisons, selection and numerical provenance',
+        )
+        report.artifacts = [item for item in report.artifacts if item.get('path') != artifact.get('path')] + [artifact]
+        selected = findings['selected_size']
+        if selected:
+            report.summary += ' Selected KUHF size: {0} × {1} primitive cells.'.format(*selected)
     from .dmet_branches import analyze_branches, is_dmet
     if any(is_dmet(case) for case in report.cases):
         analysis = analyze_branches(report.cases, full_plan.comparison.get('dmet_branch_policy')

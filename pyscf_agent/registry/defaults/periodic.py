@@ -14,6 +14,44 @@ def build_periodic_families(
     CAPABILITY_PLANNED = capability_planned
 
     return {
+        'periodic_solvers': [
+            _capability(
+                'dmet',
+                'libDMET2 periodic DMET',
+                'periodic.solver',
+                planner_allowed=False,
+                required_provider_ids=('provider.libdmet2',),
+                description='Run restricted ab initio DMET from a periodic HF reference and an approved IAO+PAO subspace.',
+                limitations=[
+                    'Requires the independent libdmet2 namespace wheel; legacy libdmet may coexist, while numerical attempts require isolated scratch directories.',
+                    'Supports restricted closed-shell HF, GDF, exxdiv=none, and zero-shift gamma-centered k meshes without reference smearing.',
+                    'Supports disjoint fragments covering the complete unit-cell IAO+PAO space, each containing a valence orbital, with shared FCI or CCSD options and no frozen core or custom interactions.',
+                    'Fragment indices are global localized-orbital indices; multiple fragments use native embedding fitting and retain environment baths at Gamma.',
+                ],
+                metadata={
+                    'embedding_provider': 'libdmet2',
+                    'reference_method': 'hf',
+                    'localization_methods': ['iao_pao'],
+                    'result_schema': 'pyscf-agent.periodic-dmet-result.v1',
+                    'energy_unit': 'Hartree/cell',
+                    'solver_options': {
+                        'impurity_solver': {'type': 'string', 'enum': ['fci', 'ccsd'], 'default': 'fci'},
+                        'max_iterations': {'type': 'integer', 'minimum': 1, 'default': 50},
+                        'energy_tolerance': {'type': 'number', 'exclusiveMinimum': 0, 'default': 1e-6},
+                        'mean_field_density_tolerance': {'type': 'number', 'exclusiveMinimum': 0, 'default': 1e-4},
+                        'fit_max_iterations': {'type': 'integer', 'minimum': 1, 'default': 200},
+                        'beta': {'type': 'number', 'exclusiveMinimum': 0, 'default': 1000.0},
+                        'solver_tolerance': {'type': 'number', 'exclusiveMinimum': 0, 'default': 1e-8},
+                        'solver_max_cycle': {'type': 'integer', 'minimum': 1, 'default': 200},
+                        'solver_max_memory_mb': {'type': 'integer', 'minimum': 1, 'default': 4000},
+                    },
+                    'artifact_kinds': [
+                        'periodic_dmet_result', 'periodic_dmet_iteration_history',
+                        'periodic_dmet_arrays', 'periodic_dmet_output_log', 'periodic_dmet_checkpoint',
+                    ],
+                },
+            ),
+        ],
         'periodic_methods': [
             _capability(
                 'hf',
@@ -213,6 +251,28 @@ def build_periodic_families(
                     'result_shape': 'spin_kpoint_bands',
                     'artifact_kinds': ['periodic_orbitals'],
                     'generated_output_rule': 'Periodic HF/DFT preserves mean-field orbital energies and occupations by spin and k-point as a dedicated artifact.',
+                },
+            ),
+            _capability(
+                'periodic_dmet',
+                'Periodic DMET result',
+                'periodic.observable',
+                ui_visibility='hidden',
+                planner_allowed=False,
+                metadata={
+                    'result_field': 'periodic_dmet',
+                    'requestable_output': False,
+                    'result_shape': 'embedding_summary',
+                    'unit': 'Hartree/cell',
+                    'summary_fields': [
+                        'provider', 'converged', 'energy', 'energy_normalization',
+                        'iterations', 'convergence_reason', 'impurity_solver',
+                    ],
+                    'artifact_kinds': [
+                        'periodic_dmet_result', 'periodic_dmet_iteration_history',
+                        'periodic_dmet_arrays', 'periodic_dmet_output_log', 'periodic_dmet_checkpoint',
+                    ],
+                    'generated_output_rule': 'libDMET2 reports the correlated DMET energy per unit cell and explicit embedding convergence; the periodic HF energy remains a reference value.',
                 },
             ),
         ],

@@ -19,6 +19,98 @@ def page(title, body, *, slug='test-page'):
 
 
 class WikiRetrievalTests(unittest.TestCase):
+    def test_local_neighbors_obey_scope_and_cannot_replace_builtin_title_links(self):
+        core = page('Core', 'DMET planning constraints.', slug='core')
+        core.links = ['Shared rules', 'legacy-observation']
+        shared = page('Shared rules', 'A stable capability constraint.', slug='shared')
+        collision = page('Shared rules', 'A local observation.', slug='local-observation')
+        collision.origin = 'local'
+        legacy = page('Legacy observation', 'A local observation.', slug='legacy-observation')
+        legacy.origin = 'local'
+        legacy.scope = {'provider': 'libdmet'}
+        with patch('computational_study_agent.wiki_retriever.load_wiki_pages',
+                   return_value=[core, shared, collision, legacy]):
+            hits = retrieve_wiki_pages('DMET libdmet2')
+        self.assertEqual([hit.page.slug for hit in hits], ['core', 'shared'])
+
+    def test_model_hamiltonian_query_excludes_periodic_experience(self):
+        periodic = page('Observation', 'DMET energy.', slug='periodic-experience')
+        periodic.origin = 'local'
+        periodic.scope = {'system_type': 'periodic'}
+        model = page('Model observation', 'DMET energy.', slug='model-experience')
+        model.origin = 'local'
+        model.scope = {'system_type': 'model_hamiltonian'}
+        query = build_study_wiki_query('DMET energy', {'system_type': 'model_hamiltonian'})
+        with patch('computational_study_agent.wiki_retriever.load_wiki_pages',
+                   return_value=[periodic, model]):
+            hits = retrieve_wiki_pages(query)
+        self.assertEqual([hit.page.slug for hit in hits], ['model-experience'])
+
+    def test_linked_experience_uses_at_most_two_existing_neighbor_slots(self):
+        core = page('Core', 'DMET constraints.', slug='core')
+        extras = [page('Observation ' + str(i), 'Single case.', slug='local-' + str(i)) for i in range(5)]
+        for extra in extras:
+            extra.origin = 'local'
+        core.links = [extra.slug for extra in extras]
+        with patch('computational_study_agent.wiki_retriever.load_wiki_pages', return_value=[core] + extras):
+            hits = retrieve_wiki_pages('DMET')
+        self.assertEqual(len(hits), 3)
+        self.assertEqual(sum(hit.page.origin == 'local' for hit in hits), 2)
+        with patch('computational_study_agent.wiki_retriever.load_wiki_pages', return_value=extras):
+            self.assertEqual(len(retrieve_wiki_pages('Single case', include_neighbors=False)), 2)
+
+    def test_local_metadata_and_body_share_prompt_budget(self):
+        local = page('DMET observation', 'DMET single-case finding. ' * 300)
+        local.origin = 'local'
+        local.summary = 'DMET ' * 200
+        local.evidence = {'analysis_id': 'analysis:example'}
+        local.scope = {'type': 'observation', 'conditions': 'One specified case.'}
+        with patch('computational_study_agent.wiki_retriever.load_wiki_pages', return_value=[local]):
+            for limit in (0, 1, 20, 350, 1800):
+                with self.subTest(limit=limit):
+                    pack = build_wiki_evidence_pack('DMET', max_chars_per_page=limit)
+                    excerpt = pack['pages'][0]['prompt_excerpt']
+                    self.assertLessEqual(len(excerpt), limit)
+                    rendered = format_wiki_evidence_for_prompt(pack)
+                    header = format_wiki_evidence_for_prompt({'pages': [{'prompt_excerpt': ''}]})
+                    self.assertLessEqual(len(rendered) - len(header), limit + 1)
+        local.scope['conditions'] = 'Special condition. ' * 500
+        local.summary = 'A finding that requires the complete conditions.'
+        with patch('computational_study_agent.wiki_retriever.load_wiki_pages', return_value=[local]):
+            pack = build_wiki_evidence_pack('DMET')
+        rendered = format_wiki_evidence_for_prompt(pack)
+        self.assertLessEqual(len(pack['pages'][0]['prompt_excerpt']), 1800)
+        self.assertIn('Read the full page before applying', rendered)
+        self.assertNotIn('DMET single-case finding.', rendered)
+        self.assertNotIn(local.summary, rendered)
+
+    def test_model_dmet_provider_selects_shared_contract_guidance(self):
+        query = build_study_wiki_query('Use restricted CCSD with unequal fragments.', {
+            'system_type': 'model_hamiltonian', 'base_task': {
+                'solver': {'name': 'dmet', 'options': {'execution_mode': 'finite_graph',
+                    'reference': 'restricted', 'impurity_solver': 'ccsd'}},
+                'embedding': {'enabled': False, 'provider': 'libdmet2'},
+            },
+        })
+        self.assertIn('libdmet2', _tokenize(query))
+        evidence = build_wiki_evidence_pack(query)
+        self.assertIn('LibDMET2 Model DMET Workflow', [page['title'] for page in evidence['pages']])
+        self.assertLessEqual(len(evidence['pages']), 8)
+        self.assertTrue(all(len(page['content']) <= 1800 for page in evidence['pages']))
+        contents = '\n'.join(page['content'] for page in evidence['pages'])
+        self.assertIn('share the full registered libdmet Hubbard request contract', contents)
+        self.assertIn('possibly unequal fragment partitions', contents)
+
+    def test_string_model_dmet_solver_retains_provider_without_embedding_enabled(self):
+        query = build_study_wiki_query('Use the selected DMET provider.', {
+            'system_type': 'model_hamiltonian',
+            'base_task': {'solver': 'dmet', 'embedding': {'provider': 'libdmet2', 'enabled': False}},
+        })
+        self.assertIn('libdmet2', _tokenize(query))
+        self.assertIn('LibDMET2 Model DMET Workflow', [
+            page['title'] for page in build_wiki_evidence_pack(query)['pages']
+        ])
+
     def test_study_metadata_does_not_change_scientific_query_or_ranking(self):
         goal = 'Keep all cases and use finite_graph for DMET.'
         seed = {
@@ -183,6 +275,82 @@ class PublishedWikiGuidanceTests(unittest.TestCase):
         for item in pack['pages']:
             self.assertLessEqual(len(item['content']), 1800)
         return {item['title']: item['content'] for item in pack['pages']}
+
+    def test_provider_rules_are_separate_from_shared_solver_guidance(self):
+        from computational_study_agent.wiki_retriever import load_wiki_pages
+
+        pages = {page.title: page for page in load_wiki_pages()}
+        shared = pages['Model Hamiltonian Solver Support'].body
+        self.assertIn('translation-equivalent Builder U+V', shared)
+        self.assertNotIn('share the full registered libdmet Hubbard request contract', shared)
+        self.assertNotIn('fragment_results records reviewed membership', shared)
+        model = pages['LibDMET2 Model DMET Workflow']
+        self.assertIn('embedding-libdmet2-model-workflow.md', model.body)
+        for rule in ('possibly unequal fragment partitions', 'smearing=false',
+                     'nonzero-spin finite_graph', 'source provenance', 'checkpoint files are diagnostic'):
+            self.assertIn(rule, model.body)
+        periodic = pages['LibDMET2 Periodic DMET Workflow']
+        for rule in ('IAO+PAO', 'list order', 'rank-deficient', 'publish no DMET final energy',
+                     'fresh preparation and review', 'Model density-continuation settings'):
+            self.assertIn(rule, periodic.body)
+
+    def test_libdmet2_installation_keeps_user_built_runtime_out_of_release_payload(self):
+        pages = self.evidence('libdmet2 installation GPL source checkout optional wheel offline bundle')
+        text = pages['Installation And Remote Verification']
+        self.assertIn('user-built GPL runtime', text)
+        self.assertIn('offline bundles exclude', text)
+        self.assertIn('python tools/package_libdmet2_namespace.py', text)
+        self.assertIn('CAFES source checkout', text)
+        self.assertIn('not an installed pyscf_agent module', text)
+        self.assertIn('License-Expression: GPL-3.0-only', text)
+        self.assertNotIn('python -m pyscf_agent.providers.libdmet2.package_namespace', '\n'.join(pages.values()))
+
+    def test_libdmet2_model_ui_guidance_preserves_defaults_and_loaded_inputs(self):
+        pages = self.evidence(
+            'libdmet2 model Calculation Assistant Study Planner provider selection '
+            'Registry defaults saved settings'
+        )
+        text = pages['LibDMET2 Model DMET Workflow']
+        self.assertIn('provider selection with Registry defaults', text)
+        self.assertIn('preserve loaded settings', text)
+        self.assertIn('Switching away from DMET removes its provider binding', text)
+        self.assertIn('an explicit file takes precedence', text)
+        self.assertIn('not an explicit empty partition', text)
+
+    def test_libdmet2_periodic_reference_boundaries_remain_in_bounded_excerpt(self):
+        pages = self.evidence(
+            'libdmet2 periodic single_point unsmeared reference-HF three-dimensional spin-zero GDF'
+        )
+        text = pages['LibDMET2 Periodic DMET Workflow']
+        self.assertIn('three-dimensional single_point jobs', text)
+        self.assertIn('unsmeared restricted spin-zero HF reference', text)
+        self.assertIn('periodic beta does not authorize reference-HF smearing', text)
+        self.assertIn('Model density-continuation settings', text)
+
+    def test_libdmet2_periodic_form_selection_does_not_grant_approval(self):
+        pages = self.evidence(
+            'libdmet2 periodic Calculation Assistant ordered fragments approved artifact identities '
+            'checksums editing reference localization partition invalidates approval'
+        )
+        text = pages['LibDMET2 Periodic DMET Workflow']
+        self.assertIn('IDs and list order', text)
+        self.assertIn('artifact identities and checksums', text)
+        self.assertIn('fragment partition invalidates approval', text)
+        self.assertIn('Form selection never approves a subspace', text)
+        self.assertIn('Periodic Planner scans remain unsupported', text)
+
+    def test_optional_payload_guard_guidance_covers_renaming_and_formal_builds(self):
+        pages = self.evidence(
+            'CAFES libdmet2 release payload guard nested archives renamed wheels '
+            'distribution metadata check_optional_payloads.py formal build'
+        )
+        text = pages['Installation And Remote Verification']
+        self.assertIn('distribution/check_optional_payloads.py', text)
+        self.assertIn('requirements before resolution/download', text)
+        self.assertIn('nested archives and distribution metadata', text)
+        self.assertIn('including renamed wheels', text)
+        self.assertIn('CAFES provider adapters, task examples and documentation remain allowed', text)
+        self.assertIn('that build command does not itself run the guard', text)
 
     def test_failure_diagnostics_keep_physics_and_evidence_confidence_distinct(self):
         pages = self.evidence('SCF nonconvergence strong correlation physics_level routing_level confidence')

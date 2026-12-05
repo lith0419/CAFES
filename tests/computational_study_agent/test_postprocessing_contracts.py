@@ -20,6 +20,93 @@ from tests.computational_study_agent.test_postprocessing import sample_report
 
 
 class PostprocessingContractTests(unittest.TestCase):
+    def test_heatmap_colorbar_does_not_shrink_the_square_frame(self):
+        self._assert_heatmap_layout()
+
+    def _assert_heatmap_layout(self):
+        from matplotlib.figure import Figure
+        from PIL import Image
+
+        report = {'comparison_table': [
+            {'U': x, 'V': y, 'energy': -0.15 + (x + y) / 100}
+            for x in (0, 2, 4) for y in (0, 2, 4)
+        ]}
+        savefig = Figure.savefig
+        measured = []
+
+        def inspect_and_save(fig, *args, **kwargs):
+            fig.canvas.draw()
+            renderer = fig.canvas.get_renderer()
+            frame = fig.axes[0].get_window_extent().transformed(fig.dpi_scale_trans.inverted())
+            measured.extend([*fig.get_size_inches() * 2.54, frame.width * 2.54, frame.height * 2.54])
+            self.assertGreater(fig.axes[1].get_position().x0, fig.axes[0].get_position().x1)
+            self.assertEqual(fig.axes[0].yaxis.label.get_fontsize(), 32)
+            self.assertEqual(fig.axes[1].get_yticklabels()[0].get_fontsize(), 22)
+            for bounds in [ax.get_tightbbox(renderer) for ax in fig.axes] + [
+                    fig._suptitle.get_window_extent(renderer)]:
+                self.assertGreaterEqual(bounds.x0, 0)
+                self.assertGreaterEqual(bounds.y0, 0)
+                self.assertLessEqual(bounds.x1, fig.bbox.width)
+                self.assertLessEqual(bounds.y1, fig.bbox.height)
+            return savefig(fig, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(Figure, 'savefig', inspect_and_save):
+            pp.run_postprocessing(report, [{'tool': 'heatmap', 'x': 'U', 'y': 'V', 'color': 'energy',
+                                           'title': 'Total energy', 'dpi': 100}], output_dir=folder)
+            with Image.open(next(Path(folder).glob('*.png'))) as image:
+                self.assertEqual(image.size, (int(20.5 / 2.54 * 100),) * 2)
+        for actual, expected in zip(measured, (20.5, 20.5, 16, 16)):
+            self.assertAlmostEqual(actual, expected)
+
+    def test_default_line_plot_preserves_physical_frame_and_canvas_sizes(self):
+        self._assert_line_plot_layout()
+
+    def _assert_line_plot_layout(self):
+        from matplotlib.figure import Figure
+        from PIL import Image
+
+        report = sample_report()
+        for row in report['comparison_table']:
+            row['energy'] = -1695.8 + float(row['U'].split()[0]) / 1000
+        measured = {}
+        savefig = Figure.savefig
+
+        def inspect_and_save(fig, *args, **kwargs):
+            fig.canvas.draw()
+            renderer = fig.canvas.get_renderer()
+            axes = fig.axes[0]
+            frame = axes.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
+            measured['canvas'] = fig.get_size_inches() * 2.54
+            measured['frame'] = (frame.width * 2.54, frame.height * 2.54)
+            self.assertEqual(axes.yaxis.label.get_fontsize(), 32)
+            self.assertEqual(axes.get_yticklabels()[0].get_fontsize(), 22)
+            for bounds in (axes.get_tightbbox(renderer), fig._suptitle.get_window_extent(renderer)):
+                self.assertGreaterEqual(bounds.x0, 0)
+                self.assertGreaterEqual(bounds.y0, 0)
+                self.assertLessEqual(bounds.x1, fig.bbox.width)
+                self.assertLessEqual(bounds.y1, fig.bbox.height)
+            return savefig(fig, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(Figure, 'savefig', inspect_and_save):
+            pp.run_postprocessing(report, [{'x': 'U', 'y': 'energy', 'title': 'Lutein SA4: S0 energy',
+                                           'xlabel': 'BLA (Angstrom)', 'ylabel': 'Energy (Ha)',
+                                           'dpi': 100}], output_dir=folder)
+            with Image.open(next(Path(folder).glob('*.png'))) as image:
+                self.assertEqual(image.size, (int(20.5 / 2.54 * 100), int(17 / 2.54 * 100)))
+        for actual, expected in zip(measured['canvas'], (20.5, 17.0)):
+            self.assertAlmostEqual(actual, expected)
+        for actual, expected in zip(measured['frame'], (16.0, 12.8)):
+            self.assertAlmostEqual(actual, expected)
+
+    def test_fixed_plot_layouts_with_bundled_font_and_missing_preferred_font(self):
+        # Linux commonly lacks Arial. Exercise its actual wider bundled fallback
+        # even on hosts where Arial is installed, rather than mocking text bounds.
+        for font in ('DejaVu Sans', 'Unavailable CAFES test font'):
+            with self.subTest(font=font), patch.object(pp, 'DEFAULT_FIGURE_FONT', font), \
+                    self.assertNoLogs('matplotlib.font_manager', level='WARNING'):
+                self._assert_line_plot_layout()
+                self._assert_heatmap_layout()
+
     def test_eligibility_shared_by_preview_and_execution_including_legacy_rows(self):
         report = sample_report()
         report['comparison_table'][0]['status'] = 'failed'

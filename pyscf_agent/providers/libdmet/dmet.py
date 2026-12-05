@@ -10,7 +10,7 @@ from functools import partial
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
 from ...input_validation import boolean, integer, finite_float, reject_unknown_fields
 from ...embedding.reference_density import (
@@ -23,7 +23,10 @@ from .fragment_fitting import (
     fit_fragment_local_correlation_potential,
     prepare_density_fit_lattice,
 )
-from .density_restart import normalize_density_source, load_density_seed, state_metadata
+from .density_restart import (
+    normalize_density_source, load_density_seed, state_metadata,
+    site_density_to_translated, translated_density_to_site,
+)
 from .translation import audit_builder_translation
 from .translation import resolve_primitive_cell_layout as _primitive_cell_layout
 from .block2_impurity import Block2DmetImpuritySolver
@@ -58,6 +61,9 @@ def _expanded_global_density_matrix(lattice: Any, global_density: Any, np: Any) 
             return None
     if expanded.ndim != 3 or expanded.shape[-1] != expanded.shape[-2]:
         return None
+    if hasattr(lattice, 'model_site_order'):
+        order = lattice.model_site_order
+        expanded = expanded[:, order][:, :, order]
     return expanded
 
 
@@ -98,6 +104,7 @@ def _dmet_option_contract() -> Tuple[Dict[str, Any], Dict[str, str], Tuple[str, 
         'initial_correlation_potential', 'reference_density_guess',
         'reference_density_bias', 'solver_tolerance', 'solver_max_cycle',
         'solver_max_memory_mb', 'impurity_scf_diis', 'bath_spin_dimension_policy',
+        'bath_construction',
     }
     missing = sorted(required_defaults.difference(defaults))
     if missing:
@@ -211,7 +218,7 @@ def normalize_dmet_options(options: Optional[Mapping[str, Any]] = None) -> Dict[
         normalized.update(supplied)
 
     if 'execution_mode' not in supplied:
-        if resolution_policies.get('execution_mode') != 'translational_if_eligible_else_finite_graph':
+        if resolution_policies.get('execution_mode') != 'translational_if_eligible_and_no_intersite_v_else_finite_graph':
             raise RuntimeError('Registry does not define the DMET execution-mode resolution policy')
         normalized['execution_mode'] = 'auto'
     if 'fragment_definition' not in supplied:
@@ -305,10 +312,15 @@ def normalize_dmet_options(options: Optional[Mapping[str, Any]] = None) -> Dict[
             'DMET impurity_solver_options are currently available only for block2_dmrg, ccsd or fci'
         )
     normalized['reference_density_source'] = normalize_density_source(normalized.get('reference_density_source'))
+    if normalized.get('correlation_potential_source'):
+        raise ValueError('correlation_potential_source is supported only by the libDMET2 model provider')
     normalized['impurity_solver_options'] = impurity_solver_options
     normalized['bath_spin_dimension_policy'] = str(normalized['bath_spin_dimension_policy']).lower()
     if normalized['bath_spin_dimension_policy'] not in ('native', 'max'):
         raise ValueError('bath_spin_dimension_policy must be native or max')
+    normalized['bath_construction'] = str(normalized['bath_construction']).lower()
+    if normalized['bath_construction'] not in ('native', 'fixed_svd'):
+        raise ValueError('bath_construction must be native or fixed_svd')
     normalized['impurity_scf_diis'] = boolean(
         normalized.get('impurity_scf_diis'), 'DMET impurity_scf_diis',
     )
@@ -468,6 +480,7 @@ def _embedding_electron_count_from_projected_density(
     *,
     fractional_occupation_count: int = 0,
     fractional_sector_electron_count: Optional[int] = None,
+    use_projected_fractional_sector: bool = False,
 ) -> Tuple[int, Dict[str, Any]]:
     """Derive a stable impurity sector after the bath projection.
 
@@ -475,7 +488,8 @@ def _embedding_electron_count_from_projected_density(
     its projected embedding space.  A fractionally occupied ensemble does not:
     the eigenvalue bath carries additional partially occupied environment
     modes, while the impurity solver still requires one fixed-N sector.  Keep
-    the established valence-sector count for that case and record the choice.
+    the established valence-sector count for that case unless the impurity
+    solver can retain a fixed-N ensemble matching the projected count.
     """
 
     density = np.asarray(folded_density)
@@ -498,7 +512,8 @@ def _embedding_electron_count_from_projected_density(
     real_traces = traces.real.astype(float)
     projected_count = float(np.sum(real_traces))
     fractional_occupation_count = int(fractional_occupation_count)
-    if fractional_occupation_count:
+    use_valence_sector = fractional_occupation_count and not use_projected_fractional_sector
+    if use_valence_sector:
         if fractional_sector_electron_count is None:
             raise ValueError(
                 'Fractionally occupied DMET references require an explicit fixed-N '
@@ -537,10 +552,10 @@ def _embedding_electron_count_from_projected_density(
         'projected_electron_count': projected_count,
         'selected_electron_count': electron_count,
         'rounded_electron_count': (
-            None if fractional_occupation_count else electron_count
+            None if use_valence_sector else electron_count
         ),
         'fractional_sector_electron_count': (
-            electron_count if fractional_occupation_count else None
+            electron_count if use_valence_sector else None
         ),
         'rounding_error': rounding_error,
         'rounding_tolerance': _PROJECTED_ELECTRON_COUNT_TOLERANCE,
@@ -1050,12 +1065,16 @@ def _validate_regular_topology(
 def validate_dmet_model_request(
     spec: Mapping[str, Any],
     options: Optional[Mapping[str, Any]] = None,
+    *,
+    provider: Literal['libdmet', 'libdmet2'] = 'libdmet',
 ) -> Tuple[List[str], Optional[Dict[str, Any]]]:
     errors: List[str] = []
     try:
         normalized_options = normalize_dmet_options(options)
     except ValueError as exc:
         return [str(exc)], None
+    if provider != 'libdmet2' and normalized_options['bath_construction'] == 'fixed_svd':
+        return ['bath_construction=fixed_svd is available only with the libDMET2 translational provider'], None
 
     if str(spec.get('model') or 'hubbard').strip().lower() != 'hubbard':
         errors.append('The libDMET adapter currently supports the single-band Hubbard model only')
@@ -1131,7 +1150,7 @@ def validate_dmet_model_request(
     builder_translated_topology = bool(builder_translation_audit['eligible'])
     translation_backend_candidate = (
         'native_lattice'
-        if native_translated_topology
+        if native_translated_topology and not any(abs(value) > 1e-10 for value in intersite_values)
         else ('builder_primitive_cell' if builder_translated_topology else None)
     )
     builder_translation_checks = builder_translation_audit.get('checks') or {}
@@ -1165,9 +1184,9 @@ def validate_dmet_model_request(
             if uses_builder_template
             else _is_uniform(hopping_values)
         ),
-        'no_intersite_interaction': all(
+        'supported_intersite_interaction': all(
             abs(value) <= 1.0e-10 for value in intersite_values
-        ),
+        ) or (uses_builder_template and not normalized_options['interacting_bath']),
         'automatic_fragment_selector': not any((
             normalized_options['fragments'],
             normalized_options['impurity_site_ids'],
@@ -1192,7 +1211,11 @@ def validate_dmet_model_request(
     elif requested_execution_mode == 'finite_graph':
         execution_mode = 'finite_graph'
     else:
-        execution_mode = 'translational' if translated_eligible else 'finite_graph'
+        # Existing U+V studies use independent finite-graph fragment fits.
+        # Opt into the translation constraint explicitly, even on eligible graphs.
+        execution_mode = 'translational' if (
+            translated_eligible and not any(abs(value) > 1e-10 for value in intersite_values)
+        ) else 'finite_graph'
     translation_backend = (
         translation_backend_candidate
         if execution_mode == 'translational' and translated_eligible
@@ -1221,6 +1244,11 @@ def validate_dmet_model_request(
             )
         )
     )
+    if execution_mode == 'finite_graph' and translated_eligible and requested_execution_mode != 'finite_graph':
+        execution_mode_reason = (
+            'Automatic mode preserves finite-graph U+V fitting; request '
+            'execution_mode=translational explicitly to share a representative fragment.'
+        )
 
     fragment_definition = normalized_options['fragment_definition']
     impurity_shape = list(normalized_options['impurity_shape'])
@@ -1325,12 +1353,10 @@ def validate_dmet_model_request(
                 'translated impurity electron count {1}; choose a compatible '
                 'impurity size'.format(spin_difference, impurity_electron_count)
             )
-    if normalized_options['bath_spin_dimension_policy'] == 'max' and (
-        execution_mode != 'finite_graph' or normalized_options['interacting_bath']
-    ):
-        errors.append('Max spin bath requires finite_graph execution and interacting_bath=false')
-    if normalized_options['reference_density_source'] and execution_mode != 'finite_graph':
-        errors.append('DMET density warm starts require finite_graph execution')
+    if normalized_options['bath_spin_dimension_policy'] == 'max' and normalized_options['interacting_bath']:
+        errors.append('Max spin bath requires interacting_bath=false')
+    if normalized_options['bath_construction'] == 'fixed_svd' and normalized_options['interacting_bath']:
+        errors.append('Fixed SVD bath requires interacting_bath=false')
     errors.extend(validate_reference_density_guess(spec, {
         **normalized_options,
         'execution_mode': execution_mode,
@@ -1915,12 +1941,29 @@ def _translated_builder_lattice(
     supercell = libdmet_lattice.SuperCell(unit_cell, impurity_shape)
     lattice = libdmet_lattice.LatticeModel(supercell, outer_shape)
 
+    site_by_cell_basis = {
+        (tuple(site['cell_index']), int(site['basis_index'])): int(site['id'])
+        for site in spec['sites']
+    }
+    orbital_site_ids = []
+    for outer_cell in lattice.cells:
+        for inner_cell in itertools.product(*[range(n) for n in impurity_shape]):
+            cell = tuple((np.asarray(outer_cell) * impurity_shape + inner_cell) % lattice_shape)
+            orbital_site_ids.extend(site_by_cell_basis[(cell, int(s['basis_index']))] for s in basis_sites)
+    # libDMET orders by supercell, whereas Builder IDs can have any ordering.
+    lattice.model_site_order = np.argsort(orbital_site_ids)
+
     basis_size = int(audit['basis_size'])
     internal_cells = list(itertools.product(*[range(length) for length in impurity_shape]))
     internal_cell_position = {
         tuple(cell): position for position, cell in enumerate(internal_cells)
     }
     h1e = np.zeros((lattice.ncells, lattice.nscsites, lattice.nscsites), dtype=float)
+    has_v = configuration['contains_intersite_v']
+    h2e = np.zeros(
+        ((lattice.ncells,) if has_v else ()) + (lattice.nscsites,) * 4,
+        dtype=float,
+    )
     for source_cell in internal_cells:
         source_cell_array = np.asarray(source_cell, dtype=int)
         source_cell_position = internal_cell_position[tuple(source_cell)]
@@ -1945,6 +1988,12 @@ def _translated_builder_lattice(
             h1e[cell_index, target_orbital, source_orbital] += (
                 float(term['t']) * int(term.get('multiplicity', 1))
             )
+            if has_v:
+                # The audit contains both directed orientations of each bond.
+                h2e[cell_index, target_orbital, target_orbital,
+                    source_orbital, source_orbital] += (
+                        float(term['V']) * int(term.get('multiplicity', 1))
+                    )
 
     zero_cell = lattice.cell_pos2idx(np.zeros(dimension, dtype=int))
     for internal_position, _cell in enumerate(internal_cells):
@@ -1963,11 +2012,11 @@ def _translated_builder_lattice(
             '(maximum k-space error={0:.3e})'.format(hermiticity_error)
         )
 
-    h2e = np.zeros((lattice.nscsites,) * 4, dtype=float)
+    onsite_h2 = h2e[zero_cell] if has_v else h2e
     for internal_position, _cell in enumerate(internal_cells):
         for basis_site in basis_sites:
             orbital = internal_position * basis_size + int(basis_site['basis_index'])
-            h2e[orbital, orbital, orbital, orbital] = float(basis_site.get('U', 0.0))
+            onsite_h2[orbital, orbital, orbital, orbital] += float(basis_site.get('U', 0.0))
     hamiltonian = libdmet_hamiltonian.HamNonInt(lattice, h1e, h2e)
     lattice.setHam(hamiltonian, use_hcore_as_emb_ham=True)
     return lattice, hamiltonian
@@ -1982,6 +2031,7 @@ def _zero_correction_starting_potential(
     *,
     slater: Any,
     np: Any,
+    lattice: Any = None,
 ) -> Tuple[Any, Any, Any, Any, Dict[str, Any]]:
     """Build libDMET's physical mean-field baseline with zero auxiliary correction.
 
@@ -2002,13 +2052,47 @@ def _zero_correction_starting_potential(
             np=np,
         )
 
+    transferred_stripe = None
+    if configuration.get('reference_density_source') and configuration['execution_mode'] == 'translational':
+        transferred_stripe, translation_error = site_density_to_translated(
+            spec, configuration, lattice, initial_density, np=np,
+        )
+        initialization.update({
+            'translation_symmetry_max_abs_error': translation_error,
+            'physical_baseline_projection': 'reference_cell_block',
+            'density_representation': 'full_site_spin_1rdm',
+        })
+
     def physical_baseline(spin_density: Any) -> Any:
+        # Keep the existing cell-local Vcor parameterization. For a translated
+        # donor, build target J/K from the full periodic density before taking
+        # its R=0 block. Retain the intercell interaction in the J/K contraction.
+        if transferred_stripe is not None:
+            spin_density = transferred_stripe[:, 0]
         reference_density = (
             np.asarray(spin_density, dtype=float).sum(axis=0)
             if restricted
             else np.asarray(spin_density, dtype=float)
         )
-        value = np.asarray(slater.get_veff(reference_density, hamiltonian.H2), dtype=float)
+        if getattr(hamiltonian, 'H2_format', None) == 'nearest':
+            from .translated_interactions import nearest_veff
+            if transferred_stripe is None:
+                density_k = np.repeat(reference_density[..., None, :, :], lattice.ncells, axis=-3)
+                if restricted:
+                    density_k = density_k[None]
+                value = nearest_veff(lattice, hamiltonian.H2, density_k, restricted=restricted)[:, 0].real
+            else:
+                density_k = lattice.R2k(transferred_stripe)
+                if restricted:
+                    density_k = density_k.sum(axis=0, keepdims=True)
+                value = lattice.k2R(nearest_veff(
+                    lattice, hamiltonian.H2, density_k, restricted=restricted,
+                ))[:, 0]
+                if np.max(np.abs(value.imag), initial=0) > 1e-10:
+                    raise ValueError('Translated density produces a complex local HF baseline')
+                value = value.real
+        else:
+            value = np.asarray(slater.get_veff(reference_density, hamiltonian.H2), dtype=float)
         if value.ndim == 2:
             value = value[np.newaxis, :, :]
         if restricted and value.shape[0] == 1:
@@ -2205,14 +2289,41 @@ def _noninteracting_v_fragment_energy(
     potential. No auxiliary correlation potential enters this observable.
     """
     energy_lattice = copy.copy(fragment_lattice)
+    extra = {}
+    if energy_lattice.H2_format == 'nearest':
+        from .translated_interactions import transform_density_density
+        extra['H2_given'] = transform_density_density(energy_lattice, basis)
     physical_ham, _ = slater.embHam(
         energy_lattice, basis, correlation_potential,
-        local=True, int_bath=True,
+        local=True, int_bath=True, **extra,
     )
     return float(slater.get_E_dmet(
         basis, energy_lattice, physical_ham, 0.0,
         solver=impurity_solver, solver_args=dict(solver_args),
     ))
+
+
+def _construct_translated_impurity_hamiltonian(
+    lattice, density, correlation_potential, configuration, basis_kind,
+    mean_field_baseline, *, dmet, slater, np,
+):
+    """Use the same NIB environment field and bath policy as the finite graph."""
+    if basis_kind == 'eig' and configuration['bath_spin_dimension_policy'] == 'max':
+        from .spin_bath import max_spin_eigen_bath
+        basis, diagnostics = max_spin_eigen_bath(lattice, density)
+    else:
+        basis = slater.embBasis(lattice, density, local=True, orth=True, kind=basis_kind)
+        diagnostics = {'policy': 'native', 'kind': basis_kind}
+    potential = correlation_potential
+    if configuration['contains_intersite_v']:
+        correction = np.array(correlation_potential.get() - mean_field_baseline, copy=True)
+        potential = dmet.VcorLocal(configuration['reference'] == 'restricted', False, lattice.nscsites)
+        potential.assign(correction)
+        # Native embHam repeats the correction over cells and removes only the
+        # reference impurity contribution. Keep the mean-field lattice separate.
+        lattice.use_hcore_as_emb_ham = False
+    ham, h1 = slater.embHam(lattice, basis, potential, local=True, int_bath=False)
+    return ham, h1, basis, diagnostics
 
 
 def _prepare_interacting_bath_mean_field(
@@ -2232,11 +2343,20 @@ def _prepare_interacting_bath_mean_field(
         total_density_k = total_density_k * 2.0
     # Cell-local interactions use the R=0 density (the k-point average).
     # Their physical HF potential is the same at every k point.
-    mean_field_veff = slater.get_veff(total_density_k.mean(axis=1), hamiltonian.H2)
-    if configuration['reference'] == 'restricted':
-        mean_field_veff_k = mean_field_veff[0]
+    if getattr(hamiltonian, 'H2_format', None) == 'nearest':
+        from .translated_interactions import nearest_veff
+        mean_field_veff_k = nearest_veff(
+            lattice, hamiltonian.H2, total_density_k,
+            restricted=configuration['reference'] == 'restricted',
+        )
+        if configuration['reference'] == 'restricted':
+            mean_field_veff_k = mean_field_veff_k[0]
     else:
-        mean_field_veff_k = mean_field_veff[:, np.newaxis]
+        mean_field_veff = slater.get_veff(total_density_k.mean(axis=1), hamiltonian.H2)
+        if configuration['reference'] == 'restricted':
+            mean_field_veff_k = mean_field_veff[0]
+        else:
+            mean_field_veff_k = mean_field_veff[:, np.newaxis]
     lattice.rdm1_lo_k = total_density_k
     lattice.rdm1_lo_R = lattice.k2R(total_density_k)
     lattice.fock_lo_k = lattice.hcore_lo_k + mean_field_veff_k
@@ -2311,6 +2431,8 @@ def _run_finite_graph_dmet(
     translation_tied_fit = bool(
         configuration['translation_symmetry']['eligible']
         and configuration['translation_symmetry']['checks']['automatic_fragment_selector']
+        # Preserve the established finite-graph U+V fitting parameterization.
+        and not configuration['contains_intersite_v']
     )
     final_fragment_fit: Dict[str, Any] = {}
 
@@ -2711,21 +2833,18 @@ def _run_finite_graph_dmet(
 
 def _execute_hubbard_dmet(
     spec: Mapping[str, Any],
-    options: Optional[Mapping[str, Any]] = None,
+    configuration: Mapping[str, Any],
     *,
     scratch_directory: Optional[str] = None,
     collect_local_rdms: bool = False,
 ) -> Dict[str, Any]:
-    errors, configuration = validate_dmet_model_request(spec, options)
-    if errors or configuration is None:
-        raise ValueError('; '.join(errors))
-
     try:
         import numpy as np  # pylint: disable=import-outside-toplevel
         import scipy.linalg as la  # pylint: disable=import-outside-toplevel
         from pyscf import lib  # pylint: disable=import-outside-toplevel
         import libdmet.dmet.Hubbard as dmet  # pylint: disable=import-outside-toplevel
         from libdmet.routine import slater  # pylint: disable=import-outside-toplevel
+        from .noninteracting_ensemble import RestrictedNoninteractingEnsemble
     except ImportError as exc:  # pragma: no cover - optional provider
         raise RuntimeError('DMET execution requires the optional libDMET provider') from exc
 
@@ -2761,6 +2880,7 @@ def _execute_hubbard_dmet(
             tlist=[configuration['libdmet_hopping_parameter']],
         )
         lattice.setHam(hamiltonian, use_hcore_as_emb_ham=True)
+    fragment_lattice = copy.copy(lattice)
     filling = copy.deepcopy(configuration['mean_field_filling'])
     restricted = configuration['reference'] == 'restricted'
     (
@@ -2777,13 +2897,21 @@ def _execute_hubbard_dmet(
         lattice.nscsites,
         slater=slater,
         np=np,
+        lattice=lattice,
     )
-    impurity_solver = _solver(
+    native_impurity_solver = _solver(
         dmet,
         configuration,
         scratch_directory,
         solver_id='representative-impurity',
     )
+    ensemble_solver = RestrictedNoninteractingEnsemble(lattice.nimp) if (
+        restricted
+        and configuration['impurity_solver'] == 'fci'
+        and configuration['onsite_u'] == 0.0
+        and not configuration['contains_intersite_v']
+        and math.isinf(_lattice_scf_beta(configuration))
+    ) else None
     chemical_potential = None
     last_dmu = 0.0
     previous_energy = 0.0
@@ -2820,7 +2948,7 @@ def _execute_hubbard_dmet(
             mean_field_result,
             np,
         )
-        if configuration['interacting_bath']:
+        if configuration['interacting_bath'] or configuration['contains_intersite_v']:
             _prepare_interacting_bath_mean_field(
                 lattice,
                 hamiltonian,
@@ -2828,15 +2956,28 @@ def _execute_hubbard_dmet(
                 configuration,
                 slater=slater,
                 np=np,
+                mirrors=(fragment_lattice,),
             )
-        impurity_hamiltonian, h1e_energy, basis = dmet.ConstructImpHam(
-            lattice,
-            density,
-            correlation_potential,
-            matching=False,
-            int_bath=bool(configuration['interacting_bath']),
-            kind=basis_kind,
-        )
+        if not configuration['interacting_bath'] and (
+            configuration['contains_intersite_v'] or configuration['bath_spin_dimension_policy'] == 'max'
+        ):
+            impurity_hamiltonian, h1e_energy, basis, bath_diagnostics = (
+                _construct_translated_impurity_hamiltonian(
+                    fragment_lattice, density, correlation_potential, configuration,
+                    basis_kind, mean_field_baseline_potential,
+                    dmet=dmet, slater=slater, np=np,
+                )
+            )
+        else:
+            impurity_hamiltonian, h1e_energy, basis = dmet.ConstructImpHam(
+                lattice,
+                density,
+                correlation_potential,
+                matching=False,
+                int_bath=bool(configuration['interacting_bath']),
+                kind=basis_kind,
+            )
+            bath_diagnostics = {'policy': 'native', 'kind': basis_kind}
         _adapt_unrestricted_overlap_for_pyscf(
             impurity_hamiltonian,
             configuration,
@@ -2847,18 +2988,27 @@ def _execute_hubbard_dmet(
         folded_density = dmet.foldRho_k(mean_field_result['rho_k'], basis_k)
         if restricted:
             folded_density = folded_density * 2.0
+        impurity_solver = native_impurity_solver
+        fractional_count = occupation_diagnostics['fractional_occupation_count'] or 0
+        if ensemble_solver is not None and fractional_count:
+            # A noninteracting Fermi shell has an exact, symmetry-preserving
+            # fixed-N ensemble when the projected count is even. A single FCI
+            # eigenvector from that shell can give a different fragment density.
+            projected_count = float(np.trace(folded_density, axis1=-2, axis2=-1).sum().real)
+            even_count = 2 * round(projected_count / 2)
+            if abs(projected_count - even_count) <= _PROJECTED_ELECTRON_COUNT_TOLERANCE:
+                impurity_solver = ensemble_solver
         impurity_electron_count, electron_count_diagnostics = (
             _embedding_electron_count_from_projected_density(
                 folded_density,
                 int(impurity_hamiltonian.norb),
                 configuration['reference'],
                 np,
-                fractional_occupation_count=(
-                    occupation_diagnostics['fractional_occupation_count'] or 0
-                ),
+                fractional_occupation_count=fractional_count,
                 fractional_sector_electron_count=(
                     int(lattice.ncore) + int(lattice.nval)
                 ) * 2,
+                use_projected_fractional_sector=impurity_solver is ensemble_solver,
             )
         )
         impurity_sector = {
@@ -2885,18 +3035,27 @@ def _execute_hubbard_dmet(
             )
         )
         last_dmu += float(dmu)
-        rho_imp, energy_per_site, _normalized_electron_count = dmet.transformResults(
-            rho_emb,
-            embedded_energy,
-            basis,
-            impurity_hamiltonian,
-            h1e_energy,
-            lattice=lattice,
-            last_dmu=last_dmu,
-            int_bath=bool(configuration['interacting_bath']),
-            solver=impurity_solver,
-            solver_args=solver_args,
-        )
+        if configuration['contains_intersite_v'] and not configuration['interacting_bath']:
+            rho_imp, _, _ = slater.transformResults(
+                rho_emb, None, basis, impurity_hamiltonian, lattice=fragment_lattice,
+            )
+            energy_per_site = _noninteracting_v_fragment_energy(
+                fragment_lattice, basis, correlation_potential,
+                impurity_solver, solver_args, slater=slater,
+            ) / lattice.nscsites
+        else:
+            rho_imp, energy_per_site, _normalized_electron_count = dmet.transformResults(
+                rho_emb,
+                embedded_energy,
+                basis,
+                impurity_hamiltonian,
+                h1e_energy,
+                lattice=lattice,
+                last_dmu=last_dmu,
+                int_bath=bool(configuration['interacting_bath']),
+                solver=impurity_solver,
+                solver_args=solver_args,
+            )
         energy_per_site = float(energy_per_site)
         fragment_spin_population = _spin_population_summary(rho_imp, configuration, np)
         fragment_electron_count = float(
@@ -2938,17 +3097,20 @@ def _execute_hubbard_dmet(
             configuration, iteration, adiis, np,
         )
         correlation_potential.update(next_parameters)
+        # Match the native periodic driver: convergence is per representative
+        # impurity cell, independent of the number of cells in the lattice.
         convergence_energy = float(energy_per_site * lattice.supercell.nsites)
         energy_change = float(convergence_energy - previous_energy)
         previous_energy = convergence_energy
         iteration_records.append({
             'iteration': iteration + 1,
             'energy_per_site': energy_per_site,
-            'representative_fragment_energy': convergence_energy,
+            'representative_fragment_energy': float(energy_per_site * lattice.supercell.nsites),
             'mean_field_energy_per_site': mean_field_energy_per_site,
             'energy_change': energy_change,
             'mean_field_rdm1_change_max_abs': density_change,
             'bath_basis': copy.deepcopy(occupation_diagnostics),
+            'bath_spin_dimensions': copy.deepcopy(bath_diagnostics),
             'embedding_orbital_count': int(basis.shape[-1]),
             'impurity_electron_count': int(solver_args['nelec']),
             'electron_count_selection': copy.deepcopy(
@@ -3004,6 +3166,11 @@ def _execute_hubbard_dmet(
 
     assert energy_per_site is not None
     assert mean_field_energy_per_site is not None
+    # Save the density evaluated in the last iteration, not a density generated
+    # from the next (already mixed) potential or the correlated embedding 1RDM.
+    final_arrays['mean_field_density_matrix'] = translated_density_to_site(
+        spec, configuration, lattice, density, np=np,
+    )
     site_count = int(configuration['site_count'])
     total_energy = float(energy_per_site * site_count)
     iteration_history = {
@@ -3012,7 +3179,7 @@ def _execute_hubbard_dmet(
         'iteration_count': len(iteration_records),
         'convergence_contract': _native_convergence_contract(
             configuration,
-            energy_measure='representative_fragment_energy',
+            energy_measure='energy_per_cell',
         ),
         'correlation_potential_fit': _native_fitting_contract(_density_fit_beta(configuration)),
         'records': iteration_records,
@@ -3065,6 +3232,7 @@ def _execute_hubbard_dmet(
             'mean_field_baseline_array_key': 'mean_field_baseline_potential',
         },
         'reference_density_initialization': reference_density_initialization,
+        'mean_field_state': state_metadata(spec, configuration, converged=converged),
         'configuration': copy.deepcopy(configuration),
         'iteration_history': iteration_history,
         'bath': {
@@ -3072,6 +3240,15 @@ def _execute_hubbard_dmet(
             'interacting_bath': bool(configuration['interacting_bath']),
             'spin_dimension_policy': configuration['bath_spin_dimension_policy'],
             'embedding_orbital_count': int(final_arrays['embedding_basis'].shape[-1]),
+            'spin_dimension_diagnostics': copy.deepcopy(bath_diagnostics),
+            'noninteracting_v_convention': (
+                {
+                    'environment': 'density_updated_physical_fock_minus_impurity_jk',
+                    'auxiliary_potential': 'fitted_correction_without_seed_hf_baseline',
+                    'energy': 'full_physical_hamiltonian_democratic_partition',
+                }
+                if configuration['contains_intersite_v'] else None
+            ),
             'basis_shape': list(final_arrays['embedding_basis'].shape),
             'basis_policy': 'eig_for_fractional_mean_field_occupations_otherwise_svd',
             'basis_kinds_used': sorted({
@@ -3095,6 +3272,9 @@ def run_hubbard_dmet(
     scratch_directory: Optional[str] = None,
     collect_local_rdms: bool = False,
 ) -> Dict[str, Any]:
+    errors, configuration = validate_dmet_model_request(spec, options)
+    if errors or configuration is None:
+        raise ValueError('; '.join(errors))
     scratch_path = Path(scratch_directory or 'libdmet-scratch').expanduser().resolve()
     scratch_path.mkdir(parents=True, exist_ok=True)
     log_path = scratch_path / 'log-libdmet-output.log'
@@ -3129,7 +3309,7 @@ def run_hubbard_dmet(
                     )
                 result = _execute_hubbard_dmet(
                     spec,
-                    options,
+                    configuration,
                     scratch_directory=str(scratch_path),
                     collect_local_rdms=collect_local_rdms,
                 )
