@@ -10,7 +10,7 @@ import unittest
 from computational_study_agent.application import StudyApplicationService
 from pyscf_agent.web.ui import dmet_ui_contract
 from pyscf_agent.application import CalculationApplicationService
-from tests.computational_study_agent.support import hubbard_dimer_spec
+from tests.computational_study_agent.support import hubbard_dimer_spec, providers_installed
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,6 +39,7 @@ function numericInputValue(id, fallback) {return Number(control(id).value) || fa
 
 @unittest.skipUnless(shutil.which('node'), 'node is not installed')
 class DmetBetaWebUiTests(unittest.TestCase):
+    @providers_installed()
     def test_planner_preserves_explicit_translated_v_through_save_and_validation(self):
         from tests.pyscf_agent.test_libdmet_dmet import _periodic_honeycomb_spec
         from pyscf_agent.providers.libdmet.dmet import validate_dmet_model_request
@@ -191,6 +192,7 @@ console.log(JSON.stringify(saved));
             task['solver']['options']['impurity_solver_options']['beta'] = beta
             self.assertFalse(service.validate_task_spec(task)['valid'])
 
+    @providers_installed()
     def test_planner_beta_round_trip_survives_saved_study_preparation(self):
         options = self.ui_options(planner=True)
         spec = {'name': 'beta-ui', 'objective': 'Verify beta input',

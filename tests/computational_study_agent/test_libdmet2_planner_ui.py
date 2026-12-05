@@ -11,7 +11,7 @@ import unittest
 from computational_study_agent.application import StudyApplicationService
 from computational_study_agent.web_ui import DMET_UI_CONTRACT, build_study_index_html
 from pyscf_agent.registry import default_registry
-from tests.computational_study_agent.support import hubbard_dimer_spec
+from tests.computational_study_agent.support import hubbard_dimer_spec, providers_installed
 from tests.pyscf_agent.test_dmet_beta_web_ui import DOM
 
 
@@ -168,6 +168,7 @@ assert.equal(control('planner-dmet-block2-preset').value,'');
 assert.equal(control('planner-dmet-block2-ordering').value,'');
 """)
 
+    @providers_installed()
     def test_form_payload_reaches_saved_study_cases_and_explicit_overrides(self):
         source = {'name': 'planner-provider', 'system_type': 'model_hamiltonian',
                   'base_model_spec': hubbard_dimer_spec(),

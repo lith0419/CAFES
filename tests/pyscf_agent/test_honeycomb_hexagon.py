@@ -16,6 +16,7 @@ from computational_study_agent.application import StudyApplicationService
 from computational_study_agent.costing import estimate_case_cost
 from pyscf_agent.providers.libdmet.dmet import validate_dmet_model_request
 from pyscf_agent.providers.libdmet.availability import libdmet_availability
+from tests.computational_study_agent.support import providers_installed
 from tests.pyscf_agent.test_dmet_beta_web_ui import DOM
 from tests.pyscf_agent.test_libdmet_dmet import _periodic_honeycomb_spec
 
@@ -110,6 +111,7 @@ class HoneycombHexagonTests(unittest.TestCase):
             self.assertTrue(config['contains_intersite_v'])
             self.assertEqual(config['fragment_site_counts'], [6, 6, 6])
 
+    @providers_installed()
     def test_saved_plan_round_trip_and_dmrg_embedding_cost(self):
         spec = _periodic_honeycomb_spec(6, 6)
         options = {**OPTIONS, 'impurity_solver': 'block2_dmrg'}

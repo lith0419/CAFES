@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from computational_study_agent import StudyCase, StudyPlan
 
@@ -142,3 +143,15 @@ class StudyAgentTestCase(unittest.TestCase):
                 'structured_results': {'task_type': 'molecular', 'method': 'mp2'},
             },
         }
+
+
+def providers_installed():
+    """Treat optional providers as installed while preparing a local Study.
+
+    Tests of form and plan round trips do not run calculations, so their
+    result must not depend on which optional providers this host has.
+    """
+    return mock.patch(
+        'computational_study_agent.provider_preflight._availability',
+        lambda _provider_id: {'available': True, 'model_dmet_available': True, 'reason': ''},
+    )
