@@ -8,8 +8,7 @@ function setPre(id, value) {
 }
 
 function t(key) {
-  const bundle = TRANSLATIONS.en || {};
-  return bundle[key] || key;
+  return UI_STRINGS[key] || key;
 }
 
 function normalizedActiveSpaceSolverName(value) {
@@ -26,7 +25,7 @@ function activeSpaceSolverLabel(value) {
     return 'block2 DMRG';
   }
   if (solver === 'fci') {
-    return langText('PySCF Full CI', 'PySCF Full CI');
+    return 'PySCF Full CI';
   }
   return solver ? solver.toUpperCase() : 'n/a';
 }
@@ -44,20 +43,6 @@ function resultsSolverName(results) {
   return normalizedActiveSpaceSolverName(results.solver || casResult.solver || dmrgResult.solver);
 }
 
-function updateOutputLabels() {
-  const labels = (TRANSLATIONS.en || {}).outputLabels || {};
-  document.querySelectorAll('input[name="outputs"]').forEach((input) => {
-    const label = input.parentElement;
-    if (!label) {
-      return;
-    }
-    const textNode = label.lastChild;
-    if (textNode) {
-      textNode.textContent = labels[input.value] || input.value;
-    }
-  });
-}
-
 function updateRegisteredOptionLabels() {
   document.querySelectorAll('option[data-label-key]').forEach((option) => {
     option.textContent = t(option.dataset.labelKey);
@@ -65,9 +50,7 @@ function updateRegisteredOptionLabels() {
 }
 
 function updateStaticText() {
-  document.documentElement.lang = t('htmlLang');
   document.title = t('pageTitle');
-  document.getElementById('lang-toggle').textContent = t('toggleLabel');
   document.getElementById('study-agent-link').textContent = t('openStudyAgent');
   document.getElementById('wiki-link').textContent = t('openWiki');
   document.getElementById('hero-title').textContent = t('heroTitle');
@@ -206,7 +189,6 @@ function updateStaticText() {
     document.getElementById('llm-result-analysis').textContent = llmResultAnalysisAvailable() ? t('llmResultAnalysisEmpty') : t('llmResultAnalysisUnavailable');
   }
   updateRegisteredOptionLabels();
-  updateOutputLabels();
   syncActiveSpaceMethodControls();
   renderTaskSessionSelector();
   updateRequestPlaceholder(null);
@@ -223,16 +205,6 @@ function updateStaticText() {
   }
   setAnalyzeState(false);
   renderWikiExtractionControls();
-}
-
-function setLanguage(nextLanguage) {
-  currentLanguage = 'en';
-  try {
-    window.localStorage.removeItem('pyscf-agent-ui-language');
-  } catch (error) {
-  }
-  updateStaticText();
-  renderConversation(conversationHistory, lastExecutionPayload ? lastExecutionPayload.messages || [] : []);
 }
 
 function formatRequestSource(source) {
@@ -518,22 +490,22 @@ function activeSpaceApprovalReview(activeSpace, contract) {
   );
   return {
     rows: [
-      [langText('CAS', 'CAS'), `CAS(${contract.nelecas ?? consistency.final_nelecas ?? activeSpace.nelecas ?? '?'}e, ${contract.ncas ?? consistency.final_ncas ?? activeSpace.ncas ?? '?'}o)`],
-      [langText('Orbital indices', '轨道编号'), activeOrbitalIndicesToText(contract.orbital_indices) || selectedOrbitals.map((item) => item.index).join(', ') || 'n/a'],
-      [langText('Selection method', '选择方式'), audit.selection_method || activeSpace.selection_method || 'n/a'],
+      ['CAS', `CAS(${contract.nelecas ?? consistency.final_nelecas ?? activeSpace.nelecas ?? '?'}e, ${contract.ncas ?? consistency.final_ncas ?? activeSpace.ncas ?? '?'}o)`],
+      ['Orbital indices', activeOrbitalIndicesToText(contract.orbital_indices) || selectedOrbitals.map((item) => item.index).join(', ') || 'n/a'],
+      ['Selection method', audit.selection_method || activeSpace.selection_method || 'n/a'],
       ['Recommended candidate', selectedCandidate.method || audit.selected_candidate_method || 'n/a'],
       ['Next expansion candidate', expansionCandidate.method ? activeSpaceCandidateLabel(expansionCandidate) : null],
       ['Candidate role', selectedCandidate.role || 'n/a'],
       ['Evidence coverage', Number.isFinite(Number(evidenceCoverage.coverage)) ? `${(Number(evidenceCoverage.coverage) * 100).toFixed(1)}%` : 'n/a'],
       ['Selection confidence', decision.confidence || 'n/a'],
-      [langText('Index basis', '编号基准'), audit.orbital_index_basis || 'canonical_mo'],
-      [langText('Localization', '局域化'), `${localizationMethod} (${localizationScope})`],
-      [langText('Orbital ordering', '轨道排序'), `${ordering.requested_method || 'canonical'}${requestedOrder ? `: ${requestedOrder}` : ''}`],
-      [langText('Consistency', '一致性'), consistency.consistent || explicitContractIsConsistent ? langText('passed', '通过') : langText('needs review', '需检查')],
-      [langText('Next step', '下一步'), recommendation.recommended_next_step || contract.target_method || 'casscf'],
-      [langText('Target solver', '目标求解器'), activeSpaceSolverLabel(contract.target_solver || recommendation.target_solver)],
-      [langText('Number of roots', '根数'), solverOptions.nroots],
-      [langText('State-average weights', '态平均权重'), targetNroots > 1 && Array.isArray(solverOptions.state_average_weights) ? solverOptions.state_average_weights.join(', ') : null],
+      ['Index basis', audit.orbital_index_basis || 'canonical_mo'],
+      ['Localization', `${localizationMethod} (${localizationScope})`],
+      ['Orbital ordering', `${ordering.requested_method || 'canonical'}${requestedOrder ? `: ${requestedOrder}` : ''}`],
+      ['Consistency', consistency.consistent || explicitContractIsConsistent ? 'passed' : 'needs review'],
+      ['Next step', recommendation.recommended_next_step || contract.target_method || 'casscf'],
+      ['Target solver', activeSpaceSolverLabel(contract.target_solver || recommendation.target_solver)],
+      ['Number of roots', solverOptions.nroots],
+      ['State-average weights', targetNroots > 1 && Array.isArray(solverOptions.state_average_weights) ? solverOptions.state_average_weights.join(', ') : null],
     ],
     notes: [
       ...(decision.reason ? [decision.reason] : []),
@@ -579,12 +551,12 @@ function renderActiveSpaceApprovalReview(review) {
   const orbitalColumns = Array.isArray(review.orbital_columns) && review.orbital_columns.length
     ? review.orbital_columns
     : [
-      ['index', langText('Orbital', '轨道')],
-      ['energy', langText('Energy', '能量')],
-      ['occupation', langText('Occ', '占据')],
+      ['index', 'Orbital'],
+      ['energy', 'Energy'],
+      ['occupation', 'Occ'],
       ['natural', 'NOON'],
       ['t2', 'max|t2|'],
-      ['reason', langText('Reason', '理由')],
+      ['reason', 'Reason'],
     ];
   const orbitalRows = (review.orbitals || []).map((orbital) => `
     <tr>${orbitalColumns.map(([key]) => `<td>${escapeHtml(orbital[key] ?? '')}</td>`).join('')}</tr>
@@ -707,7 +679,7 @@ function activeSpaceFormSummary() {
   if (ncas || nelecas) {
     parts.push(`CAS(${nelecas || '?'}e, ${ncas || '?'}o)`);
   }
-  parts.push(approved ? langText('approved', '已确认') : langText('review required', '需确认'));
+  parts.push(approved ? 'approved' : 'review required');
   return parts.join(' | ');
 }
 
@@ -859,19 +831,15 @@ function resetPrepareCache() {
   lastPreparationMeta = null;
 }
 
-function langText(enText) {
-  return enText;
-}
-
 function updateMolecularStructurePreview() {
   renderMolecularStructurePreview('molecular-structure-preview', document.getElementById('atom').value, {
     unit: 'Angstrom',
-    emptyText: langText('No molecular structure specified.', '尚未指定分子结构。'),
-    parseErrorText: langText('Could not parse molecular coordinates.', '无法解析分子坐标。'),
-    atomLabel: langText('atoms', '原子'),
-    bondLabel: langText('inferred bonds', '推断化学键'),
-    unitLabel: langText('unit', '单位'),
-    bondLengthLabel: langText('bond length', '键长'),
+    emptyText: 'No molecular structure specified.',
+    parseErrorText: 'Could not parse molecular coordinates.',
+    atomLabel: 'atoms',
+    bondLabel: 'inferred bonds',
+    unitLabel: 'unit',
+    bondLengthLabel: 'bond length',
   });
 }
 
@@ -880,7 +848,7 @@ function labelForRole(role) {
 }
 
 function isParsedUserRequestMessage(item) {
-  return Boolean(item && item.role === 'system' && (item.kind === 'intent' || item.content === '已解析用户请求' || item.content === 'Parsed user request'));
+  return Boolean(item && item.role === 'system' && (item.kind === 'intent' || item.content === 'Parsed user request'));
 }
 
 function buildPrepareMessages(request) {

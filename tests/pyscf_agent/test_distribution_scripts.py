@@ -120,7 +120,8 @@ class DistributionScriptTests(unittest.TestCase):
     def test_release_metadata_has_one_core_langgraph_contract(self):
         metadata = (self.repo_root / 'pyproject.toml').read_text(encoding='utf-8')
 
-        self.assertRegex(metadata, r'(?m)^version = "[0-9]+\.[0-9]+\.[0-9]+"$')
+        # A final release or a PEP 440 pre-release (a, b, rc) of one.
+        self.assertRegex(metadata, r'(?m)^version = "[0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?"$')
         self.assertIn('requires-python = ">=3.10"', metadata)
         self.assertIn('"pyscf>=2.13,<2.14"', metadata)
         self.assertEqual(metadata.count('"langgraph>=0.6.11,<1.0"'), 1)

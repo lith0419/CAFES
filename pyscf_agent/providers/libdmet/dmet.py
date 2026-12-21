@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
 from ...input_validation import boolean, integer, finite_float, reject_unknown_fields
+from .. import close_temporary_scf_checkpoint
 from ...embedding.reference_density import (
     build_reference_density_seed,
     normalize_reference_density_bias,
@@ -1432,10 +1433,20 @@ def validate_dmet_model_request(
     return [], configuration
 
 
-def _adapt_unrestricted_solver_for_pyscf(solver: Any, configuration: Mapping[str, Any]) -> Any:
-    if configuration['reference'] != 'unrestricted':
-        return solver
+def _adapt_solver_for_pyscf(solver: Any, configuration: Mapping[str, Any]) -> Any:
     original_run = solver.run
+
+    def run_impurity(*args: Any, **kwargs: Any) -> Any:
+        # Each chemical-potential trial constructs a fresh SCF reference. Keep
+        # the orbitals for fragment observables but release its scratch file.
+        try:
+            return original_run(*args, **kwargs)
+        finally:
+            close_temporary_scf_checkpoint(getattr(getattr(solver, 'scfsolver', None), 'mf', None))
+
+    if configuration['reference'] != 'unrestricted':
+        solver.run = run_impurity
+        return solver
 
     def compatible_run(*args: Any, **kwargs: Any) -> Any:
         from libdmet.solver import scf as libdmet_scf  # pylint: disable=import-outside-toplevel
@@ -1447,7 +1458,7 @@ def _adapt_unrestricted_solver_for_pyscf(solver: Any, configuration: Mapping[str
             ui_hf_class = libdmet_scf.UIHF
             original_eig = ui_hf_class.eig
             if 'x' in inspect.signature(original_eig).parameters:
-                return original_run(*args, **kwargs)
+                return run_impurity(*args, **kwargs)
 
             def compatible_eig(instance: Any, fock: Any, overlap: Any, x: Any = None) -> Any:
                 del x
@@ -1455,7 +1466,7 @@ def _adapt_unrestricted_solver_for_pyscf(solver: Any, configuration: Mapping[str
 
             ui_hf_class.eig = compatible_eig
             try:
-                return original_run(*args, **kwargs)
+                return run_impurity(*args, **kwargs)
             finally:
                 ui_hf_class.eig = original_eig
 
@@ -1512,7 +1523,7 @@ def _solver(
         # Configure this solver instance, including every chemical-potential
         # fitting call. Do not change the lattice or outer-loop DIIS settings.
         solver.scfsolver.HF = partial(solver.scfsolver.HF, do_diis=False)
-    return _adapt_unrestricted_solver_for_pyscf(solver, configuration)
+    return _adapt_solver_for_pyscf(solver, configuration)
 
 
 def _impurity_solver_details(solvers: Sequence[Any]) -> List[Dict[str, Any]]:

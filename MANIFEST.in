@@ -1,4 +1,8 @@
+include CITATION.cff
+graft config
+graft docs
 graft examples
+global-exclude *.py[cod]
 
 # Keep internal records out of public Python source distributions.
 prune reports

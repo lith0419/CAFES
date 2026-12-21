@@ -98,6 +98,12 @@ class RuntimePathTests(unittest.TestCase):
                 )
                 listed = {item['study_id']: item for item in service.list_studies()}
                 self.assertEqual(set(listed), {old['study_id'], new['study_id']})
+                page = service.list_studies_page(work_dir=default_runs_root())
+                self.assertEqual(page['studies'], [listed[new['study_id']]])
+                with patch.object(service, 'open_study', wraps=service.open_study) as opened_study:
+                    empty = service.list_studies_page(work_dir=default_runs_root(), offset=1)
+                    self.assertEqual(empty, {'studies': [], 'total': 1, 'next_offset': None})
+                    opened_study.assert_not_called()
                 self.assertEqual(
                     Path(listed[old['study_id']]['work_dir']), checkout / 'runs'
                 )

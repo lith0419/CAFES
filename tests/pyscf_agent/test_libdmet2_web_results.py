@@ -11,7 +11,6 @@ HARNESS = r"""
 const assert = require('node:assert/strict');
 let lastPreparationMeta = null, currentPrepareCacheScope = 'llm:disabled';
 let summaryRows = [];
-function langText(en, zh) { return en; }
 function t(key) { return key; }
 function formatPeriodicNumberList(value) { return Array.isArray(value) ? value.join(', ') : ''; }
 function renderTableWithNotes(id, columns, rows) { if (id === 'summary') summaryRows = rows; }

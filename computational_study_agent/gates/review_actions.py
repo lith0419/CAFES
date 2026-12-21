@@ -4,15 +4,20 @@ import copy
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from pyscf_agent.lifecycle import ensure_lifecycle, transition_lifecycle
+from pyscf_agent.input_validation import boolean, integer
 from pyscf_agent.providers.libdmet.recovery import dmet_task_recovery
 
 from ..adaptive.active_space_contracts import (
+    CAS_METHODS,
     active_space_solver_contract_from_request,
     apply_strong_post_cas_correction,
+    request_method_name,
 )
 from ..adaptive.policies import adaptive_routing_policy
 from ..adaptive.refinement import _runtime_recovery_request
 from .actions import gate_action
+from .evaluators import total_spin_recovery_action
+from .plan_utils import case_ids_from_plan
 
 
 REVIEW_ACTION_RESULT_SCHEMA = 'pyscf-agent.study-review-action-result.v1'
@@ -20,6 +25,34 @@ REVIEW_ACTION_RESULT_SCHEMA = 'pyscf-agent.study-review-action-result.v1'
 
 class StudyReviewActionError(ValueError):
     """Raised when a displayed study review action cannot be applied safely."""
+
+
+def _total_spin_retry_request(request: Dict[str, Any], case_id: str) -> Dict[str, Any]:
+    """Set S = |M_s| once, preserving the solver and any explicit scientific choices."""
+    request = copy.deepcopy(request)
+    method = request.get('method')
+    solver_name, options = active_space_solver_contract_from_request(request)
+    raw = request.get('solver')
+    name = raw.get('name') if isinstance(raw, dict) else raw
+    restricted = request.get('restricted', method.get('restricted') if isinstance(method, dict) else None)
+    if (request_method_name(request) not in CAS_METHODS or (restricted is not None and not boolean(restricted))
+            or str(name or solver_name or 'fci').strip().lower() != 'fci'):
+        raise StudyReviewActionError(
+            '{0}: a total-spin retry needs a restricted CASCI/CASSCF case with the FCI active-space solver.'.format(case_id)
+        )
+    system = request.get('system') if isinstance(request.get('system'), dict) else {}
+    spin_2s = request.get('spin', system.get('spin', 0))
+    try:
+        spin_2s = integer(spin_2s)
+    except (TypeError, ValueError) as exc:
+        raise StudyReviewActionError('{0}: the case spin (2M_s) is not an integer.'.format(case_id)) from exc
+    if options.get('total_spin') is not None:
+        raise StudyReviewActionError(
+            f'{case_id}: solver.options.total_spin is already set. Review the spin mismatch before changing the penalty.'
+        )
+    options['total_spin'] = abs(spin_2s) / 2.0
+    request['solver'] = {'name': 'fci', 'options': options}
+    return request
 
 
 _PLAN_KEY_BY_KIND = {
@@ -82,13 +115,7 @@ def _plan_kind(plan: Optional[Mapping[str, Any]]) -> str:
 
 
 def _plan_has_cases(plan: Any, selected: Sequence[str]) -> bool:
-    if not isinstance(plan, dict) or not isinstance(plan.get('cases'), list):
-        return False
-    selected_set = set(selected)
-    return any(
-        isinstance(item, dict) and str(item.get('case_id')) in selected_set
-        for item in plan['cases']
-    )
+    return bool(selected) and set(selected).issubset(case_ids_from_plan(plan))
 
 
 def _plan_candidates(
@@ -123,7 +150,7 @@ def _active_space(plan: Mapping[str, Any], selected: Sequence[str]) -> bool:
         if not isinstance(item, dict) or str(item.get('case_id')) not in selected_set:
             continue
         request = item.get('request') if isinstance(item.get('request'), dict) else {}
-        method = str(request.get('method') or request.get('solver') or '').strip().lower()
+        method = request_method_name(request)
         active_space = request.get('active_space') if isinstance(request.get('active_space'), dict) else {}
         if method in ('casci', 'casscf') and active_space.get('enabled') is not False and not active_space.get('approved'):
             return True
@@ -448,15 +475,16 @@ def _configure_casscf(request: Dict[str, Any], active_space: Mapping[str, Any], 
     # A request that was already routed to CAS keeps the post-CAS correction its
     # plan chose; a request promoted here from another method takes the routing
     # policy's strong-route correction.
-    was_cas = str(request.get('method') or '').strip().lower() in ('casci', 'casscf')
-    request['method'] = 'casscf'
+    method = request_method_name(request)
+    was_cas = method in CAS_METHODS
+    request['method'] = method if was_cas else 'casscf'
+    solver, solver_options = active_space_solver_contract_from_request(request)
     request['restricted'] = True
     request['xc'] = None
     request['active_space'] = copy.deepcopy(dict(active_space))
     request['active_space']['enabled'] = True
     request['active_space']['selection_method'] = request['active_space'].get('selection_method') or 'manual'
     request['active_space']['approved'] = approved
-    solver, solver_options = active_space_solver_contract_from_request(request)
     if solver == 'block2_dmrg':
         options = copy.deepcopy(solver_options)
         options.setdefault('preset', 'balanced')
@@ -558,13 +586,23 @@ def apply_study_review_action(
             result['study_spec_patch'] = {'resource_policy': {'approved': True}}
         return result
 
-    if action in ('increase_recovery_max_cycle', 'increase_dmet_iterations', 'try_fci_recovery', 'retry_dmet_without_impurity_diis'):
-        kind, source = _source_plan(adaptive, current_plan, selected, requested_kind=plan_kind)
+    def recovery_source():
+        # An executed plan contains edits from earlier retries. Stage snapshots
+        # remain useful for pending approvals and previews without an execution.
+        if (current_plan and state.get('study_id') and state['study_id'] == current_plan.get('study_id')
+                and _plan_has_cases(current_plan, selected)):
+            return plan_kind or _plan_kind(current_plan), current_plan
+        return _source_plan(adaptive, current_plan, selected, requested_kind=plan_kind)
+
+    if action in ('increase_recovery_max_cycle', 'increase_dmet_iterations', 'try_fci_recovery', 'retry_dmet_without_impurity_diis',
+                  'retry_total_spin'):
+        kind, source = recovery_source()
         label = {
             'increase_recovery_max_cycle': 'max-cycle-retry',
             'increase_dmet_iterations': 'dmet-iteration-retry',
             'try_fci_recovery': 'fci-benchmark',
             'retry_dmet_without_impurity_diis': 'impurity-scf-retry',
+            'retry_total_spin': 'total-spin-retry',
         }[action]
         target = _selected_plan(source, selected, kind=kind, label=label, study_id=state.get('study_id'))
         statuses = {
@@ -623,9 +661,19 @@ def apply_study_review_action(
                 options['max_iterations'] = max(current * 2, 100)
                 solver['options'] = options
                 request['solver'] = solver
+            elif action == 'retry_total_spin':
+                case_id = str(item['case_id'])
+                request = _total_spin_retry_request(request, case_id)
+                if ((state.get('comparison_table') or state.get('cases'))
+                        and total_spin_recovery_action(state, case_id)['id'] != action):
+                    raise StudyReviewActionError(
+                        f'{case_id}: the current result does not support a total-spin retry. Review the case details.'
+                    )
             elif request.get('task_type') == 'model_hamiltonian' or request.get('model_hamiltonian'):
                 request['solver'] = 'fci'
             else:
+                if active_space_solver_contract_from_request(request)[1].get('total_spin') is not None:
+                    raise StudyReviewActionError('Standalone FCI cannot preserve the requested CAS total spin.')
                 request['method'] = 'fci'
                 request['xc'] = None
                 request['active_space'] = {'enabled': False}
@@ -642,6 +690,7 @@ def apply_study_review_action(
                 'increase_dmet_iterations': 'DMET iteration retry',
                 'try_fci_recovery': 'FCI benchmark',
                 'retry_dmet_without_impurity_diis': 'Impurity SCF retry (impurity_scf_diis: true → false)',
+                'retry_total_spin': 'Total-spin retry (solver.options.total_spin)',
             }[action],
             len(target.get('cases') or []),
         )
@@ -650,14 +699,11 @@ def apply_study_review_action(
         return _result(action_id=action, status='prepared', message=message, state=state, plan=target, workflow=workflow, lifecycle=lifecycle, case_ids=selected, can_run=True)
 
     if action in ('expand_active_space', 'promote_casscf_recovery', 'approve_active_space'):
-        require_active = action == 'approve_active_space'
-        kind, source = _source_plan(
-            adaptive,
-            current_plan,
-            selected,
-            require_active_space=require_active,
-            requested_kind=plan_kind,
-        )
+        if action == 'approve_active_space':
+            kind, source = _source_plan(adaptive, current_plan, selected,
+                                        require_active_space=True, requested_kind=plan_kind)
+        else:
+            kind, source = recovery_source()
         label = {
             'expand_active_space': 'expanded-active-space',
             'promote_casscf_recovery': 'casscf-review',
@@ -675,13 +721,10 @@ def apply_study_review_action(
                 active_space = expand_active_space_contract(active_space)
                 if active_space is None:
                     continue
-                _configure_casscf(request, active_space, approved=False)
             elif action == 'promote_casscf_recovery':
                 if active_space.get('ncas') is None or active_space.get('nelecas') is None:
                     continue
-                _configure_casscf(request, active_space, approved=False)
-            else:
-                _configure_casscf(request, active_space, approved=True)
+            _configure_casscf(request, active_space, approved=action == 'approve_active_space')
             item['request'] = request
             changed += 1
         if not changed:

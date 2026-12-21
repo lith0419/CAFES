@@ -53,7 +53,6 @@ def build_parser() -> argparse.ArgumentParser:
         help='Path to seed geometries as JSON, JSONL, or {"seed_geometries": [...]}.',
     )
     parser.add_argument('--work-dir', default=None, help='Directory where the study run should be written')
-    parser.add_argument('--locale', default='en', help='Locale passed to single-case workflows')
     parser.add_argument('--plan-only', action='store_true', help='Print the expanded StudyPlan without executing cases')
     parser.add_argument('--saved-plan', help='Existing StudyPlan JSON, retaining its study_id')
     actions = parser.add_mutually_exclusive_group()
@@ -110,7 +109,7 @@ def main(argv=None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     if args.collect_only:
-        report = service.collect_study(plan, work_dir=args.work_dir, locale=args.locale)
+        report = service.collect_study(plan, work_dir=args.work_dir)
         print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2, default=json_default, allow_nan=False))
         return 0
 
@@ -121,7 +120,6 @@ def main(argv=None) -> int:
     report = service.run_study(
         plan,
         work_dir=args.work_dir,
-        locale=args.locale,
         postprocess=args.postprocess or bool(postprocess_specs),
         postprocess_specs=postprocess_specs,
     )

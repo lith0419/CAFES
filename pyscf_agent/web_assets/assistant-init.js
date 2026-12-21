@@ -1,13 +1,4 @@
 initializeExecutionTargetSelect();
-const languageToggle = document.getElementById('lang-toggle');
-languageToggle.hidden = true;
-languageToggle.disabled = true;
-languageToggle.setAttribute('aria-hidden', 'true');
-currentLanguage = 'en';
-try {
-  window.localStorage.removeItem('pyscf-agent-ui-language');
-} catch (error) {
-}
 window.addEventListener('message', handleBuilderMessage);
 document.getElementById('task-family').addEventListener('change', () => {
   if (isRestoringTaskSession) {

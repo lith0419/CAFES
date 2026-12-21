@@ -32,9 +32,28 @@ def update_study_report(previous, current, *, review_plan=None, review_kind=None
     ) and all(
         (case.get('task_report') or {}).get('execution_status') == 'succeeded' for case in merged['cases']
     ) else 'completed_with_issues'
-    if not review_kind:
-        return merged
+    if review_kind:
+        _record_review_result(merged, current, review_plan, review_kind)
+    # A typed retry updates the live cases without creating a new review stage.
+    # Evaluate the queue against the full result view and the saved stage plans.
+    if review_kind or 'workflow' in (merged.get('adaptive') or {}):
+        refresh_report_workflow(merged, review_kind=review_kind)
+    return merged
 
+
+def refresh_report_workflow(report, *, review_kind=None):
+    adaptive = report.get('adaptive') or {}
+    pending = adaptive.get('execution_pending_plan_kind')
+    if pending and adaptive.get(pending + '_report'):
+        # A completed stage may still need case recovery, never a second launch.
+        adaptive.pop('execution_pending_plan_kind')
+    workflow = build_report_workflow(report)
+    report['workflow'] = workflow
+    if 'workflow' in adaptive or (review_kind and review_kind != 'static'):
+        adaptive['workflow'] = copy.deepcopy(workflow)
+
+
+def _record_review_result(merged, current, review_plan, review_kind):
     selected = {case['case_id'] for case in review_plan['cases']}
     stage_report = copy.deepcopy(current)
     stage_report['cases'] = [copy.deepcopy(case) for case in merged['cases'] if case['case_id'] in selected]
@@ -68,5 +87,3 @@ def update_study_report(previous, current, *, review_plan=None, review_kind=None
         refined.update(status=merged['status'], cases=copy.deepcopy(merged['cases']),
                        comparison_table=copy.deepcopy(merged['comparison_table']))
         container['refined_report'] = refined
-    container['workflow'] = build_report_workflow(merged, analysis_requested=False)
-    return merged

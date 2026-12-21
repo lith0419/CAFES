@@ -11,7 +11,7 @@
     succeeded: 'Succeeded', unconverged: 'Unconverged', cancelled: 'Cancelled', blocked: 'Blocked'};
   const label = value => labels[value] || value || 'Not reported';
   const number = value => Number.isFinite(value) ? value.toExponential(3) : '—';
-  const stamp = value => value ? new Date(value).toLocaleString() : 'Not reported';
+  const stamp = value => value ? new Date(value).toLocaleString('en-US') : 'Not reported';
   const sameHandle = other => other && ['job_id', 'executor_id', 'run_id', 'work_dir', 'submitted_at', 'backend_job_id', 'runtime_release_id'].every(key => (handle?.[key] ?? null) === (other[key] ?? null));
   function message(text, error = false) { $('message').textContent = text; $('message').className = error ? 'error' : ''; }
   function stopTimer() { clearTimeout(timer); timer = null; }
@@ -31,6 +31,27 @@
     if (!canRefresh() || !$('auto').checked || document.hidden || snapshot?.status.terminal) return;
     timer = setTimeout(refresh, Math.min(interval * 2 ** failures, 60000));
   }
+  function renderResult(report) {
+    const final = Number.isFinite(report?.final_energy);
+    const energy = final ? report.final_energy : report?.energy;
+    const method = final ? report.final_method || report.method : report?.method;
+    const result = [];
+    if (method) result.push(`Method: ${method}`);
+    if (Number.isFinite(energy)) {
+      const unit = report.energy_unit ? ' ' + report.energy_unit : '';
+      result.push(`${final ? 'Final energy' : 'Reported task energy'}: ${energy}${unit}`);
+    }
+    $('result-energy').textContent = result.join(' · ');
+    const checks = [];
+    if (typeof report?.converged === 'boolean') checks.push(`Task converged: ${report.converged ? 'yes' : 'no'}`);
+    if (typeof report?.solver_converged === 'boolean') checks.push(`Solver converged: ${report.solver_converged ? 'yes' : 'no'}`);
+    if (report?.spin_state_status) checks.push(`Spin state: ${report.spin_state_status}`);
+    for (const [name, status] of Object.entries(report?.post_cas_status || {})) {
+      checks.push(`${name === 'sc_nevpt2' ? 'SC-NEVPT2' : name}: ${status}`);
+    }
+    if (report?.runtime_integrity_status) checks.push(`Runtime integrity: ${report.runtime_integrity_status}`);
+    $('result-checks').textContent = checks.join(' · ');
+  }
   function render(data) {
     if (!data?.handle || !data.status || (handle && !sameHandle(data.handle))) throw new Error('The returned task does not match this monitor.');
     handle = data.handle; snapshot = data;
@@ -47,7 +68,7 @@
     const seconds = data.elapsed_seconds;
     $('elapsed').textContent = Number.isFinite(seconds) ? `${Math.floor(seconds / 60)}m ${Math.floor(seconds % 60)}s` : '—';
     $('result-section').hidden = !report && !status.message;
-    $('result-energy').textContent = Number.isFinite(report?.energy) ? `Reported task energy: ${report.energy}${report.energy_unit ? ' ' + report.energy_unit : ''}` : '';
+    renderResult(report);
     $('summary').textContent = report?.analysis_summary || status.message || '';
     $('errors').textContent = (report?.errors || []).map(error => error.message)
       .filter(text => !$('summary').textContent.includes(text)).join('\n');

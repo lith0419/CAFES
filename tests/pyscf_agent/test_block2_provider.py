@@ -32,24 +32,7 @@ from pyscf_agent.providers.block2 import (
 )
 from pyscf_agent.workflow_gates import compile_task_gates
 from pyscf_agent.workflow_modules import compile_task_workflow
-
-
-def _hubbard_dimer_spec():
-    return {
-        'schema': 'pyscf-agent.model-hamiltonian.v1',
-        'model': 'hubbard',
-        'dimension': 1,
-        'preset': 'chain',
-        'boundary': 'open',
-        'nelec': [1, 1],
-        'sites': [
-            {'id': 0, 'x': 0, 'y': 0, 'epsilon': 0, 'U': 4},
-            {'id': 1, 'x': 1, 'y': 0, 'epsilon': 0, 'U': 4},
-        ],
-        'bonds': [
-            {'id': 0, 'source': 0, 'target': 1, 't': -1, 'V': 0, 'effective_t': -1},
-        ],
-    }
+from tests.pyscf_agent.test_pyscf_backend_model_hamiltonian import hubbard_dimer_spec
 
 
 def _small_dmrg_options():
@@ -241,7 +224,7 @@ class Block2ProviderContractTests(unittest.TestCase):
             'method': {'name': 'hf'},
             'solver': {'name': 'block2_dmrg', 'options': {'nroots': 4}},
             'analysis': {'outputs': ['energy', 'excited_states']},
-            'model_hamiltonian': {'spec': _hubbard_dimer_spec()},
+            'model_hamiltonian': {'spec': hubbard_dimer_spec()},
         })
         payload = task_spec_to_dict(task_spec)
         workflow = compile_task_workflow(
@@ -1257,14 +1240,14 @@ class Block2ProviderNumericalTests(unittest.TestCase):
     def test_model_dmrg_matches_fci_energy_and_rdms(self):
         outputs = ['energy', 'density', 'double_occupancy', 'spin_correlation', 'charge_correlation', 'strong_correlation_diagnostics']
         fci_result = run_model_hamiltonian_solver(
-            _hubbard_dimer_spec(),
+            hubbard_dimer_spec(),
             solver_name='fci',
             outputs=outputs,
         )
         with tempfile.TemporaryDirectory() as scratch:
             with mock.patch.dict('os.environ', {'SLURM_CPUS_PER_TASK': '2'}):
                 dmrg_result = run_model_hamiltonian_solver(
-                    _hubbard_dimer_spec(),
+                    hubbard_dimer_spec(),
                     solver_name='block2_dmrg',
                     outputs=outputs,
                     solver_options=_small_dmrg_options(),
@@ -1310,7 +1293,7 @@ class Block2ProviderNumericalTests(unittest.TestCase):
                 if order:
                     options['orbital_order'] = order
                 result = run_model_hamiltonian_solver(
-                    _hubbard_dimer_spec(),
+                    hubbard_dimer_spec(),
                     solver_name='block2_dmrg',
                     outputs=['energy'],
                     solver_options=options,
@@ -1672,7 +1655,7 @@ class Block2ProviderNumericalTests(unittest.TestCase):
         })
         with tempfile.TemporaryDirectory() as scratch:
             result = run_model_hamiltonian_solver(
-                _hubbard_dimer_spec(),
+                hubbard_dimer_spec(),
                 solver_name='block2_dmrg',
                 outputs=['energy', 'entanglement_diagnostics', 'excited_states', 'symmetry_analysis'],
                 solver_options=options,
@@ -1707,7 +1690,7 @@ class Block2ProviderNumericalTests(unittest.TestCase):
             first_options = _small_dmrg_options()
             first_options['save_mps'] = True
             first = run_model_hamiltonian_solver(
-                _hubbard_dimer_spec(),
+                hubbard_dimer_spec(),
                 solver_name='block2_dmrg',
                 outputs=['energy'],
                 solver_options=first_options,
@@ -1719,7 +1702,7 @@ class Block2ProviderNumericalTests(unittest.TestCase):
                 'restart_manifest': first['dmrg_result']['checkpoint_manifest'],
             })
             second = run_model_hamiltonian_solver(
-                _hubbard_dimer_spec(),
+                hubbard_dimer_spec(),
                 solver_name='block2_dmrg',
                 outputs=['energy'],
                 solver_options=second_options,
@@ -1735,7 +1718,7 @@ class Block2ProviderNumericalTests(unittest.TestCase):
             first_options = _small_dmrg_options()
             first_options['save_mps'] = True
             first = run_model_hamiltonian_solver(
-                _hubbard_dimer_spec(),
+                hubbard_dimer_spec(),
                 solver_name='block2_dmrg',
                 outputs=['energy'],
                 solver_options=first_options,
@@ -1753,7 +1736,7 @@ class Block2ProviderNumericalTests(unittest.TestCase):
             })
             with self.assertRaisesRegex(ValueError, 'optimized orbitals'):
                 run_model_hamiltonian_solver(
-                    _hubbard_dimer_spec(),
+                    hubbard_dimer_spec(),
                     solver_name='block2_dmrg',
                     outputs=['energy'],
                     solver_options=second_options,

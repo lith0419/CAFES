@@ -5,6 +5,10 @@ structure in molecules, periodic systems, and model Hamiltonians. It uses
 correlation diagnostics to guide method selection and records calculation
 inputs, decisions, and results. The Python package is `pyscf-agent`.
 
+CAFES uses English for its interface, prompts, and generated explanations.
+API clients can omit the `locale` field or set it to `en`. Scientific symbols,
+file paths, and user data retain their original Unicode characters.
+
 ## Quick Start
 
 ### Install
@@ -52,6 +56,10 @@ remote profiles. Each calculation writes its normalized input, generated PySCF
 script, logs, structured report, numerical arrays, and plotting data under
 `${XDG_DATA_HOME:-~/.local/share}/pyscf-agent/runs/`, or under the directory
 given by `--work-dir` or `PYSCF_AGENT_RUNS_DIR`.
+
+Each replay of a generated script uses a fresh run ID so its logs, scratch files
+and results stay separate from the original calculation. Set `PYSCF_AGENT_RUNS_DIR`
+before running the script to choose the output root.
 
 ## Interfaces
 

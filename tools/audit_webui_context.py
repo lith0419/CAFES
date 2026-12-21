@@ -319,7 +319,7 @@ def main():
             data['analysis']['saved_report']['source'] = str(saved.relative_to(ROOT))
         data['postprocessing'] = postprocessing_probes(Path(tmp))
         feedback_calls = []
-        for reply in ('无需调整。', 'No adjustment is needed.'):
+        for reply in ('No changes needed.', 'No adjustment is needed.'):
             def feedback_post(_url, body, _headers, _timeout):
                 feedback_calls.append(copy.deepcopy(body))
                 return {'choices': [{'message': {'content': reply}}]}

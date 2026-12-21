@@ -33,6 +33,23 @@ class _CommandResult:
 
 
 class SlurmExecutorTests(unittest.TestCase):
+    def test_history_recovers_submission_then_prefers_the_matching_worker_state(self):
+        with tempfile.TemporaryDirectory() as root:
+            runner = mock.Mock(return_value=_CommandResult(stdout='4815\n'))
+            executor = SlurmExecutor(command_runner=runner)
+            handle = executor.submit_task('{}', run_id='single', work_dir=root)
+            row, = executor.list_tasks(work_dir=root)['tasks']
+            self.assertEqual(row['handle'], handle.to_dict())
+            self.assertEqual(row['source'], 'submission')
+            self.assertIsNone(row['state'])
+            path = executor._status_path(handle)
+            path.parent.mkdir(exist_ok=True)
+            state = JobStatus(handle, JobState.COMPLETED, handle.submitted_at, task_status='unconverged')
+            path.write_text(json.dumps(state.to_dict()))
+            row, = executor.list_tasks(work_dir=root)['tasks']
+            self.assertEqual((row['state'], row['task_status']), ('completed', 'unconverged'))
+            runner.assert_called_once()
+
     def test_completed_job_with_delayed_report_is_never_replaced_by_a_failure(self):
         from dataclasses import replace
         from pyscf_agent.executors.base import JobNotReadyError

@@ -606,8 +606,8 @@ async function collectCurrentExecution() {
 function executionConversationIntent(message) {
   if (!currentExecution) return '';
   const text = String(message || '').trim().toLowerCase();
-  if (/(collect|fetch|resume|continue|取回|收集|整合|继续)/.test(text)) return 'collect';
-  if (/(check|status|progress|inspect|检查|状态|进度|完成了|结束了)/.test(text)) return 'inspect';
+  if (/(collect|fetch|resume|continue)/.test(text)) return 'collect';
+  if (/(check|status|progress|inspect)/.test(text)) return 'inspect';
   return '';
 }
 
@@ -659,7 +659,6 @@ async function draftWithLlm() {
       study_mode: requestContext.mode,
       adaptive: requestContext.adaptive,
       study_state: studyStateForReviewAction(),
-      locale: 'en',
     });
     if ((typeof currentSavedStudy !== 'undefined' ? currentSavedStudy : null) !== draftIdentity) return;
     if (payload.intent === 'retry_cases' || payload.needs_input) {
@@ -918,7 +917,6 @@ async function analyzeStudyResults() {
   try {
     const requestPayload = {
       ...savedStudyRequest(),
-      locale: 'en',
       resource_profile: selectedResourceProfile(),
     };
     const payload = await postJson('/api/study-result-analysis', requestPayload);

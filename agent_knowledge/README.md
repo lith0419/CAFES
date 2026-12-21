@@ -59,17 +59,25 @@ export OLLAMA_HOST=http://localhost:11434/v1
 
    ```bash
    npm run wiki:curate
+   node curate_wiki.js --check
    npm run wiki:lint
    ```
 
 `wiki:curate` is deterministic and makes no LLM call. It merges the material
 into a small set of action-guide pages, writes review pages to `wiki/concepts/`,
 and updates the only runtime export,
-`computational_study_agent/knowledge/curated_wiki.json`. Maintained sources
-take precedence over compiler candidates; `pageGuidance` replaces a page body
-explicitly. Provenance is kept in each page's `sources` frontmatter; inline
-citations are removed. A new page also needs a route in
-`curated_structure.json` so that the Planner can retrieve it.
+`computational_study_agent/knowledge/curated_wiki.json`. The read-only
+`--check` command reconstructs the export from `sources/` and
+`curated_structure.json` alone, then compares every page with the packaged
+copy. This check runs in CI and needs no LLM, compiler cache or npm install.
+
+Give each new page a route in `curated_structure.json`. By default, `source`
+matches the heading of a maintained note. When a page combines several notes
+or uses a historical name, set `sourceFiles` to the ordered list of Markdown
+filenames under `sources/`. For pages with `pageGuidance`, the guidance
+supplies the body and `mergeInto` preserves older names as search aliases.
+Update the guidance alongside the notes. Missing inputs or broken `seeAlso`
+links stop the build before it replaces the current export.
 
 `npm run wiki:compile` writes raw pages into `wiki/` and is meant only for
 exploration; run `wiki:curate` afterward before relying on retrieval.

@@ -11,10 +11,22 @@ from pyscf_agent.paths import resolve_work_dir
 from ..example_storage import materialize_study
 
 
-# Console scripts can load an installed package while running in a source checkout.
-EXAMPLES_ROOT = next((root for root in (
-    Path.cwd() / 'examples', Path(__file__).resolve().parents[2] / 'examples',
-) if (root / 'manifest.json').is_file()), Path(__file__).resolve().parents[2] / 'examples')
+def _find_examples_root(start=None):
+    """Return the examples directory of the source checkout around ``start``.
+
+    An installed package can run inside a source checkout, also from one of
+    its subdirectories (for example ``workshop/``), so the current directory
+    and its parents are searched before the package's own checkout.
+    """
+    here = Path.cwd() if start is None else Path(start)
+    package_root = Path(__file__).resolve().parents[2] / 'examples'
+    for root in [*(directory / 'examples' for directory in (here, *here.parents)), package_root]:
+        if (root / 'manifest.json').is_file():
+            return root
+    return package_root
+
+
+EXAMPLES_ROOT = _find_examples_root()
 
 
 def list_examples(self):

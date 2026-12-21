@@ -13,12 +13,26 @@ from pyscf_agent.serialization import json_fingerprint
 # TaskSpec validation rather than being silently discarded.
 ACTIVE_SPACE_REVIEW_FIELDS = frozenset({
     'audit', 'audit_summary', 'candidate_options', 'candidate_provenance',
-    'expansion_evidence', 'method_recommendation', 'study_active_space',
+    'expansion', 'expansion_evidence', 'method_recommendation', 'study_active_space',
 })
 
 
 def molecular_execution_request(request):
+    from .adaptive.active_space_contracts import (
+        CAS_METHODS, active_space_solver_contract_from_request, normalize_active_space_solver_name,
+        request_method_name,
+    )
+
     payload = copy.deepcopy(request)
+    # Study-level solver choices belong to the CAS stage. Materialize them
+    # before removing their authoring fields from the executable TaskSpec.
+    if request_method_name(payload) in CAS_METHODS and 'solver' not in payload:
+        solver, options = active_space_solver_contract_from_request(payload)
+        if solver:
+            payload['solver'] = {'name': solver, 'options': options}
+    if normalize_active_space_solver_name(payload.get('active_space_solver')):
+        payload.pop('active_space_solver')
+        payload.pop('active_space_solver_options', None)
     active_space = payload.get('active_space')
     if isinstance(active_space, dict):
         for field in ACTIVE_SPACE_REVIEW_FIELDS:

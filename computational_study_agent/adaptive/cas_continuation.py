@@ -14,6 +14,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
+from pyscf_agent.input_validation import boolean, integer
+
+from .active_space_contracts import active_space_solver_contract_from_request, request_method_name
+
 CAS_ORBITAL_RESTART_KIND = 'casscf_orbital_manifest'
 CAS_CONTINUATION_SELECTION = 'scan_neighbour_continuation'
 
@@ -59,33 +63,41 @@ def scan_coordinate(cases: Sequence[_ScanCase]) -> Optional[str]:
     return key
 
 
-def _method_name(request: Dict[str, Any]) -> str:
-    method = request.get('method')
-    if isinstance(method, dict):
-        method = method.get('name')
-    return str(method or '').strip().lower()
-
-
-def _cas_contract(request: Dict[str, Any]) -> Optional[Tuple[Any, ...]]:
+def _cas_contract(request: Dict[str, Any], provider: Optional[str], options: Dict[str, Any]) -> Optional[Tuple[Any, ...]]:
     """Fields that must match for an orbital-only projection between two points."""
-    if _method_name(request) != 'casscf' or request.get('restricted') is False:
+    if request_method_name(request) != 'casscf' or provider not in (None, 'fci'):
         return None
     solver = request.get('solver')
-    solver = solver if isinstance(solver, dict) else {}
-    if str(solver.get('name') or 'fci').strip().lower() != 'fci':
-        return None  # block2 routes carry their own checkpoint continuation
-    options = solver.get('options')
-    options = options if isinstance(options, dict) else {}
+    if isinstance(solver, dict) and not isinstance(solver.get('options', {}), dict):
+        return None
+    name = solver.get('name') if isinstance(solver, dict) else solver
+    if name and str(name).strip().lower() != 'fci':
+        return None  # never rewrite an unknown provider as FCI
     if options.get('orbital_restart_manifest') or options.get('restart_manifest'):
         return None  # an explicit restart choice is preserved
     active_space = request.get('active_space')
     active_space = active_space if isinstance(active_space, dict) else {}
     if not active_space.get('enabled') or active_space.get('ncas') is None or active_space.get('nelecas') is None:
         return None
+    method = request['method'] if isinstance(request.get('method'), dict) else {}
+    system = request['system'] if isinstance(request.get('system'), dict) else {}
+    restricted = request.get('restricted', method.get('restricted'))
+    try:
+        if restricted is not None and not boolean(restricted):
+            return None
+        spin = integer(request.get('spin', system.get('spin', 0)))
+        charge = integer(request.get('charge', system.get('charge', 0)))
+        ncas = integer(active_space['ncas'])
+    except ValueError:
+        return None  # leave invalid input for task validation
+    # An explicit target may differ from the lowest spin in the same M_s sector.
+    target = options.get('total_spin')
+    if target is None:
+        target = abs(spin) / 2
+    basis = request.get('basis', system.get('basis'))
     nelecas = active_space.get('nelecas')
     nelecas = tuple(nelecas) if isinstance(nelecas, (list, tuple)) else nelecas
-    return (int(active_space['ncas']), nelecas, request.get('charge', 0), request.get('spin', 0),
-            str(request.get('basis') or '').lower())
+    return ncas, nelecas, charge, spin, target, str(basis or '').strip().lower()
 
 
 class _PlanCase:
@@ -110,7 +122,12 @@ def _drop_previous_links(cases: Sequence[_ScanCase]) -> None:
         options = options if isinstance(options, dict) else {}
         provenance = options.get('orbital_restart_provenance')
         if isinstance(provenance, dict) and provenance.get('selection') == CAS_CONTINUATION_SELECTION:
-            options.pop('orbital_restart_manifest', None)
+            # An edited plan may have replaced our deferred link with a manual restart.
+            if options.get('orbital_restart_manifest') == {
+                'source_case_id': provenance.get('source_case_id'),
+                'artifact_kind': CAS_ORBITAL_RESTART_KIND,
+            }:
+                options.pop('orbital_restart_manifest')
             options.pop('orbital_restart_provenance', None)
 
 
@@ -138,12 +155,14 @@ def chain_casscf_orbital_continuation(cases: Sequence[_ScanCase]) -> List[Dict[s
     previous = None
     for case in cases:
         request = case.request if isinstance(case.request, dict) else {}
-        contract = _cas_contract(request)
+        provider, options = active_space_solver_contract_from_request(request)
+        contract = _cas_contract(request, provider, options)
         if contract is not None and previous is not None and previous[1] == contract:
             source = previous[0]
-            solver = request.setdefault('solver', {'name': 'fci', 'options': {}})
+            solver = dict(request['solver']) if isinstance(request.get('solver'), dict) else {}
             solver.setdefault('name', 'fci')
-            options = solver.setdefault('options', {})
+            solver['options'] = options
+            request['solver'] = solver
             options['orbital_restart_manifest'] = {
                 'source_case_id': source.case_id,
                 'artifact_kind': CAS_ORBITAL_RESTART_KIND,

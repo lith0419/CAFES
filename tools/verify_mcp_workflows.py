@@ -41,7 +41,7 @@ class Campaign:
             command_args += ['--remote', args.profile, '--remote-config', str(Path(args.remote_config).resolve())]
         self.parameters = StdioServerParameters(command=sys.executable, args=command_args,
             cwd=str(Path(args.source_root).resolve()), env=dict(os.environ, OMP_NUM_THREADS='1',
-            OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1', MPLCONFIGDIR='/private/tmp/pyscf-agent-mcp-matplotlib'))
+            OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1', MPLCONFIGDIR=str(self.root / '.matplotlib')))
         self.data = {'status': 'running', 'executor': args.executor, 'studies': {}, 'checks': [],
                      'planned_task_runs': 0, 'versions': {name: importlib.metadata.version(name) for name in ('mcp', 'pyscf')}}
         self.persist()

@@ -7,6 +7,11 @@ from typing import Any, Dict, Optional
 CAS_METHODS = ('casci', 'casscf')
 
 
+def request_method_name(request: Dict[str, Any]) -> str:
+    method = request.get('method')
+    return str((method.get('name') if isinstance(method, dict) else method) or '').strip().lower()
+
+
 def normalize_active_space_solver_name(value: Any) -> Optional[str]:
     normalized = str(value or '').strip().lower().replace('-', '_')
     if normalized in ('block2', 'dmrg'):
@@ -21,13 +26,15 @@ def active_space_solver_contract_from_request(
 
     if not isinstance(request, dict):
         return None, {}
-    method = str(request.get('method') or '').strip().lower()
+    method = request_method_name(request)
     solver = request.get('solver')
     solver_options: Dict[str, Any] = {}
     if isinstance(solver, dict):
         solver_name = normalize_active_space_solver_name(solver.get('name'))
         if isinstance(solver.get('options'), dict):
             solver_options = copy.deepcopy(solver['options'])
+        if not solver.get('name') and solver_options:
+            solver_name = 'fci'
     else:
         solver_name = normalize_active_space_solver_name(solver)
     if method in CAS_METHODS and solver_name:
@@ -221,10 +228,12 @@ def apply_strong_post_cas_correction(request: Dict[str, Any], correction: Option
 
 
 __all__ = [
+    'CAS_METHODS',
     'STRONG_POST_CAS_CORRECTIONS',
     'active_space_contract_from_case_report',
     'apply_strong_post_cas_correction',
     'active_space_solver_contract_from_request',
     'normalize_active_space_solver_name',
+    'request_method_name',
     'structured_results_from_case_report',
 ]

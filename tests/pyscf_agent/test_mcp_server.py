@@ -104,7 +104,7 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
     async def test_discovery_validation_and_wiki_resources(self):
         listed = await self.client.list_tools()
         self.assertEqual({tool.name for tool in listed.tools}, {
-            'get_capabilities', 'validate_task', 'submit_task',
+            'get_capabilities', 'validate_task', 'submit_task', 'list_tasks',
             'get_task_status', 'collect_task', 'cancel_task', 'show_task', 'refresh_task_view'})
         for tool in listed.tools:
             self.assertEqual(tool.input_schema['type'], 'object')
@@ -132,6 +132,11 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
         server = create_server(CalculationApplicationService(task_executor=fresh_executor),
                                work_dir=self.root, executor_description=fresh_executor.describe())
         async with Client(server) as client:
+            history = await client.call_tool('list_tasks', {'run_id': 'fixture-h2'})
+            row, = history.structured_content['tasks']
+            self.assertEqual(row['handle'], handle)
+            self.assertEqual(row['report_uri'], submission['report_uri'])
+            self.assertEqual((row['state'], row['task_status']), ('completed', 'succeeded'))
             for _ in range(2):
                 status = await client.call_tool('get_task_status', {'handle': handle})
                 self.assertEqual(status.structured_content['state'], 'completed')
@@ -144,6 +149,39 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
             full_tool = await client.call_tool('collect_task', {'handle': handle, 'include_report': True})
             self.assertEqual(full_tool.structured_content['report']['raw_stdout'], 'verbose solver output')
         self.assertEqual(len(self.executed), 1)
+
+    @with_client
+    async def test_history_pages_only_standalone_records_without_polling(self):
+        def save(folder, name, timestamp, executor='local'):
+            handle = JobHandle(name, executor, name, str(folder), timestamp)
+            path = folder / name / 'job-state.json'
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(JobStatus(handle, JobState.RUNNING, timestamp).to_dict()))
+            return path
+
+        original = save(self.root, 'z', '2026-09-01')
+        save(self.root, 'a', '2026-09-02')
+        save(self.root, 'different', '2026-09-03', 'local-process')
+        save(self.root / 'study' / 'cases', 'child', '2026-09-04')
+        broken = self.root / 'broken'
+        broken.mkdir()
+        (broken / 'job-state.json').write_text('{')
+        with tempfile.TemporaryDirectory() as outside:
+            external = save(Path(outside), 'external', '2026-09-05')
+            (self.root / 'external').symlink_to(external.parent)
+            (self.root / 'copy').mkdir()
+            (self.root / 'copy' / 'job-state.json').write_bytes(external.read_bytes())
+            with patch.object(self.executor, 'status', side_effect=AssertionError('history polled the executor')):
+                first = await self.call('list_tasks', limit=1)
+                self.assertEqual((first['total'], first['skipped'], first['next_offset']), (2, 2, 1))
+                self.assertEqual(first['tasks'][0]['run_id'], 'a')
+                second = await self.call('list_tasks', offset=first['next_offset'])
+                self.assertIsNone(second['next_offset'])
+                self.assertEqual(second['tasks'][0]['handle'], json.loads(original.read_text())['handle'])
+                self.assertEqual((await self.call('list_tasks', run_id='child'))['tasks'], [])
+                for args in ({'run_id': '../external'}, {'limit': 101}, {'offset': -1}):
+                    self.assertTrue((await self.client.call_tool('list_tasks', args)).is_error)
+        self.assertEqual(self.executed, [])
 
     @with_client
     async def test_invalid_input_and_outside_handles_do_not_execute(self):
@@ -163,6 +201,9 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
     async def test_scientific_failure_is_a_report_not_a_protocol_error(self):
         with patch.object(self.service, 'collect_request', return_value=TaskReport(
             execution_status='unconverged', errors=[{'code': 'scf_unconverged'}],
+            warnings=[{'message': 'Check the reference.'}],
+            gate_decisions=[{'gate_id': 'task.execution_quality', 'status': 'review_required',
+                             'evidence': [{'details': 'Full report only'}]}],
             approval={'required': True, 'kind': 'active_space'},
         ).to_dict()):
             handle = JobHandle(job_id='failed', executor_id='local', run_id='failed',
@@ -170,6 +211,9 @@ class MCPProtocolTests(unittest.IsolatedAsyncioTestCase):
             result = await self.call('collect_task', handle=handle)
         self.assertEqual(result['summary']['execution_status'], 'unconverged')
         self.assertEqual(result['summary']['errors'][0]['code'], 'scf_unconverged')
+        self.assertEqual(result['summary']['warnings'][0]['message'], 'Check the reference.')
+        self.assertEqual(result['summary']['gate_decisions'],
+                         [{'gate_id': 'task.execution_quality', 'status': 'review_required'}])
         self.assertTrue(result['summary']['approval']['required'])
 
     @with_client
@@ -305,7 +349,10 @@ create_server(CalculationApplicationService(task_executor=executor),
                 submission = result.structured_content
             # Starting another protocol server must not start another calculation.
             async with Client(self.parameters(root)) as client:
-                handle = submission['handle']
+                listed = await client.call_tool('list_tasks', {'run_id': 'accept-h2'})
+                self.assertFalse(listed.is_error, listed.content)
+                handle = listed.structured_content['tasks'][0]['handle']
+                self.assertEqual(handle, submission['handle'])
                 deadline = time.monotonic() + 90
                 while True:
                     result = await client.call_tool('get_task_status', {'handle': handle})

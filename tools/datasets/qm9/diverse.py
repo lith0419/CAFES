@@ -2,7 +2,7 @@
 """Select 500 distinct molecular graphs and their original QM9 geometries.
 
 No quantum calculations are executed. Dependencies: numpy, rdkit, pyscf, Pillow.
-python select_seeds.py --source-dir /path/to/qm9-source
+python -m tools.datasets.qm9.diverse --source-dir /path/to/qm9-source
 Optional --cache-dir caches the screened source catalog for repeat runs.
 """
 from __future__ import annotations
@@ -254,7 +254,7 @@ def write_results(out, selected, pinned, sources, screening, failures):
             tags.append('hydrocarbon')
         pilot = pinned.get(qid, {})
         row = dict(selection_order=order, molecule_id=mid, qm9_id=qid,
-                   name=pilot.get('name', ''), name_zh=pilot.get('name_zh', ''),
+                   name=pilot.get('name', ''),
                    included_in_pilot40=bool(pilot), formula=item['formula'],
                    smiles=item['smiles'], smiles_gdb9=item['smiles_gdb9'],
                    smiles_optimized=item['smiles_optimized'],
@@ -329,71 +329,76 @@ def write_results(out, selected, pinned, sources, screening, failures):
                                 'pyscf_def2_svp_molecule_build': 'passed'},
                     ccsdt_suitability='Not assessed. No SCF, stability analysis, CC calculation or new geometry optimization.')
     dump(out / 'manifest.json', manifest)
-    table = ['|重原子数|分子/结构数量|', '|---|---:|'] + [f'|{k}|{v}|' for k,v in QUOTAS.items()]
-    overview = '\n'.join(f'- [结构图 {i:02d}：{(i-1)*50+1}–{i*50}](previews/molecules_{i:02d}.png)' for i in range(1,11))
-    readme = '''# 500 个 QM9 初始结构
+    table = ['|Heavy atoms|Molecules and geometries|', '|---|---:|'] + [f'|{k}|{v}|' for k,v in QUOTAS.items()]
+    overview = '\n'.join(f'- [Structures {i:02d}, {(i-1)*50+1}–{i*50}](previews/molecules_{i:02d}.png)' for i in range(1,11))
+    readme = '''# 500 QM9 starting geometries
 
-共 **500 个不同分子，每个 1 个初始结构**，包含之前 40 分子候选集的全部原始坐标。
-所有分子来自 QM9，保留 B3LYP/6-31G(2df,p) 优化坐标、原子顺序和原始方向；坐标单位 Å。
-分子按不含立体化学的连接图去重，因此没有把同一连接图的多个立体异构体重复计为不同分子。
+This set contains **500 distinct molecules with one starting geometry each**. It retains all 40 pilot molecules
+and their original coordinates. Each QM9 geometry preserves the B3LYP/6-31G(2df,p) coordinates in Å,
+atom order and orientation. Deduplication by connectivity ignores stereochemistry, so stereoisomers
+with the same connectivity count as one molecule.
 
-## 文件
+## Files
 
-- `xyz/`：500 个独立、含全部氢原子的标准 XYZ。
-- `seeds.xyz`：合并多帧 XYZ；每帧是一个不同分子。
-- `seed_geometries.json`：agent 的 `MolecularGeometry` 种子数组，电荷 0，spin=0。
-- `selection.csv` / `selection.json`：QM9 ID、SMILES、分子式、重原子数、AO 数、结构标签。
-- `molecule_ids.txt`：500 个稳定分子 ID。
-- `source_originals/`：500 份原始 QM9 扩展 XYZ。
-- `manifest.json`：筛选方法、各项计数、验证结果和来源校验值。
-- `geometry_rejections.json`：指纹选择后被三维几何复核拒绝的候选和原因。
-- `provenance/`：官方说明、排除清单、Figshare 元数据、已保留的原始 40 个分子清单。
-- `SHA256SUMS`：交付文件校验值。
+- `xyz/` contains 500 individual standard XYZ files with all hydrogen atoms.
+- `seeds.xyz` contains a separate frame for each molecule.
+- `seed_geometries.json` provides the agent's `MolecularGeometry` seed array with charge=0 and spin=0.
+- `selection.csv` and `selection.json` list QM9 IDs, SMILES, formulas, heavy atom counts, atomic orbital (AO) counts and structural tags.
+- `molecule_ids.txt` lists 500 stable molecule IDs.
+- `source_originals/` contains 500 original extended QM9 XYZ files.
+- `manifest.json` records selection methods, counts, validation and source checksums.
+- `geometry_rejections.json` records failed 3D checks and their causes after fingerprint selection.
+- `provenance/` includes official documentation, exclusions, Figshare metadata and the retained 40-molecule pilot list.
+- `SHA256SUMS` provides checksums for the delivered files.
 
-## 分层选择
+## Stratified selection
 
 ''' + '\n'.join(table) + '''
 
-400 个分子不超过 7 个重原子；100 个为 8–9 重原子。
-每个尺寸档保留原始 pilot40 条目，然后按 Morgan 指纹（半径 2、2048 位、不编码手性）
-的 Tanimoto 距离用 RDKit MaxMin 挑选，固定 seed=20260921。
-这是一份兼顾成本与结构覆盖的设计子集，不代表 QM9 的天然分布，也不是经能量诊断筛选的弱相关集。
+Of the 500 molecules, 400 have at most 7 heavy atoms and 100 have 8–9. Each size group retains
+its original pilot entries. RDKit MaxMin then uses Tanimoto distances between radius-2, 2,048-bit
+Morgan fingerprints without chirality, with seed 20260921. The goal is to balance cost and structural
+coverage. The subset does not represent the full QM9 distribution. Correlation strength remains untested.
 
-初步范围限定为中性、无分子图自由基、单连通分子；每分子 N≤3、O≤3、F≤4，
-RDKit SSSR 环数≤2，排除单键 N–N/O–O，避免首批大量落在过氧化物、高杂原子密度或多笼状体系。
-这些约束是本次试验设计，不表示被排除类别不能计算 CCSD(T)。
-官能团标签为 SMARTS 匹配，允许重叠，不是互斥分类。
+Candidates must be connected, neutral and free of radical flags. Limits per molecule are N≤3, O≤3, F≤4
+and at most 2 RDKit SSSR rings. Excluding single N–N and O–O bonds and applying these limits reduces
+the share of peroxides, heteroatom-rich structures and complex cages in the first batch.
+The restrictions reflect the pilot design only. Excluded classes may still support CCSD(T).
+SMARTS functional group tags can overlap.
 
-## 验证及适用范围
+## Validation and scope
 
-核对官方源文件 MD5，剔除作者标记的 3,054 个几何不一致条目和 README 中的 11 个优化困难条目。
-源频率必须全为正。所选结构全部通过原始/优化 SMILES 连接图一致性、XYZ 重新推断连接关系及手性、
-分子式、有限坐标、最小原子间距、偶数电子检查，并成功构建 PySCF def2-SVP 分子对象。
-原始 GDB SMILES 常省略手性；不会仅因优化后 SMILES 增加手性标记就丢弃该分子，
-但最终所选 XYZ 推断的立体化学必须与优化结构 SMILES 一致。
+The script verified official MD5 checksums and excluded 3,054 records with inconsistent geometries
+and 11 difficult optimizations from the README. All source frequencies had to be positive.
+The selected structures passed checks of connectivity between original and optimized SMILES,
+connectivity and chirality inferred from XYZ, formulas, finite coordinates, minimum interatomic
+distances and even electron counts. PySCF built a def2-SVP molecule object for every structure.
+Original GDB SMILES often omit chirality. Additional stereochemical markers in optimized SMILES
+are acceptable if the final stereochemistry inferred from XYZ agrees with the optimized SMILES.
 
-本次没有运行 SCF、稳定性分析、CCSD(T) 或重新优化，也没有生成 MD/扰动构型。
-AO 数用于预算规模；坐标本身不是 def2-SVP 优化结果。
-后续需要核验参考态稳定性、CCSD 收敛和相关性诊断后才能生成合格的 CCSD(T) 标签。
-如果后续每个分子采样 20 个构型，可形成 10,000 个标注候选；当前交付只有 500 个种子结构。
+No SCF, stability analysis, CCSD(T), reoptimization, MD or perturbation sampling has been performed.
+The AO counts support resource estimates. The coordinates retain the original QM9 optimization level.
+Check reference stability, CCSD convergence and correlation diagnostics before accepting CCSD(T) labels.
+Sampling 20 configurations per molecule could yield 10,000 candidates. This package contains only the 500 seeds.
 
-## 结构总览
+## Structure previews
 
 ''' + overview + '''
 
-## 来源与复现
+## Sources and reproduction
 
-[QM9 原始数据](https://doi.org/10.6084/m9.figshare.978904_D12)，
+[QM9 source data](https://doi.org/10.6084/m9.figshare.978904_D12) and
 Ramakrishnan et al., Scientific Data 1, 140022 (2014),
-[DOI:10.1038/sdata.2014.22](https://doi.org/10.1038/sdata.2014.22)。
-官方数据条目许可为 CC0，元数据已保存。
+[doi.org/10.1038/sdata.2014.22](https://doi.org/10.1038/sdata.2014.22).
+The official record lists CC0. The package retains the metadata.
 
-Python 依赖：NumPy、RDKit、PySCF、Pillow；实际版本见 manifest。
-将 manifest 列出的 3 个官方源文件和 article-1057646/1057644/1057641.json 放在源目录，
-运行 `python select_seeds.py --source-dir /path/to/source`。
-输入的 pilot40 清单默认从本包 `provenance/pilot40_selection.json` 读取。
-可选 `--cache-dir /path/to/cache`；筛选规则或来源变更后应使用空缓存目录。
-脚本只准备结构，不提交计算。
+The script requires NumPy, RDKit, PySCF and Pillow. See the manifest for versions.
+Place the three official source files in the manifest and `article-1057646.json`,
+`article-1057644.json` and `article-1057641.json` in the source directory.
+From the project root run `python -m tools.datasets.qm9.diverse --source-dir /path/to/source`.
+By default the script reads the pilot list from `provenance/pilot40_selection.json` in the output directory.
+Use `--pilot-selection` for another path. If using `--cache-dir /path/to/cache`, choose an empty cache after
+changing sources or filters. This script prepares structures without submitting calculations.
 '''
     (out / 'README.md').write_text(readme)
     return manifest

@@ -19,8 +19,25 @@ only the smoothness of the ground-state energy curve.
 
 ## Detection Rule
 
-The current implementation applies only to completed one-dimensional scans
-with at least four successful energy points. It:
+On a completed one-dimensional molecular scan, adjacent compatible FCI-CASSCF
+results can be checked even on a two- or three-point path. The analysis uses
+the saved optimized orbitals and cross-geometry AO overlaps. It projects each
+active space onto the other point's full orbital basis, then compares the
+projected space with the other active space. The minimum squared singular
+value measures how much of the weakest direction is retained. Orbital
+permutations, sign changes and rotations within the active space leave the
+result unchanged.
+
+If either full basis retains less than half the weight in any direction,
+the comparison is inconclusive. Otherwise, an active-space weight below
+0.5 in both directions triggers an `active_space_continuity_risk` review.
+A loss in only one direction is inconclusive.
+The energy difference and change in sorted natural occupations provide context.
+Check both continuation directions before assigning a state. The comparison
+does not replace results or request an SCF density restart. Missing or
+incompatible evidence cannot establish continuity.
+
+The separate energy analysis requires at least four successful points.
 
 1. selects the sole varying numeric case variable and final energy when
    available;

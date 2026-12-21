@@ -16,7 +16,7 @@ class DummyBackend:
     def __init__(self):
         self.calls = []
 
-    def execute_request(self, request_text, *, channel='web', locale='zh', work_dir=None, run_id=None):
+    def execute_request(self, request_text, *, channel='web', locale='en', work_dir=None, run_id=None):
         self.calls.append((request_text, channel, locale, work_dir, run_id))
         return {
             'task_report': {
@@ -31,7 +31,7 @@ class DummyBackend:
 
 
 class ExplodingBackend:
-    def execute_request(self, request_text, *, channel='web', locale='zh', work_dir=None, run_id=None):
+    def execute_request(self, request_text, *, channel='web', locale='en', work_dir=None, run_id=None):
         raise RuntimeError('backend exploded')
 
 
@@ -122,7 +122,7 @@ class DummyLLMBuilder:
         self.calls = []
         self.feedback_calls = []
 
-    def build_prepared_request(self, messages, *, task_spec=None, request=None, locale='zh'):
+    def build_prepared_request(self, messages, *, task_spec=None, request=None, locale='en'):
         self.calls.append({
             'messages': messages,
             'task_spec': task_spec,
@@ -131,20 +131,20 @@ class DummyLLMBuilder:
         })
         return self.result
 
-    def build_execution_feedback(self, request_text, execution_report, locale='zh'):
+    def build_execution_feedback(self, request_text, execution_report, locale='en'):
         self.feedback_calls.append({
             'request_text': request_text,
             'execution_report': execution_report,
             'locale': locale,
         })
-        return {'role': 'assistant', 'content': '如果你想收敛更稳，可以在提示词里明确要求更大基组或更具体的目标。'}
+        return {'role': 'assistant', 'content': 'Specify the intended calculation in the request.'}
 
-    def build_result_analysis(self, request_text, execution_report, locale='zh'):
-        return '一、计算概况\n已完成结果分析。'
+    def build_result_analysis(self, request_text, execution_report, locale='en'):
+        return '1. Calculation Overview\nThe result analysis is complete.'
 
 
 class ExplodingLLMBuilder:
-    def build_prepared_request(self, messages, *, task_spec=None, request=None, locale='zh'):
+    def build_prepared_request(self, messages, *, task_spec=None, request=None, locale='en'):
         raise RuntimeError('builder exploded')
 
 
@@ -433,6 +433,18 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(payload['capabilities']['schema'], 'pyscf-agent.registry.v3')
         self.assertNotIn('legacy', payload['capabilities'])
 
+    def test_unsupported_locale_is_rejected_before_execution(self):
+        backend = DummyBackend()
+        status, _, body = web_api.handle_run_request(
+            json.dumps({'prepared_request': '{"basis": "sto-3g"}', 'locale': 'unsupported'}).encode(),
+            task_executor=LocalExecutor(request_runner=backend.execute_request),
+            llm_request_builder=None,
+        )
+
+        self.assertEqual(status.value, 400)
+        self.assertIn('English', json.loads(body)['error'])
+        self.assertEqual(backend.calls, [])
+
     def test_handle_run_request_prefers_prepared_request(self):
         backend = DummyBackend()
         builder = DummyLLMBuilder({})
@@ -450,6 +462,8 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(payload['execution_status'], 'stubbed')
         self.assertEqual(payload['messages'][-1]['role'], 'assistant')
         self.assertEqual(len(builder.feedback_calls), 1)
+        self.assertEqual(payload['locale'], 'en')
+        self.assertEqual(builder.feedback_calls[0]['locale'], 'en')
 
     def test_build_agent_request_preserves_model_hamiltonian_file_payload(self):
         request_text = web_api.build_agent_request({
@@ -669,15 +683,15 @@ class WebApiTests(unittest.TestCase):
     def test_handle_prepare_request_returns_builder_payload(self):
         builder = DummyLLMBuilder({
             'status': 'needs_clarification',
-            'clarification_questions': ['请提供分子结构。'],
+            'clarification_questions': ['Please provide the molecular structure.'],
             'missing_fields': ['atom'],
-            'messages': [{'role': 'assistant', 'content': '请提供分子结构。'}],
+            'messages': [{'role': 'assistant', 'content': 'Please provide the molecular structure.'}],
         })
 
         status, headers, body = web_api.handle_prepare_request(
             json.dumps({
-                'messages': [{'role': 'user', 'content': '帮我算一下'}],
-                'request': '帮我算一下',
+                'messages': [{'role': 'user', 'content': 'Help me run this task'}],
+                'request': 'Help me run this task',
                 'task_spec': {'basis': 'sto-3g'},
             }).encode('utf-8'),
             llm_request_builder=builder,
@@ -687,7 +701,9 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(status.value, 200)
         self.assertEqual(headers['Content-Type'], 'application/json; charset=utf-8')
         self.assertEqual(payload['status'], 'needs_clarification')
+        self.assertEqual(payload['clarification_questions'], ['Please provide the molecular structure.'])
         self.assertEqual(builder.calls[0]['task_spec'], {'basis': 'sto-3g'})
+        self.assertEqual(builder.calls[0]['locale'], 'en')
 
     def test_handle_active_space_probe_request_uses_shared_policy(self):
         status, headers, body = web_api.handle_active_space_probe_request(
@@ -725,52 +741,11 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(status.value, 400)
         self.assertIn('fixed to auto', payload['error'])
 
-    def test_handle_prepare_request_passes_english_locale(self):
-        builder = DummyLLMBuilder({
-            'status': 'needs_clarification',
-            'clarification_questions': ['Please provide the molecular structure.'],
-            'missing_fields': ['atom'],
-            'messages': [{'role': 'assistant', 'content': 'Please provide the molecular structure.'}],
-        })
-
-        status, headers, body = web_api.handle_prepare_request(
-            json.dumps({
-                'messages': [{'role': 'user', 'content': 'Help me run this task'}],
-                'request': 'Help me run this task',
-                'task_spec': {'basis': 'sto-3g'},
-                'locale': 'en',
-            }).encode('utf-8'),
-            llm_request_builder=builder,
-        )
-
-        payload = json.loads(body.decode('utf-8'))
-        self.assertEqual(status.value, 200)
-        self.assertEqual(headers['Content-Type'], 'application/json; charset=utf-8')
-        self.assertEqual(payload['clarification_questions'][0], 'Please provide the molecular structure.')
-        self.assertEqual(builder.calls[0]['locale'], 'en')
-
-    def test_handle_run_request_passes_english_locale(self):
-        backend = DummyBackend()
-        builder = DummyLLMBuilder({})
-
-        status, headers, body = web_api.handle_run_request(
-            json.dumps({'prepared_request': '{"basis": "sto-3g"}', 'locale': 'en'}).encode('utf-8'),
-            task_executor=LocalExecutor(request_runner=backend.execute_request),
-            llm_request_builder=builder,
-        )
-
-        payload = json.loads(body.decode('utf-8'))
-        self.assertEqual(status.value, 200)
-        self.assertEqual(headers['Content-Type'], 'application/json; charset=utf-8')
-        self.assertEqual(backend.calls, [('{"basis": "sto-3g"}', 'web', 'en', None, None)])
-        self.assertEqual(payload['locale'], 'en')
-        self.assertEqual(builder.feedback_calls[0]['locale'], 'en')
-
     def test_handle_prepare_request_returns_json_error_on_builder_exception(self):
         status, headers, body = web_api.handle_prepare_request(
             json.dumps({
-                'messages': [{'role': 'user', 'content': '计算丙烷的性质'}],
-                'request': '计算丙烷的性质',
+                'messages': [{'role': 'user', 'content': 'Calculate the properties of propane'}],
+                'request': 'Calculate the properties of propane',
                 'task_spec': {},
             }).encode('utf-8'),
             llm_request_builder=ExplodingLLMBuilder(),
@@ -803,7 +778,7 @@ class WebApiTests(unittest.TestCase):
                 'prepared_request': '{"basis": "sto-3g"}',
                 'execution_report': {
                     'execution_status': 'succeeded',
-                    'analysis_summary': '任务成功完成',
+                    'analysis_summary': 'The task completed successfully.',
                 },
             }).encode('utf-8'),
             llm_request_builder=builder,
@@ -812,7 +787,7 @@ class WebApiTests(unittest.TestCase):
         payload = json.loads(body.decode('utf-8'))
         self.assertEqual(status.value, 200)
         self.assertEqual(headers['Content-Type'], 'application/json; charset=utf-8')
-        self.assertIn('一、计算概况', payload['result_analysis'])
+        self.assertIn('1. Calculation Overview', payload['result_analysis'])
 
 
 if __name__ == '__main__':

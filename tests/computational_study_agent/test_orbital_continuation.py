@@ -35,6 +35,7 @@ class OrbitalExecutor(_RecordingBatchExecutor):
     def _report(self, task_id):
         report = super()._report(task_id)
         report.update(run_id=task_id, artifacts=[
+            {'kind': 'block2_mps_manifest', 'path': f'/shared/{task_id}/unconverged.json'},
             {'kind': 'block2_mps_manifest', 'path': f'/shared/{task_id}/manifest.json'},
             {'kind': 'one_particle_state', 'path': f'/shared/{task_id}/density.npz'},
         ])

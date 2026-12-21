@@ -45,12 +45,13 @@ class RemainingInputBoundaryTests(unittest.TestCase):
                 result = _apply_safe_defaults(
                     {'request_summary': 'Generate standard water geometry'}, {},
                     [{'role': 'user', 'content': text}], text,
-                    {'request_summary': 'Use default water geometry'}, 'en')
+                    {'request_summary': 'Use default water geometry'},
+                )
                 self.assertNotIn('basis', result['structured_request'])
                 self.assertNotIn('atom', result['structured_request'])
 
     def test_normalize_spin_before_inferring_reference(self):
-        result = _apply_safe_defaults({}, {'spin': '0'}, [], None, {}, 'en')
+        result = _apply_safe_defaults({}, {'spin': '0'}, [], None, {})
         self.assertTrue(result['structured_request']['restricted'])
         self.assertEqual(result['structured_request']['spin'], 0)
 

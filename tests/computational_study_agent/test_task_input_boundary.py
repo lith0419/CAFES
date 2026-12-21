@@ -240,7 +240,7 @@ class StudyTaskInputBoundaryTests(unittest.TestCase):
         contract = registry.capability('shorthand', namespace='task.input')
         self.assertEqual(tuple(contract.metadata['fields']), task_input_fields())
         payload = _build_payload('Compare RHF and Full CI', seed_spec=None,
-                                 structured_output=True, locale='en')
+                                 structured_output=True)
         context = json.loads(payload['messages'][1]['content'])['registry_contracts']
         methods = {entry['id']: entry for entry in context['molecular.method']}
         self.assertIn('full ci', methods['fci']['aliases'])

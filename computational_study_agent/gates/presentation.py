@@ -42,6 +42,7 @@ def _completed_case_ids(report: Dict[str, Any]) -> List[str]:
         str(row.get('case_id'))
         for row in _comparison_rows(report)
         if row.get('case_id') is not None and str(row.get('status') or '').strip().lower() == 'succeeded'
+        and row.get('publication_eligible') is not False
     ]
 
 
@@ -103,7 +104,7 @@ def _workflow_from_decision(
         workflow['cost_estimate'] = copy.deepcopy(details['cost_estimate'])
     if details.get('approval_token') is not None:
         workflow['approval_token'] = details['approval_token']
-    if report is not None and not completed:
+    if report is not None and 'completed_case_ids' not in details:
         adaptive = report.get('adaptive') or {}
         evidence = report
         if (workflow['active_plan_kind'] == 'refined'

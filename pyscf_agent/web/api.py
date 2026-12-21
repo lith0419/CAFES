@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pyscf_agent.pyscf_i18n import LOCALE_ERROR
 from pyscf_agent.transport.json import api_exception_response, JsonResponse, json_response as _json_response, json_error as _json_error
 
 import json
@@ -10,9 +11,6 @@ from typing import Any, Dict, Optional, Tuple
 
 from pyscf_agent.application import CalculationApplicationService, CalculationFeatureUnavailableError, ExecutionTargetRegistry
 from pyscf_agent.executors import JobHandle, JobNotReadyError, JobState, JobStatus, LocalExecutor, TaskExecutor
-from pyscf_agent.pyscf_i18n import normalize_locale
-
-
 
 
 LOGGER = logging.getLogger(__name__)
@@ -184,6 +182,8 @@ def decode_json_request(request_body: bytes) -> Tuple[Optional[Dict[str, Any]], 
         return None, _json_error(HTTPStatus.BAD_REQUEST, 'Invalid JSON body')
     if not isinstance(payload, dict):
         return None, _json_error(HTTPStatus.BAD_REQUEST, 'JSON body must be an object')
+    if payload.get('locale', 'en') != 'en':
+        return None, _json_error(HTTPStatus.BAD_REQUEST, LOCALE_ERROR)
     return payload, None
 
 
@@ -220,7 +220,6 @@ def handle_prepare_request(request_body: bytes, *, llm_request_builder: Any) -> 
         return error_response
     assert payload is not None
 
-    locale = normalize_locale(payload.get('locale'))
     try:
         prepared = CalculationApplicationService(
             llm_request_builder=llm_request_builder,
@@ -228,7 +227,6 @@ def handle_prepare_request(request_body: bytes, *, llm_request_builder: Any) -> 
             messages=payload.get('messages'),
             task_spec=payload.get('task_spec'),
             request=payload.get('request'),
-            locale=locale,
             lifecycle=payload.get('lifecycle'),
         )
     except Exception as exc:
@@ -255,7 +253,6 @@ def handle_model_hamiltonian_edit_request(
             payload.get('task_spec'),
             payload.get('request'),
             messages=payload.get('messages'),
-            locale=normalize_locale(payload.get('locale')),
             lifecycle=payload.get('lifecycle'),
         )
     except CalculationFeatureUnavailableError as exc:
@@ -322,7 +319,6 @@ def handle_run_request(
         return error_response
     assert payload is not None
 
-    locale = normalize_locale(payload.get('locale'))
     request_text = build_agent_request(payload)
     if not request_text:
         return _json_error(
@@ -355,7 +351,6 @@ def handle_run_request(
         ).execute_request(
             request_text,
             channel='web',
-            locale=locale,
             work_dir=work_dir,
             run_id=run_id,
             resource_profile=_resource_profile_from_payload(payload),
@@ -407,7 +402,6 @@ def handle_run_submit_request(
             HTTPStatus.BAD_REQUEST,
             'At least one of "request" or "task_spec" must be provided with valid content',
         )
-    locale = normalize_locale(payload.get('locale'))
     work_dir = payload.get('work_dir')
     run_id = payload.get('run_id')
     model_input_file = _model_hamiltonian_input_file_from_payload(payload)
@@ -428,7 +422,6 @@ def handle_run_submit_request(
             request_text,
             lifecycle=payload.get('lifecycle'),
             channel='web',
-            locale=locale,
             work_dir=work_dir,
             run_id=run_id,
             resource_profile=_resource_profile_from_payload(payload),
@@ -528,7 +521,6 @@ def handle_run_collect_request(
         report = service.collect_request(
             handle,
             request_text,
-            locale=normalize_locale(payload.get('locale')),
             lifecycle=lifecycle,
         )
     except JobNotReadyError as exc:
@@ -571,7 +563,6 @@ def handle_result_analysis_request(request_body: bytes, *, llm_request_builder: 
         return error_response
     assert payload is not None
 
-    locale = normalize_locale(payload.get('locale'))
     request_text = build_agent_request(payload)
     execution_report = payload.get('execution_report')
     if not request_text:
@@ -587,7 +578,6 @@ def handle_result_analysis_request(request_body: bytes, *, llm_request_builder: 
         ).analyze_results(
             request_text,
             execution_report,
-            locale=locale,
         )
         from .wiki_api import record_analysis
         snapshot = record_analysis(source_kind='task', request=request_text,

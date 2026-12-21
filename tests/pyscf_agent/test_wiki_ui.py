@@ -39,14 +39,14 @@ function documentFixture() {
 }
 function fixture(query = '') {
   const doc = documentFixture(), calls = [], events = {};
-  const page = {page_id: 'builtin:rule', slug: 'rule', title: '既有知识', summary: '方法说明',
-    body: '# 原规则\n\n条件 A', scope: {type: 'procedure', method: 'DMET'},
+  const page = {page_id: 'builtin:rule', slug: 'rule', title: 'Existing knowledge', summary: 'Method notes',
+    body: '# Original rule\n\nCondition A', scope: {type: 'procedure', method: 'DMET'},
     origin: 'builtin', status: 'published', revision: 'base-3'};
   const candidate = {candidate_id: 'candidate-1', status: 'pending', revision: 1,
     target_page_id: page.page_id, base_revision: page.revision, base_body: page.body,
     base_title: page.title, base_summary: page.summary, base_scope: page.scope,
-    title: '修订知识', summary: '限定条件', body: '# 新规则\n\n条件 B',
-    scope: {type: 'failure', method: 'FCI', conditions: ['仅此算例', '未收敛']},
+    title: 'Revised knowledge', summary: 'Scope limits', body: '# New rule\n\nCondition B',
+    scope: {type: 'failure', method: 'FCI', conditions: ['Only this example', 'Not converged']},
     analysis_id: 'analysis-1', evidence: [{analysis_id: 'analysis-1', snapshot_hash: 'abc',
       source_kind: 'task', references: [{pointer: '/report/errors', value: '<img onerror=alert(1)>'}]}]};
   const win = {location: {href: 'http://localhost/wiki/' + query}, confirm: () => true,
@@ -74,9 +74,9 @@ function fixture(query = '') {
       model.candidate.status = 'rejected'; result = {candidate: model.candidate};
     } else if (action === 'withdraw') {
       model.page.origin = 'builtin'; model.page.revision = 'local-5'; result = {page: model.page};
-    } else if (action === 'history') result = {history: [{revision: 2, status: 'published', title: '历史', body: '<script>history</script>'}]};
+    } else if (action === 'history') result = {history: [{revision: 2, status: 'published', title: 'History', body: '<script>history</script>'}]};
     else if (action === 'get-analysis') result = {analysis: {analysis_id: payload.analysis_id,
-      analysis: '# 分析\n\n本算例未收敛', stale: true, report: {errors: ['<script>bad()</script>']}}};
+      analysis: '# Analysis\n\nThis case did not converge', stale: true, report: {errors: ['<script>bad()</script>']}}};
     else throw new Error('Unexpected action: ' + action);
     return response(result);
   };
@@ -117,9 +117,9 @@ class WikiUiTests(unittest.TestCase):
     def test_markdown_tables_links_code_and_html_are_safe(self):
         self.run_js(r"""
 const doc = documentFixture(), navigated = [];
-const body = '# 科学知识\n\n| 方法 | 条件 |\n| --- | --- |\n| **FCI** | `U=4` |\n\n'
-  + '[[known|相关知识]] [来源](https://example.org/reference) [内部](../known.md) [[Known Page Title]] '
-  + '[危险](javascript:alert) [[missing]] <img src=x onerror=alert(1)>\n\n```html\n<script>x()</script>\n```';
+const body = '# Scientific knowledge\n\n| Method | Condition |\n| --- | --- |\n| **FCI** | `U=4` |\n\n'
+  + '[[known|Related knowledge]] [Source](https://example.org/reference) [Internal](../known.md) [[Known Page Title]] '
+  + '[Unsafe](javascript:alert) [[missing]] <img src=x onerror=alert(1)>\n\n```html\n<script>x()</script>\n```';
 const rendered = wikiMarkdown(doc, body, {pages: [{page_id: 'builtin:known', slug: 'known', title:'Known Page Title'}], onNavigate: id => navigated.push(id)});
 const nodes = all(rendered);
 assert.equal(nodes.filter(node => node.tagName === 'TABLE').length, 1);
@@ -134,7 +134,7 @@ assert(!nodes.some(node => ['SCRIPT','IMG','IFRAME'].includes(node.tagName)));
 assert.match(rendered.textContent, /\[\[missing\]\]/);
 assert.match(rendered.textContent, /javascript:alert/);
 assert.match(rendered.textContent, /<script>x\(\)<\/script>/);
-assert.match(wikiScopeText({type: 'failure', method: 'FCI', conditions: ['U=4', '未收敛']}), /Failure experience.*FCI.*U=4.*未收敛/);
+assert.match(wikiScopeText({type: 'failure', method: 'FCI', conditions: ['U=4', 'Not converged']}), /Failure experience.*FCI.*U=4.*Not converged/);
 """)
 
     def test_diff_reconstructs_both_versions_and_bounds_large_pages(self):
@@ -156,7 +156,7 @@ assert.match(f.doc.getElementById('wiki-detail').textContent, /Pending review ·
 assert.match(f.doc.getElementById('wiki-detail').textContent, /Revision 1/);
 assert.match(f.doc.getElementById('wiki-detail').textContent, /Original evidence/);
 assert.equal(f.doc.getElementById('candidates-count').textContent, '1');
-await f.input('wiki-search', '不存在');
+await f.input('wiki-search', 'no matching content');
 assert.match(f.doc.getElementById('wiki-list').textContent, /No matching/);
 await f.input('wiki-search', ''); await f.doc.getElementById('tab-pages').fire('click');
 assert.match(f.doc.getElementById('wiki-list').textContent, /Published/);
@@ -168,48 +168,48 @@ assert.match(f.win.location.href, /page=builtin%3Arule/);
     def test_save_then_approve_uses_latest_revision_and_scope(self):
         self.run_js(r"""
 const f = fixture('?candidate=candidate-1'); await f.app.start();
-await f.input('candidate-body', '# 修订\n\n仅适用于本算例');
+await f.input('candidate-body', '# Revision\n\nApplies only to this case');
 assert.equal(f.app.state.dirty, true); assert.equal(f.findButton('Approve saved version').disabled, true);
 assert.equal(await f.app.reviewCandidate('approve'), false);
-await f.input('candidate-scope', JSON.stringify({type:'observation', conditions:['仅该算例']}));
+await f.input('candidate-scope', JSON.stringify({type:'observation', conditions:['This case only']}));
 await f.findButton('Update preview and changes').fire('click');
 assert.match(f.doc.getElementById('wiki-detail').textContent, /Scope changes/);
-assert.match(f.doc.getElementById('wiki-detail').textContent, /仅该算例/);
+assert.match(f.doc.getElementById('wiki-detail').textContent, /This case only/);
 assert.equal(await f.app.saveCandidate(), true);
 assert.equal(f.app.state.selected.item.revision, 2); assert.equal(f.app.state.dirty, false);
 assert.equal(f.findButton('Approve saved version').disabled, false);
 await f.app.reviewCandidate('approve');
 assert.deepEqual(f.calls.find(call => call.action === 'approve').payload, {candidate_id:'candidate-1', revision:2});
-assert.deepEqual(f.model.candidate.scope, {type:'observation', conditions:['仅该算例']});
+assert.deepEqual(f.model.candidate.scope, {type:'observation', conditions:['This case only']});
 assert.match(f.doc.getElementById('wiki-detail').textContent, /Built-in · local revision/);
 """)
 
     def test_conflict_and_invalid_scope_preserve_unsaved_draft(self):
         self.run_js(r"""
 const f = fixture('?candidate=candidate-1'); await f.app.start();
-await f.input('candidate-body', '仍需保留的草稿');
+await f.input('candidate-body', 'Unsaved draft');
 await f.input('candidate-scope', '[]');
 assert.equal(await f.app.saveCandidate(), false);
 assert(!f.calls.some(call => call.action === 'update-candidate'));
 await f.input('candidate-scope', '{}');
 f.model.handler = action => action === 'update-candidate' ? response({error:'stale revision'}, 409) : null;
 assert.equal(await f.app.saveCandidate(), false);
-assert.equal(f.doc.getElementById('candidate-body').value, '仍需保留的草稿');
+assert.equal(f.doc.getElementById('candidate-body').value, 'Unsaved draft');
 assert.equal(f.app.state.dirty, true); assert.equal(f.findButton('Approve saved version').disabled, true);
 assert.match(f.doc.getElementById('wiki-message').textContent, /The version has changed/);
-await f.app.refreshLists(); assert.equal(f.doc.getElementById('candidate-body').value, '仍需保留的草稿');
+await f.app.refreshLists(); assert.equal(f.doc.getElementById('candidate-body').value, 'Unsaved draft');
 """)
 
     def test_navigation_cancel_and_beforeunload_protect_edits(self):
         self.run_js(r"""
 const f = fixture('?candidate=candidate-1'); await f.app.start();
-await f.input('candidate-title', '未保存标题'); f.win.confirm = () => false;
+await f.input('candidate-title', 'Unsaved title'); f.win.confirm = () => false;
 const count = f.calls.length;
 assert.equal(await f.app.openItem('page', 'builtin:rule'), false); assert.equal(f.calls.length, count);
 let prevented = false; const event = {preventDefault() {prevented = true;}};
 f.events.beforeunload(event); assert.equal(prevented, true); assert.equal(event.returnValue, '');
 await f.doc.getElementById('tab-pages').fire('click');
-assert.equal(f.doc.getElementById('candidate-title').value, '未保存标题');
+assert.equal(f.doc.getElementById('candidate-title').value, 'Unsaved title');
 assert.equal(f.app.state.dirty, true);
 """)
 
@@ -256,9 +256,9 @@ assert(!f.findButton('Approve saved version'));
     def test_partial_directory_failure_preserves_loaded_pages(self):
         self.run_js(r"""
 const f = fixture();
-f.model.handler = action => action === 'candidates' ? response({error:'暂不可用'}, 503) : null;
+f.model.handler = action => action === 'candidates' ? response({error:'Temporarily unavailable'}, 503) : null;
 await f.app.start();
-assert.match(f.doc.getElementById('wiki-message').textContent, /Some lists could not be loaded.*暂不可用/);
-assert.match(f.doc.getElementById('wiki-list').textContent, /既有知识/);
+assert.match(f.doc.getElementById('wiki-message').textContent, /Some lists could not be loaded.*Temporarily unavailable/);
+assert.match(f.doc.getElementById('wiki-list').textContent, /Existing knowledge/);
 assert.equal(f.app.state.busy, false);
 """)

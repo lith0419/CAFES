@@ -22,6 +22,14 @@ from .schema_contracts import (
     validate_public_payload,
 )
 
+_REQUIRED_ENTRY_POINTS = {
+    'pyscf-agent',
+    'pyscf-agent-benchmark',
+    'pyscf-agent-configure',
+    'pyscf-agent-mcp',
+    'pyscf-agent-web',
+}
+
 
 def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -156,6 +164,7 @@ from importlib import metadata, resources
 import pyscf_agent
 from pyscf_agent.schema_contracts import public_schema_manifest
 from pyscf_agent.benchmarks import run_benchmark_suite
+from pyscf_agent.backend.runtime_integrity import runtime_integrity_report
 from computational_study_agent.wiki_retriever import load_wiki_pages
 
 manifest = public_schema_manifest()
@@ -192,6 +201,7 @@ wiki_pages = load_wiki_pages()
 report = run_benchmark_suite(("n2-dissociation-sto3g", "hubbard-dimer-ed"))
 print(json.dumps({
     "version": metadata.version("pyscf-agent"),
+    "runtime_integrity": runtime_integrity_report()["status"],
     "import_from_wheel": Path(pyscf_agent.__file__).resolve().is_relative_to(
         Path(sys.prefix).resolve()
     ) and Path(pyscf_agent.__file__).resolve() == Path(
@@ -224,6 +234,11 @@ print(json.dumps({
                 'value': smoke.get('version'),
             },
             {
+                'name': 'runtime_integrity',
+                'passed': smoke.get('runtime_integrity') == 'unmodified',
+                'value': smoke.get('runtime_integrity'),
+            },
+            {
                 'name': 'public_contract_version',
                 'passed': smoke.get('contract_version') == PUBLIC_CONTRACT_VERSION,
                 'value': smoke.get('contract_version'),
@@ -241,12 +256,7 @@ print(json.dumps({
             },
             {
                 'name': 'installed_entry_points',
-                'passed': {
-                    'pyscf-agent',
-                    'pyscf-agent-benchmark',
-                    'pyscf-agent-configure',
-                    'pyscf-agent-web',
-                }.issubset(set(smoke.get('entry_points') or [])),
+                'passed': _REQUIRED_ENTRY_POINTS.issubset(smoke.get('entry_points') or []),
                 'value': smoke.get('entry_points'),
             },
             {
@@ -267,10 +277,7 @@ print(json.dumps({
             },
             {
                 'name': 'installed_smoke_benchmarks',
-                'passed': all(
-                    status == 'passed'
-                    for status in (smoke.get('benchmark_statuses') or [])
-                ),
+                'passed': smoke.get('benchmark_statuses') == ['passed', 'passed'],
                 'value': smoke.get('benchmark_statuses'),
                 'failures': smoke.get('benchmark_failures'),
             },
@@ -295,6 +302,7 @@ def verify_installed_package() -> Dict[str, Any]:
     from computational_study_agent.wiki_retriever import load_wiki_pages
     from pyscf_agent.schema_contracts import public_schema_manifest
     from pyscf_agent.benchmarks import run_benchmark_suite
+    from pyscf_agent.backend.runtime_integrity import runtime_integrity_report
 
     started = time.monotonic()
     distribution = metadata.distribution('pyscf-agent')
@@ -318,11 +326,17 @@ def verify_installed_package() -> Dict[str, Any]:
     benchmark_report = run_benchmark_suite(
         ('n2-dissociation-sto3g', 'hubbard-dimer-ed')
     )
+    runtime = runtime_integrity_report()['status']
     checks = [
         {
             'name': 'installed_distribution_metadata',
             'passed': bool(distribution.version),
             'value': distribution.version,
+        },
+        {
+            'name': 'runtime_integrity',
+            'passed': runtime == 'unmodified',
+            'value': runtime,
         },
         {
             'name': 'public_contract_version',
@@ -348,17 +362,12 @@ def verify_installed_package() -> Dict[str, Any]:
         },
         {
             'name': 'installed_entry_points',
-            'passed': {
-                'pyscf-agent',
-                'pyscf-agent-benchmark',
-                'pyscf-agent-configure',
-                'pyscf-agent-web',
-            }.issubset(entry_points),
+            'passed': _REQUIRED_ENTRY_POINTS.issubset(entry_points),
             'value': sorted(entry_points),
         },
         {
             'name': 'installed_smoke_benchmarks',
-            'passed': all(
+            'passed': len(benchmark_report['results']) == 2 and all(
                 item['status'] == 'passed'
                 for item in benchmark_report['results']
             ),

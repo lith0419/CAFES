@@ -265,7 +265,6 @@ async function collectSubmittedRun(handle, preparedRequestText, executionTarget)
     const { response, payload } = await postCalculationLifecycle('/api/run-collect', {
       handle,
       prepared_request: preparedRequestText,
-      locale: currentLanguage,
       execution_target: executionTarget,
       lifecycle: currentTaskLifecycle,
     });
@@ -376,7 +375,6 @@ async function executePreparedRequest(preparedRequestText) {
   try {
     const { payload: submission } = await postCalculationLifecycle('/api/run-submit', {
       prepared_request: preparedRequestText,
-      locale: currentLanguage,
       work_dir: workDir,
       run_id: runId,
       execution_target: activeRunTarget,
@@ -451,7 +449,6 @@ async function analyzeCurrentResult() {
       body: JSON.stringify({
         prepared_request: context.request,
         execution_report: context.report,
-        locale: currentLanguage,
       }),
     });
     const payload = await response.json();
@@ -917,7 +914,6 @@ async function prepareModelHamiltonianEdit(taskSpec, request) {
         request,
         task_spec: taskSpec,
         messages: buildPrepareMessages(request),
-        locale: currentLanguage,
         lifecycle: currentTaskLifecycle,
       }),
     });
@@ -1176,7 +1172,6 @@ async function runAgent() {
            request,
            task_spec,
            messages: prepareMessages,
-           locale: currentLanguage,
            lifecycle: currentTaskLifecycle,
          })
       });

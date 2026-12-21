@@ -30,14 +30,18 @@ def _write(directory, record):
     )
 
 
-def _read(directory, action_id):
+def _action_path(directory, action_id):
     if (
         not isinstance(action_id, str)
         or len(action_id) != 32
         or any(c not in '0123456789abcdef' for c in action_id)
     ):
         raise ValueError('Invalid retry action_id')
-    return read_json(directory / 'retry-actions' / (action_id + '.json'))
+    return directory / 'retry-actions' / (action_id + '.json')
+
+
+def _read(directory, action_id):
+    return read_json(_action_path(directory, action_id))
 
 
 def retry_context(self, study_id, *, work_dir=None):
@@ -56,7 +60,7 @@ def prepare_retry(self, payload, *, work_dir=None):
         return _prepare_retry(self, action, directory)
 
 
-def _prepare_retry(self, action, directory):
+def _prepare_retry(self, action, directory, *, persist=True):
     if saved_revision(directory) != action.base_study_fingerprint:
         raise ValueError(
             'Study changed since retry selection; refresh and preview again'
@@ -101,6 +105,8 @@ def _prepare_retry(self, action, directory):
         'plan': subset.to_dict(),
         'execution_config_fingerprint': json_fingerprint(self._execution_config or {}),
     }
+    if not persist:
+        return record
     _write(directory, record)
     report = self.load_report(action.study_id, work_dir=str(directory.parent))
     report['pending_review'] = {
@@ -191,6 +197,31 @@ def finish_retry(directory, action_id, error=None):
     record = _read(directory, action_id)
     record.update(status='failed' if error else 'completed', error=error)
     _write(directory, record)
+    _clear_pending_retry(directory, action_id)
+
+
+def cancel_retry(directory, action_id, *, continuation_case_id=None):
+    """Close the interrupted invocation's retry under the Study lock."""
+    path = _action_path(directory, action_id)
+    if continuation_case_id is not None and not path.exists():
+        # The continuation persisted its step just before writing the child.
+        return 'cancelled'
+    record = read_json(path)
+    action = record['action']
+    if record['action_id'] != action_id or action['study_id'] != directory.name:
+        raise ValueError('Retry action belongs to a different Study or invocation')
+    if continuation_case_id is not None and action['case_ids'] != [continuation_case_id]:
+        raise ValueError('Retry action belongs to a different continuation step')
+    if record['status'] in ('running', 'submitted'):
+        record.update(status='cancelled', error=None)
+        _write(directory, record)
+    # Termination can occur between writing a terminal action and clearing its review.
+    if record['status'] in ('cancelled', 'completed', 'failed'):
+        _clear_pending_retry(directory, action_id)
+    return record['status']
+
+
+def _clear_pending_retry(directory, action_id):
     report_path = directory / (
         'adaptive-study-report.json'
         if (directory / 'adaptive-study-report.json').exists()

@@ -3,6 +3,7 @@
 import contextlib
 import copy
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -153,9 +154,13 @@ class LibDMET2ModelRoutingTests(unittest.TestCase):
 
     def test_exported_input_executes_with_selected_provider(self):
         script = generate_input_script(task_spec_from_dict(model_request()))
-        with mock.patch('pyscf_agent.backend.model_hamiltonian.solver.run_model_hamiltonian_solver',
+        namespace = {}
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, PYSCF_AGENT_RUNS_DIR=root), \
+             mock.patch('pyscf_agent.backend.model_hamiltonian.solver.run_model_hamiltonian_solver',
                         return_value={'energy': -1.0}) as run, contextlib.redirect_stdout(io.StringIO()):
-            exec(compile(script, '<exported-model-input>', 'exec'), {})
+            exec(compile(script, '<exported-model-input>', 'exec'), namespace)
+            expected = get_run_dir(namespace['state']) / 'solver-dmet'
+            self.assertEqual(Path(run.call_args.kwargs['scratch_directory']), expected)
         self.assertEqual(run.call_args.kwargs['embedding_provider'], 'libdmet2')
         self.assertEqual(run.call_args.kwargs['solver_options']['reference_density_guess'], 'af')
 

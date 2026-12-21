@@ -64,6 +64,49 @@ def _job(task_id='case-0001') -> JobHandle:
 
 
 class SshSlurmExecutorTests(unittest.TestCase):
+    def test_task_history_uses_only_remote_standalone_submissions(self):
+        from dataclasses import replace
+        from pyscf_agent.executors import JOB_STATE_FILENAME, JobStatus
+        from pyscf_agent.remote.rpc_cli import dispatch_rpc
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            submissions = root / 'remote-submissions'
+            server = mock.Mock()
+
+            def save(folder, date):
+                job = replace(_job('same-id'), work_dir=str(folder), submitted_at=date)
+                path = folder / job.run_id / JOB_STATE_FILENAME
+                path.parent.mkdir(parents=True)
+                status = JobStatus(handle=job, state=JobState.RUNNING, updated_at=date)
+                path.write_text(json.dumps(status.to_dict()))
+                return job
+
+            older = save(submissions / 'remote-a' / 'tasks', '2026-08-01T00:00:00Z')
+            save(submissions / 'remote-b' / 'tasks', '2026-08-02T00:00:00Z')
+            save(submissions / 'remote-b' / 'cases', '2026-08-03T00:00:00Z')
+            outside = root / 'other' / 'tasks'
+            save(outside, '2026-08-04T00:00:00Z')
+            (submissions / 'remote-link').symlink_to(outside.parent)
+            (submissions / 'remote-c').mkdir()
+            (submissions / 'remote-c' / 'tasks').symlink_to(outside)
+
+            def run_command(args, input_text):
+                self.assertTrue(args[-1].endswith('list-tasks'))
+                payload = json.loads(input_text)
+                self.assertEqual(payload, {'run_id': 'same-id', 'limit': 1, 'offset': 1})
+                page = dispatch_rpc('list-tasks', payload, executor=server, work_root=str(root))
+                return _CommandResult(success_response('list-tasks', page))
+
+            client = SshSlurmExecutor(_profile(), command_runner=run_command)
+            page = client.list_tasks(work_dir='/client/local', run_id='same-id', limit=1, offset=1)
+            self.assertEqual(page['total'], 2)
+            self.assertIsNone(page['next_offset'])
+            self.assertEqual(page['tasks'][0]['handle'], older.to_dict())
+            with self.assertRaises(ValueError):
+                dispatch_rpc('list-tasks', {'work_dir': str(outside)}, executor=server, work_root=str(root))
+            self.assertEqual(server.mock_calls, [])
+
     def test_task_inspection_uses_one_rpc_and_preserves_handle_identity(self):
         job = _job()
         calls = []

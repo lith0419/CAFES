@@ -1037,7 +1037,7 @@ function reviewGateCostDetails(estimate, caseIds = []) {
     if (!item) return;
     const pieces = [];
     if (item.determinant_count !== null && typeof item.determinant_count !== 'undefined') {
-      pieces.push(`determinants=${Number(item.determinant_count).toLocaleString()}`);
+      pieces.push(`determinants=${Number(item.determinant_count).toLocaleString('en-US')}`);
     }
     if (item.memory_mb !== null && typeof item.memory_mb !== 'undefined') {
       pieces.push(`working memory~${Number(item.memory_mb).toFixed(1)} MB`);
@@ -1048,7 +1048,7 @@ function reviewGateCostDetails(estimate, caseIds = []) {
   });
   const totals = estimate.totals || {};
   if (!details.length && totals.work_units !== null && typeof totals.work_units !== 'undefined') {
-    details.push(`combined work=${Number(totals.work_units).toLocaleString()}`);
+    details.push(`combined work=${Number(totals.work_units).toLocaleString('en-US')}`);
   }
   if (!details.length && totals.peak_memory_mb !== null && typeof totals.peak_memory_mb !== 'undefined') {
     details.push(`peak memory~${Number(totals.peak_memory_mb).toFixed(1)} MB`);
@@ -1071,7 +1071,7 @@ function planCostReviewGate(plan, estimate = null, planKind = 'static') {
     .map((item) => {
       const detail = [];
       if (item.determinant_count !== null && typeof item.determinant_count !== 'undefined') {
-        detail.push(`determinants=${Number(item.determinant_count).toLocaleString()}`);
+        detail.push(`determinants=${Number(item.determinant_count).toLocaleString('en-US')}`);
       }
       if (item.memory_mb !== null && typeof item.memory_mb !== 'undefined') {
         detail.push(`working memory~${Number(item.memory_mb).toFixed(1)} MB`);
@@ -1084,7 +1084,7 @@ function planCostReviewGate(plan, estimate = null, planKind = 'static') {
     });
   const totalDetail = [];
   if (totals.work_units !== null && typeof totals.work_units !== 'undefined') {
-    totalDetail.push(`combined work=${Number(totals.work_units).toLocaleString()}`);
+    totalDetail.push(`combined work=${Number(totals.work_units).toLocaleString('en-US')}`);
   }
   if (totals.peak_memory_mb !== null && typeof totals.peak_memory_mb !== 'undefined') {
     totalDetail.push(`peak memory~${Number(totals.peak_memory_mb).toFixed(1)} MB`);

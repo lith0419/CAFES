@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import traceback
 
+from .. import close_temporary_scf_checkpoint
 from .availability import libdmet2_availability
 from .evidence import real_scalar, audit_restricted_density
 from .runtime import LibDMET2ExecutionError, NATIVE_EXECUTION_LOCK, native_context, checkpoint_files
@@ -96,6 +97,8 @@ class _AuditedImpuritySolver:
             record['error'] = str(exc)
             record['preliminary_scf'] = copy.deepcopy(self._scf_records[start:])
             raise
+        finally:
+            close_temporary_scf_checkpoint(getattr(self.native.scfsolver, '_scf', None))
 
     def run_dmet_ham(self, *args, **kwargs):
         record = {'evaluation': len(self.energy_evaluations) + 1,

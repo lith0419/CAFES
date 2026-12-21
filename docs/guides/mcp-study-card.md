@@ -11,7 +11,9 @@ the [workbench](study-workbench.md) and the agent.
 - Case counts from the Task state (or the saved plan and report); scheduler job
   counts are shown separately.
 - Up to 20 cases with method, basis, CAS size, status, energy and the report's
-  convergence flag.
+  convergence flag. The card uses the final method and energy when available.
+- The saved review message and flagged scan points, including cases where
+  the runner finished and scientific review is still required.
 - **Refresh status** calls the app-only tool `refresh_study_view`.
 - **Open full workbench** calls `open_workbench` and opens its URL, with a
   visible link as fallback.

@@ -31,13 +31,11 @@ function control(id) {
 const document = {getElementById:control, querySelectorAll(){return [];}, querySelector(){return null;},
  createElement(){return {value:'', textContent:''};}};
 const DEFAULT_PERIODIC_BASIS='gth-szv', DEFAULT_PERIODIC_OUTPUTS=['energy'], DEFAULT_WORK_DIR='/tmp';
-const DEFAULT_MOLECULAR_OUTPUTS=['energy'], TRANSLATIONS={en:{}};
+const DEFAULT_MOLECULAR_OUTPUTS=['energy'], UI_STRINGS={};
 let pendingApproval=null, lastExecutionPayload=null, pendingStructuredRequest={}, conversationHistory=[];
-let currentLanguage='en';
 const events=[];
 function selectedOutputValues(){return ['energy'];}
 function currentTaskFamily(){return control('task-family').value;}
-function langText(en){return en;}
 function normalizeTaskFamily(value){return value;}
 function compactNumber(value){return value;}
 function setWorkDirLocked(value){control('work-dir').disabled=value;}

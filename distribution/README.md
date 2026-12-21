@@ -13,6 +13,10 @@ python -m pip install 'build>=1.2,<2'
 | Source snapshot | `./distribution/package.sh` | Timestamped copy of the working tree for research transfer |
 | Offline bundle | [Build an offline bundle](#offline-bundles) | Source snapshot, CAFES wheel, and pinned Linux x86_64 dependency wheels |
 
+The PyPI project page shows `docs/pypi-description.md`, not `README.md`, because
+PyPI cannot resolve the README's repository-relative links. Keep its links
+absolute and pointing at the release tag, and update the tag in each release.
+
 Source snapshots and offline bundles omit private configuration, Git metadata,
 environments, caches, build outputs, local QM9 upload packages, and manuscript
 material (`docs/si/`, `manuscript/`). Run data are omitted by default.

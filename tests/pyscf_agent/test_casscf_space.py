@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 from pyscf import gto, scf, mcscf, lib, mrpt
 
+from pyscf_agent.providers import close_temporary_scf_checkpoint
 from pyscf_agent.backend.correlation.casscf_space import run_casscf_kernel
 
 
@@ -15,6 +16,7 @@ class CASSCFSpaceTests(unittest.TestCase):
         lib.num_threads(1)
         cls.mol = gto.M(atom='Li 0 0 0; H 0 0 1.6', basis='6-31g', verbose=0)
         cls.mf = scf.RHF(cls.mol).density_fit(auxbasis='def2-universal-jkfit').run(conv_tol=1e-12)
+        cls.addClassCleanup(close_temporary_scf_checkpoint, cls.mf)
         cls.mo = cls.mf.mo_coeff.copy()
         rotation, _ = np.linalg.qr(np.random.default_rng(19).normal(size=(8, 8)))
         cls.mo[:, 3:] = cls.mo[:, 3:] @ rotation

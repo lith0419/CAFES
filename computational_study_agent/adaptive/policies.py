@@ -32,6 +32,7 @@ def scan_path_continuity_policy() -> Dict[str, Any]:
     policy = _policy_metadata('scan_path_continuity')
     required = {
         'minimum_sample_count',
+        'minimum_projected_weight',
         'slope_mismatch_ratio',
         'energy_residual_hartree',
         'strong_slope_mismatch_ratio',
@@ -43,6 +44,8 @@ def scan_path_continuity_policy() -> Dict[str, Any]:
         raise RuntimeError('Registry scan-path policy is incomplete: {0}'.format(', '.join(missing)))
     if int(policy['minimum_sample_count']) < 4:
         raise RuntimeError('Registry scan-path policy requires at least four samples')
+    if not 0 < float(policy['minimum_projected_weight']) < 1:
+        raise RuntimeError('Minimum projected weight must be between zero and one.')
     return policy
 
 

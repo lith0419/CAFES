@@ -6,6 +6,9 @@
         {
           "title": "Wiki Compilation Goals",
           "source": "Wiki Compilation Goals",
+          "sourceFiles": [
+            "_index.md"
+          ],
           "kind": "overview"
         },
         {
@@ -16,11 +19,18 @@
         {
           "title": "CAFES Architecture",
           "source": "Current CAFES Architecture",
+          "sourceFiles": [
+            "architecture-current-agent-architecture.md",
+            "_index.md"
+          ],
           "kind": "architecture"
         },
         {
           "title": "Error Knowledge Base",
           "source": "Error Knowledge Base",
+          "sourceFiles": [
+            "_index.md"
+          ],
           "kind": "error-index"
         }
       ]
@@ -36,16 +46,29 @@
         {
           "title": "Three-Surface Separation Architecture",
           "source": "Three-Surface Separation Architecture",
+          "sourceFiles": [
+            "architecture-current-agent-architecture.md",
+            "model-hamiltonian-input-contract.md"
+          ],
           "kind": "architecture"
         },
         {
           "title": "Predefined Workflow Architecture",
           "source": "Predefined Workflow Architecture",
+          "sourceFiles": [
+            "architecture-predefined-workflow-vs-autonomous-agent.md",
+            "architecture-current-agent-architecture.md"
+          ],
           "kind": "architecture"
         },
         {
           "title": "Capability Registry",
           "source": "Capability Registry",
+          "sourceFiles": [
+            "planner-agent-workflow-validation-rules.md",
+            "architecture-predefined-workflow-vs-autonomous-agent.md",
+            "capability-registry-runtime-boundary.md"
+          ],
           "kind": "rule"
         },
         {
@@ -56,6 +79,9 @@
         {
           "title": "LangGraph Workflow Graph",
           "source": "LangGraph Workflow Graph",
+          "sourceFiles": [
+            "architecture-langgraph-state-design.md"
+          ],
           "kind": "architecture"
         },
         {
@@ -81,6 +107,12 @@
         {
           "title": "Planner Agent for Computational Campaigns",
           "source": "Planner Agent for Computational Campaigns",
+          "sourceFiles": [
+            "architecture-current-agent-architecture.md",
+            "_index.md",
+            "planner-agent-approval-rules.md",
+            "planner-agent-planner-conversation-rules.md"
+          ],
           "kind": "architecture"
         },
         {
@@ -91,6 +123,10 @@
         {
           "title": "Planner Workflow Validation",
           "source": "Planner Workflow Validation",
+          "sourceFiles": [
+            "planner-agent-workflow-validation-rules.md",
+            "planner-agent-planner-conversation-rules.md"
+          ],
           "kind": "rule"
         },
         {
@@ -111,6 +147,10 @@
         {
           "title": "User-facing Planning Summaries",
           "source": "Planner Conversation Rules",
+          "sourceFiles": [
+            "planner-agent-planner-conversation-rules.md",
+            "ui-design-planner-ui-layout-rules.md"
+          ],
           "kind": "rule"
         },
         {
@@ -136,21 +176,39 @@
         {
           "title": "Model Hamiltonian Input Contract",
           "source": "Model Hamiltonian Input Contract",
+          "sourceFiles": [
+            "model-hamiltonian-input-contract.md",
+            "architecture-current-agent-architecture.md",
+            "ui-design-agent-builder-planner-navigation.md",
+            "model-hamiltonian-builder-template-catalog.md",
+            "_index.md"
+          ],
           "kind": "rule"
         },
         {
           "title": "Model Hamiltonian Operations",
           "source": "Model Hamiltonian Operations",
+          "sourceFiles": [
+            "model-hamiltonian-supported-model-operations.md"
+          ],
           "kind": "rule"
         },
         {
           "title": "Model Hamiltonian Electron Count Contract",
           "source": "Model Hamiltonian Electron Count Contract",
+          "sourceFiles": [
+            "model-hamiltonian-electron-count-rules.md",
+            "error-book-nelec-validation-error.md"
+          ],
           "kind": "rule"
         },
         {
           "title": "Builder Navigation and Messaging Contract",
           "source": "Builder Agent Interface",
+          "sourceFiles": [
+            "model-hamiltonian-builder-agent-interface.md",
+            "ui-design-agent-builder-planner-navigation.md"
+          ],
           "kind": "rule"
         }
       ]
@@ -171,6 +229,11 @@
         {
           "title": "Molecular Method Selection Rules",
           "source": "Molecular Method Support",
+          "sourceFiles": [
+            "pyscf-methods-molecular-method-support.md",
+            "pyscf-methods-capability-matrix.md",
+            "pyscf-methods-restricted-unrestricted-reference.md"
+          ],
           "kind": "rule"
         },
         {
@@ -181,6 +244,11 @@
         {
           "title": "Model Hamiltonian Solver Support",
           "source": "Model Hamiltonian Solver Support",
+          "sourceFiles": [
+            "pyscf-methods-model-solver-support.md",
+            "embedding-libdmet-dmet-workflow.md",
+            "pyscf-methods-capability-matrix.md"
+          ],
           "kind": "rule"
         },
         {
@@ -261,16 +329,26 @@
         {
           "title": "Backend Normalization for Electron Counts",
           "source": "Backend Normalization for Electron Counts",
+          "sourceFiles": [
+            "error-book-nelec-validation-error.md"
+          ],
           "kind": "error"
         },
         {
           "title": "Reproducibility Failure Pattern: Hidden State Divergence",
-          "source": "Hidden State Divergence in UI-Driven Workflows",
+          "source": "hidden-state-divergence-in-ui-driven-workflows",
+          "sourceFiles": [
+            "error-book-repeated-run-default-value-bug.md"
+          ],
           "kind": "error"
         },
         {
           "title": "Model Hamiltonian Builder State Loss",
           "source": "Model Hamiltonian Builder State Loss",
+          "sourceFiles": [
+            "error-book-builder-return-page-refresh.md",
+            "model-hamiltonian-builder-agent-interface.md"
+          ],
           "kind": "error"
         }
       ]
@@ -372,9 +450,9 @@
     ],
     "Builder Navigation and Messaging Contract": [
       "Builder Save Events with Target Identifier",
-      "Target-Identifier Routing Pattern",
-      "Work Directory Persistence",
-      "Message Misrouting Failure Mode",
+      "Target-identifier routing pattern",
+      "Work directory persistence",
+      "Message misrouting failure mode",
       "postMessage-based cross-page communication",
       "Agent Builder Planner Navigation",
       "Named Windows and postMessage Navigation Pattern",
@@ -1929,7 +2007,9 @@
           "heading": "Detection Rule",
           "items": [
             "Run the check only after the user selects Analyze Results; do not inspect neighboring cases or reuse their density matrices during normal adaptive execution.",
-            "Apply only to completed one-dimensional scans with at least four successful energy points and exactly one numeric scan coordinate.",
+            "On a completed one-dimensional scan, compare compatible neighboring FCI-CASSCF active spaces in both directions, even on a two- or three-point path. Record energy changes and natural occupation changes.",
+            "If either full basis retains less than half the weight in any projected active direction, report insufficient overlap. Otherwise flag active_space_continuity_risk when both directions have a minimum active weight below 0.5. A loss in only one direction is inconclusive. Check the orbitals before assigning a state.",
+            "Apply energy slope checks only with at least four successful energy points and exactly one numeric scan coordinate.",
             "Flag a boundary only when adjacent points use different methods and the transition slope disagrees with neighboring same-method slopes beyond both a relative and energy-residual threshold.",
             "Check one-sided endpoint risks separately and treat every finding as a numerical-routing quality signal, not a thermodynamic phase classifier or proof that a single-point diagnostic is wrong."
           ]
@@ -1937,7 +2017,8 @@
         {
           "heading": "Refinement Rule",
           "items": [
-            "First retry the flagged local window in both coordinate directions without changing target methods, using compatible AO 1RDM artifacts from adjacent tasks.",
+            "For active-space risks and same-method solution jumps, review orbital continuation from both sides. Do not promote the method or substitute a reference density restart.",
+            "For method boundaries and endpoint risks, first retry the flagged local window in both coordinate directions using compatible AO 1RDM artifacts from adjacent tasks.",
             "Require explicit review for endpoint validation and cross-method or cross-reference seeds; accept replacement results only when both branches converge and agree.",
             "Promote the overlap window to CASSCF only when continuation cannot establish a consistent branch.",
             "Create a separate plan-scoped ActiveSpaceAudit batch for the affected overlap region; do not silently run the promoted calculation.",
@@ -2197,7 +2278,7 @@
             "Optional libDMET2 is a user-built GPL runtime; CAFES wheels, source distributions, release snapshots and offline bundles exclude upstream libDMET/libDMET2 sources and runtime wheels. Bridge extras do not download or build it. Keep the user-built wheel out of CAFES offline wheelhouses and install it separately on every execution host.",
             "From a CAFES source checkout, run python tools/package_libdmet2_namespace.py --source-root PATH --output DIR against a separately obtained pinned upstream checkout, then pip install --no-deps the returned cafes-libdmet2 namespace.2 wheel. This is a repository utility, not an installed pyscf_agent module. The wheel records License-Expression: GPL-3.0-only and preserves upstream source identity, license text and per-file copyright/license notices; rewriting does not change upstream licensing.",
             "The independent libdmet2 import namespace coexists with legacy libdmet without fallback. Serialize numerical execution and isolate scratch directories, using separate workers for concurrency. Namespace migration changes source identity and requires fresh periodic subspace preparation/review. Preserve the agent-tested dependencies rather than installing old upstream PySCF/NumPy pins.",
-            "Retain source version, environment, and date on archived evidence; the retained install.json covers 0.1.0, not current 0.3.0."
+            "Retain source version, environment, and date on archived evidence; the retained install.json covers 0.1.0, not current 0.3.1."
           ]
         },
         {

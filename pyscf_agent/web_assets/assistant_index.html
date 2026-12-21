@@ -17,7 +17,6 @@
         <div class="hero-actions">
           <a id="study-agent-link" class="ghost-link" href="/computational-study/">Planner Agent</a>
           <a id="wiki-link" class="ghost-link" href="/wiki/">Wiki</a>
-          <button id="lang-toggle" type="button" class="ghost" hidden disabled aria-hidden="true">English</button>
         </div>
       </div>
       <div class="task-context-panel">
@@ -796,10 +795,8 @@
   </div>
   <script>
     const initialRunLabel = document.getElementById('run').textContent;
-    const TRANSLATIONS = {translations_json};
+    const UI_STRINGS = {ui_strings_json};
     const DEFAULT_WORK_DIR = {default_work_dir_json};
-    const LANGUAGE_SWITCH_ENABLED = false;
-    let currentLanguage = 'en';
     let currentPrepareCacheScope = {llm_cache_scope};
     let conversationHistory = [];
     let currentRunId = '';

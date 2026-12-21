@@ -198,6 +198,9 @@ def build_study_families(
                 ui_visibility='hidden',
                 metadata={
                     'minimum_sample_count': 4,
+                    # A review signal when an active direction loses a majority
+                    # of its weight in both projections between neighbouring points.
+                    'minimum_projected_weight': 0.5,
                     'slope_mismatch_ratio': 3.0,
                     'energy_residual_hartree': 0.005,
                     'strong_slope_mismatch_ratio': 6.0,

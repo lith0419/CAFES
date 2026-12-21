@@ -7,6 +7,7 @@ import math
 from typing import Any, Dict, List
 
 from ..contracts import TaskSpec
+from ..providers import close_temporary_scf_checkpoint
 from ..registry import default_registry
 from .ao_conventions import qh9_ao_metadata, transform_ao_matrix
 
@@ -27,13 +28,8 @@ class MolecularDynamicsExecutionError(RuntimeError):
 def run_molecular_dynamics_task(task_spec: TaskSpec) -> Dict[str, Any]:
     """Run one QH9-compatible NVE trajectory and return compact + transient data."""
 
-    import numpy as np  # pylint: disable=import-outside-toplevel
-    import pyscf  # pylint: disable=import-outside-toplevel
-    from pyscf import dft, gto, md  # pylint: disable=import-outside-toplevel
-    from pyscf.data import nist  # pylint: disable=import-outside-toplevel
-    from pyscf.md.distributions import MaxwellBoltzmannVelocity  # pylint: disable=import-outside-toplevel
+    from pyscf import dft, gto  # pylint: disable=import-outside-toplevel
 
-    molecular_dynamics = task_spec.molecular_dynamics
     scf_stdout = io.StringIO()
     mol = gto.Mole()
     mol.stdout = scf_stdout
@@ -50,6 +46,20 @@ def run_molecular_dynamics_task(task_spec: TaskSpec) -> Dict[str, Any]:
     )
 
     mf = dft.RKS(mol)
+    try:
+        return _run_trajectory(task_spec, mol, mf, scf_stdout)
+    finally:
+        close_temporary_scf_checkpoint(mf)
+
+
+def _run_trajectory(task_spec: TaskSpec, mol: Any, mf: Any, scf_stdout: io.StringIO) -> Dict[str, Any]:
+    import numpy as np  # pylint: disable=import-outside-toplevel
+    import pyscf  # pylint: disable=import-outside-toplevel
+    from pyscf import md  # pylint: disable=import-outside-toplevel
+    from pyscf.data import nist  # pylint: disable=import-outside-toplevel
+    from pyscf.md.distributions import MaxwellBoltzmannVelocity  # pylint: disable=import-outside-toplevel
+
+    molecular_dynamics = task_spec.molecular_dynamics
     mf.xc = task_spec.method.xc
     mf.stdout = scf_stdout
     mf.max_cycle = task_spec.runtime.max_cycle

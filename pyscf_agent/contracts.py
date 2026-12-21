@@ -659,7 +659,9 @@ def task_spec_to_dict(task_spec: TaskSpec) -> Dict[str, Any]:
             in ('gw', 'hf_dmft', 'gw_dmft', 'dmet')
         )
     )
-    if not solver_applies:
+    # Keep explicit spin constraints visible until the validator can reject
+    # them on methods that do not implement them.
+    if not solver_applies and not {'total_spin', 'spin_penalty_shift'}.intersection(task_spec.solver.options):
         payload.pop('solver', None)
     payload['schema'] = TASK_SPEC_SCHEMA
     return payload

@@ -2,14 +2,12 @@ function adaptiveWorkflow(payload) {
   if (!payload) {
     return null;
   }
-  const adaptive = payload.adaptive && typeof payload.adaptive === 'object' ? payload.adaptive : null;
-  if (adaptive && adaptive.workflow && typeof adaptive.workflow === 'object') {
-    return adaptive.workflow;
-  }
-  if (payload.workflow && typeof payload.workflow === 'object') {
+  const nested = payload.adaptive && payload.adaptive.workflow;
+  // Older retries refreshed only the top-level queue.
+  if (['recovery_review_required', 'plan_ready'].includes(nested?.stage) && payload.workflow?.stage) {
     return payload.workflow;
   }
-  return null;
+  return nested || payload.workflow || null;
 }
 
 function adaptivePlanByKind(adaptive, planKind) {
@@ -33,6 +31,7 @@ function reviewActionsFromWorkflow(workflow) {
     'increase_recovery_max_cycle',
     'increase_dmet_iterations',
     'retry_dmet_without_impurity_diis',
+    'retry_total_spin',
     'try_fci_recovery',
     'promote_casscf_recovery',
     'approve_path_restart',
@@ -60,6 +59,13 @@ function workflowCaseIds(workflow) {
   return workflow && Array.isArray(workflow.pending_case_ids)
     ? workflow.pending_case_ids.map((value) => String(value)).filter(Boolean)
     : [];
+}
+
+function reviewActionsForCases(workflow, caseIds) {
+  // Never transfer a queued action to a different displayed case.
+  const displayed = new Set(caseIds.map(String));
+  return reviewActionsFromWorkflow(workflow).filter((action) =>
+    !action.case_ids || (action.case_ids.length && action.case_ids.every((id) => displayed.has(String(id)))));
 }
 
 function firstCaseId(caseIds) {
@@ -136,66 +142,50 @@ function reviewGateForStudyReport(report) {
   }
   const allApprovalRows = activeSpaceApprovalRows(report);
   if (allApprovalRows.length) {
-    const workflowApprovalQueue = workflow
-      && ['active_space_review_required', 'path_refinement_review_required'].includes(workflow.stage)
-      && workflow.review_mode === 'case_queue';
-    const workflowPlanKind = workflow && ['active_space_review_required', 'path_refinement_review_required'].includes(workflow.stage)
-      ? workflow.active_plan_kind
-      : '';
-    const selectedPlanKind = workflowPlanKind || ((allApprovalRows.find((row) => row.plan_kind === 'direct_casscf_review')
-      || allApprovalRows.find((row) => row.plan_kind === 'entanglement_active_space')
-      || allApprovalRows.find((row) => row.plan_kind === 'recovery')
-      || allApprovalRows.find((row) => row.plan_kind === 'refined')
-      || allApprovalRows.find((row) => row.plan_kind === 'path_refinement')
-      || {}).plan_kind || 'refined');
-    const approvalRows = allApprovalRows.filter((row) => row.plan_kind === selectedPlanKind);
+    const workflowApprovalQueue = workflow?.review_mode === 'case_queue';
+    const planKind = allApprovalRows[0].plan_kind;
+    const approvalRows = allApprovalRows.filter((row) => row.plan_kind === planKind);
     const workflowCaseIdsForApproval = workflowApprovalQueue ? workflowCurrentCaseIds(workflow, approvalRows.map((row) => row.case_id)) : [];
     const displayApprovalRows = workflowApprovalQueue
       ? filterRowsForCaseIds(approvalRows, workflowCaseIdsForApproval)
       : approvalRows;
-    const directApprovalCount = displayApprovalRows.filter((row) => row.plan_kind === 'direct_casscf_review').length;
-    const recoveryApprovalCount = displayApprovalRows.filter((row) => row.plan_kind === 'recovery').length;
-    const pathRefinementApprovalCount = displayApprovalRows.filter((row) => row.plan_kind === 'path_refinement').length;
-    const entanglementApprovalCount = displayApprovalRows.filter((row) => row.plan_kind === 'entanglement_active_space').length;
-    const directCasscfReview = adaptive.mode === 'direct_casscf_review';
-    const planKind = selectedPlanKind;
-    const approvalPlan = adaptivePlanByKind(adaptive, planKind);
-    const costEstimate = workflow && ['active_space_review_required', 'path_refinement_review_required'].includes(workflow.stage)
-      ? workflow.cost_estimate
-      : (approvalPlan && approvalPlan.cost_estimate);
+    const caseIds = displayApprovalRows.map((row) => row.case_id);
+    const directCasscfReview = ['direct_casscf_review', 'static'].includes(planKind);
+    const approvalPlan = activeSpaceReviewPlan(report, planKind);
+    const costEstimate = workflow?.cost_estimate || approvalPlan?.cost_estimate;
     return {
       kind: 'active_space_approval',
       severity: 'warning',
       kicker: 'Active Space Review',
-      title: pathRefinementApprovalCount
+      title: planKind === 'path_refinement'
         ? `Review path-continuity ActiveSpaceAudit${workflowQueueSuffix(workflow)}`
-        : entanglementApprovalCount
+        : planKind === 'entanglement_active_space'
         ? `Review entanglement-driven ActiveSpaceAudit${workflowQueueSuffix(workflow)}`
-        : recoveryApprovalCount
+        : planKind === 'recovery'
         ? `Approve recovery ActiveSpaceAudit${workflowQueueSuffix(workflow)}`
         : directCasscfReview
         ? `Review CASSCF ActiveSpaceAudit${workflowQueueSuffix(workflow)}`
         : `Approve ${approvalRows.length} ActiveSpaceAudit candidate${approvalRows.length === 1 ? '' : 's'}`,
       status: 'approval required',
-      message: pathRefinementApprovalCount
+      message: planKind === 'path_refinement'
         ? 'A sharp change at a method boundary was found in the final energy curve. Recompute the full local overlap window with a shared-size CASSCF active space.'
-        : entanglementApprovalCount
+        : planKind === 'entanglement_active_space'
         ? 'Block2 entanglement and natural-occupation evidence indicate that the current active space may be saturated. Review the proposed adjacent-orbital expansion before rerunning.'
-        : recoveryApprovalCount
+        : planKind === 'recovery'
         ? 'Automatic recovery promoted an unresolved refined case to CASSCF/CASCI. Review this case-specific ActiveSpaceAudit before running the recovery calculation.'
         : directCasscfReview
         ? 'The requested CASSCF/CASCI calculation needs an explicit review of the proposed active space before it can run.'
         : 'CASSCF/CASCI refined cases require explicit approval of the proposed active space before execution.',
-      hint: pathRefinementApprovalCount
+      hint: planKind === 'path_refinement'
         ? 'Check the local ActiveSpaceAudits and the reported transition mismatch. Approve or edit the shared CAS size, then Run Plan recomputes the overlap window and merges it back into the full curve.'
-        : entanglementApprovalCount
+        : planKind === 'entanglement_active_space'
         ? 'Check the proposed ncas, nelecas, optimized-orbital indices, evidence, and cost. Approval reuses the saved optimized orbitals, starts a fresh MPS, and merges the result into the full study.'
-        : 'Use the existing ActiveSpaceAudit approval flow: check CAS size, electron count, orbital indices, and recovery reason; approve or edit, then Run Plan executes the approved refined/recovery calculation without rerunning the initial scan.',
+        : 'Use the existing ActiveSpaceAudit approval flow to check the CAS size, electron count and orbital indices. Choose Run Plan to execute the approved calculation.',
       items: displayApprovalRows,
       plan_kind: planKind,
       cost_estimate: costEstimateRequiresApproval(costEstimate) ? costEstimate : null,
-      case_ids: workflowApprovalQueue ? workflowCaseIdsForApproval : approvalRows.map((row) => row.case_id),
-      actions: reviewActionsFromWorkflow(workflow),
+      case_ids: caseIds,
+      actions: reviewActionsForCases(workflow, caseIds),
     };
   }
   if (workflow && workflow.stage === 'initial_scan_blocked') {
@@ -226,6 +216,9 @@ function reviewGateForStudyReport(report) {
   const displayUnresolvedRows = workflowUnresolvedQueue
     ? filterRowsForCaseIds(unresolvedRows, workflowCaseIdsForUnresolved)
     : unresolvedRows;
+  const caseIds = displayUnresolvedRows.map((row) => row.case_id).filter(Boolean);
+  const actions = workflow?.stage === 'recovery_review_required' ? reviewActionsForCases(workflow, caseIds) : [];
+  const qualityReview = displayUnresolvedRows.some(requiresQualityReview);
   const systemType = adaptivePayloadSystemType(report);
   const isAdaptiveStudy = Boolean(report.adaptive);
   const methodLabel = adaptiveMethodLabel(systemType);
@@ -241,7 +234,7 @@ function reviewGateForStudyReport(report) {
     const recoveryAction = row.recovery_action || decision.recovery_action || '';
     const recoveryMaxCycle = row.recovery_max_cycle || (decision.recovery_runtime && decision.recovery_runtime.max_cycle);
     const recoveryReason = row.recovery_reason || decision.recovery_reason || '';
-    const suggestion = adaptiveUnresolvedSuggestion(row, decision, reviewActionsFromWorkflow(workflow));
+    const suggestion = adaptiveUnresolvedSuggestion(row, decision, actions);
     const detailParts = [
       method ? `${methodLabel.slice(0, -1)}=${method}` : '',
       variables,
@@ -253,7 +246,7 @@ function reviewGateForStudyReport(report) {
     return {
       title: `${row.case_id || 'case'}${row.label ? ` · ${row.label}` : ''}`,
       detail: detailParts.join(' | ') || 'No additional case detail was reported.',
-      status: row.status,
+      status: requiresQualityReview(row) ? 'quality review required' : row.status,
     };
   });
   if (!workflowUnresolvedQueue && unresolvedRows.length > itemRows.length) {
@@ -271,15 +264,20 @@ function reviewGateForStudyReport(report) {
       ? `${isAdaptiveStudy ? 'Adaptive scan' : 'Study'} unresolved case${workflowQueueSuffix(workflow)}`
       : `${isAdaptiveStudy ? 'Adaptive scan' : 'Study'} has ${unresolvedRows.length} unresolved case${unresolvedRows.length === 1 ? '' : 's'}`,
     status: 'requires review',
-    message: isAdaptiveStudy
+    message: qualityReview
+      ? 'Execution finished, but a required quality check failed. Review the evidence before using these results.'
+      : isAdaptiveStudy
       ? `These cases did not finish successfully after automatic recovery. Review the recovery action and final ${methodLabel} before trusting trends or plots.`
       : 'These cases failed or did not converge. Review each cause before selecting a recovery action.',
-    hint: workflowUnresolvedQueue
+    hint: qualityReview
+      ? 'Open the case guidance to inspect the failed checks.'
+      : workflowUnresolvedQueue
       ? 'Use one suggested action for this case, run the affected recovery calculation, then return to the queue for the next unresolved case.'
       : 'Use the suggested next step for each case: expand or approve/edit active space, promote to a strong-correlation recovery method, or fix blocked request fields before rerunning.',
     items: itemRows,
-    case_ids: workflowUnresolvedQueue ? workflowCaseIdsForUnresolved : unresolvedRows.map((row) => row.case_id).filter(Boolean),
-    actions: reviewActionsFromWorkflow(workflow),
+    plan_kind: workflow && workflow.active_plan_kind,
+    case_ids: caseIds,
+    actions,
   };
 }
 
@@ -507,31 +505,32 @@ function activeSpaceOrbitalProcessingLabels(request) {
   return labels;
 }
 
+function activeSpaceReviewPlan(report, planKind) {
+  if (planKind === 'static') {
+    return report.pending_review?.plan || report.retry_plan || report.adaptive?.retry_plan;
+  }
+  return adaptivePlanByKind(report.adaptive, planKind);
+}
+
 function activeSpaceApprovalRows(report, requestedPlanKind = '') {
-  const adaptive = report && report.adaptive ? report.adaptive : null;
-  if (!adaptive) {
+  if (!report) return [];
+  const adaptive = report.adaptive || {};
+  const workflow = adaptiveWorkflow(report) || {};
+  // A historical decision or plan can outlive approval and later retries.
+  if (workflow.stage && !['active_space_review_required', 'path_refinement_review_required'].includes(workflow.stage)) {
     return [];
   }
-  const workflow = adaptive.workflow && typeof adaptive.workflow === 'object' ? adaptive.workflow : {};
+  const pending = new Set(workflowCaseIds(workflow));
   const modePlanKind = {
     direct_casscf_review: 'direct_casscf_review',
     entanglement_active_space_review: 'entanglement_active_space',
     result_path_review: 'path_refinement',
   }[String(adaptive.mode || '')] || '';
-  const workflowPlanKind = ['active_space_review_required', 'path_refinement_review_required'].includes(workflow.stage)
-    ? String(workflow.active_plan_kind || '')
-    : '';
+  const workflowPlanKind = String(workflow.active_plan_kind || '');
+  if (requestedPlanKind && workflowPlanKind && requestedPlanKind !== workflowPlanKind) return [];
   const selectedPlanKind = String(requestedPlanKind || workflowPlanKind || modePlanKind || '');
-  let candidatePlans = [
-    { plan: adaptive.direct_active_space_review_plan || null, kind: 'direct_casscf_review' },
-    { plan: adaptive.entanglement_active_space_plan || null, kind: 'entanglement_active_space' },
-    { plan: adaptive.recovery_plan || null, kind: 'recovery' },
-    { plan: adaptive.refined_plan || null, kind: 'refined' },
-    { plan: adaptive.path_refinement_plan || null, kind: 'path_refinement' },
-  ];
-  if (selectedPlanKind) {
-    candidatePlans = candidatePlans.filter(({ kind }) => kind === selectedPlanKind);
-  }
+  const kinds = selectedPlanKind ? [selectedPlanKind] :
+    ['direct_casscf_review', 'entanglement_active_space', 'recovery', 'refined', 'path_refinement'];
   const decisions = adaptiveDecisionEntries(report);
   const decisionByCaseId = {};
   decisions.forEach((decision) => {
@@ -539,32 +538,24 @@ function activeSpaceApprovalRows(report, requestedPlanKind = '') {
       decisionByCaseId[decision.case_id] = decision;
     }
   });
-  const resultByCaseId = {};
-  adaptiveRefinedRows(report).forEach((row) => {
-    if (row && row.case_id) {
-      resultByCaseId[row.case_id] = row;
-    }
-  });
   const seen = new Set();
   const rows = [];
-  candidatePlans.forEach(({ plan, kind }) => {
+  kinds.forEach((kind) => {
+    const plan = activeSpaceReviewPlan(report, kind);
     (plan && Array.isArray(plan.cases) ? plan.cases : []).forEach((item) => {
-      if (!item || seen.has(String(item.case_id))) {
+      if (!item || !item.case_id || seen.has(String(item.case_id))
+          || (pending.size && !pending.has(String(item.case_id)))) {
         return;
       }
       const request = item && item.request ? item.request : {};
       const decision = decisionByCaseId[item.case_id] || {};
       const solver = activeSpaceRequestSolverName(request);
-      const method = String(request.method || decision.recommended_method || solver || decision.recommended_solver || '').toLowerCase();
-      const activeSpace = request.active_space || decision.active_space_contract || {};
-      const tags = Array.isArray(decision.tags) ? decision.tags : [];
-      const needsCasApproval = ['casci', 'casscf'].includes(method) && activeSpace && activeSpace.enabled !== false && !activeSpace.approved;
-      const taggedForApproval = tags.includes('requires_active_space_approval') && activeSpace && !activeSpace.approved;
-      if (!needsCasApproval && !taggedForApproval) {
+      const method = String(request.method?.name || request.method || solver).trim().toLowerCase();
+      const activeSpace = request.active_space;
+      if (!['casci', 'casscf'].includes(method) || !activeSpace || activeSpace.enabled === false || activeSpace.approved) {
         return;
       }
       seen.add(String(item.case_id));
-      const result = resultByCaseId[item.case_id] || {};
       const activeLabel = activeSpaceLabel(activeSpace) || 'CAS candidate';
       const orbitalLabel = activeSpaceIndexLabel(activeSpace.orbital_indices);
       const diagnosticCaseId = decision['source_initial' + '_scan_case_id'];
@@ -589,7 +580,7 @@ function activeSpaceApprovalRows(report, requestedPlanKind = '') {
         plan_kind: kind,
         title: `${item.case_id || 'case'}${item.label ? ` · ${item.label}` : ''}`,
         detail: detailParts.join(' | '),
-        status: result.status === 'blocked' ? 'approval required' : (result.status || 'approval required'),
+        status: 'approval required',
       });
     });
   });

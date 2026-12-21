@@ -349,7 +349,9 @@ def run_continuation_invocation(self, directory, request):
                     saved_revision(directory),
                     reason=f'{step["branch"]} density continuation ({step["direction"]})',
                 )
-                retry = _prepare_retry(self, action, directory)
+                # Internal steps belong to this sweep and must never become a
+                # separately runnable pending review if the coordinator stops.
+                retry = _prepare_retry(self, action, directory, persist=False)
                 # This step is covered by the reviewed finite maximum-run budget.
                 retry['plan']['resource_policy']['approved'] = True
                 retry['plan']['cost_estimate']['approved'] = True
@@ -357,11 +359,11 @@ def run_continuation_invocation(self, directory, request):
                     True
                 )
                 retry['status'] = 'submitted'
-                write_retry(directory, retry)
                 step.update(
                     status='running', donor=donor, retry_action_id=retry['action_id']
                 )
                 _write(directory, record)
+                write_retry(directory, retry)
                 run_retry_invocation(
                     self,
                     directory,

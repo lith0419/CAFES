@@ -31,7 +31,7 @@ class _RequestBuilder:
         self.feedback_calls = []
 
     @staticmethod
-    def build_prepared_request(messages, *, task_spec=None, request=None, locale='zh'):
+    def build_prepared_request(messages, *, task_spec=None, request=None, locale='en'):
         return {
             'messages': messages,
             'task_spec': task_spec,
@@ -39,12 +39,12 @@ class _RequestBuilder:
             'locale': locale,
         }
 
-    def build_execution_feedback(self, request_text, report, locale='zh'):
+    def build_execution_feedback(self, request_text, report, locale='en'):
         self.feedback_calls.append((request_text, report, locale))
         return {'role': 'assistant', 'content': 'execution feedback'}
 
     @staticmethod
-    def build_result_analysis(request_text, report, locale='zh'):
+    def build_result_analysis(request_text, report, locale='en'):
         return '{0}:{1}:{2}'.format(request_text, report['execution_status'], locale)
 
     @staticmethod
@@ -142,15 +142,13 @@ class CalculationApplicationServiceTests(unittest.TestCase):
         prepared = service.prepare_request(
             messages=[{'role': 'user', 'content': 'run H2'}],
             task_spec={'atom': 'H 0 0 0; H 0 0 0.74'},
-            locale='en',
         )
         report = service.execute_request(
             '{"task_type":"molecular"}',
             work_dir='runs',
             run_id='application-test',
-            locale='en',
         )
-        analysis = service.analyze_results('analyze', report, locale='en')
+        analysis = service.analyze_results('analyze', report)
 
         self.assertEqual(prepared['locale'], 'en')
         self.assertEqual(prepared['lifecycle']['scope'], 'task')
@@ -182,7 +180,6 @@ class CalculationApplicationServiceTests(unittest.TestCase):
                 '{"task_type":"molecular"}',
                 work_dir=tmpdir,
                 run_id='application-job-test',
-                locale='en',
             )
             status = service.job_status(handle.to_dict())
             report = service.fetch_job(handle)
@@ -309,7 +306,6 @@ class CalculationApplicationServiceTests(unittest.TestCase):
                     'outputs': ['energy'],
                 },
                 'Set site 1 energy to -0.75.',
-                locale='en',
                 work_dir=tmpdir,
             )
             derived = load_model_spec_from_file(

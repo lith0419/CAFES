@@ -33,7 +33,7 @@ function makePage(kind) {
     window:{localStorage:{getItem:()=>null,setItem(){},removeItem(){}},
       sessionStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)},
       performance:{getEntriesByType:()=>[{type:'reload'}]}},
-    currentLanguage:'en', currentPrepareCacheScope:'llm:configured',
+    currentPrepareCacheScope:'llm:configured',
     lastExecutionPayload:{run_id:'run-a',execution_status:'succeeded'}, lastExecutedRequestText:'request-a',
     activeTaskSessionId:'session-a',taskSessions:[{id:'session-a',status:'completed'}],isRestoringTaskSession:false,
     conversationHistory:[], pendingStructuredRequest:{},pendingApproval:null,pendingExecutionRequest:'',
@@ -95,12 +95,11 @@ class WikiFrontendTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_navigation_and_translated_controls_are_present(self):
+    def test_wiki_navigation_and_extraction_controls(self):
         html = build_index_html()
         self.assertLess(html.index('id="study-agent-link"'), html.index('id="wiki-link"'))
         self.assertIn('href="/wiki/"', html)
         self.assertIn('id="wiki-extraction-controls" class="hidden"', html)
-        self.assertIn('提取并暂存 Wiki 候选', html)
         self.assertIn('Extract and Stage Wiki Candidates', html)
         self.assertIn('.hero-actions { display: flex; flex-direction: row;', (ROOT / 'pyscf_agent/web_assets/assistant.css').read_text())
         rendered_planner = planner_html()

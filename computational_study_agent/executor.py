@@ -33,6 +33,7 @@ from pyscf_agent.workflow_gates import gate_artifact_documents
 from .locking import study_lock
 from .planner import build_study_plan
 from .study_state import REPORT_LOCK, case_index, load_checkpoint, read_json, checkpoint_payload
+from .study_state import checkpoint_artifact as _checkpoint_artifact
 from .reports import merge_case_records, update_study_report
 from pyscf_agent.schema_contracts import ADAPTIVE_STUDY_REPORT_SCHEMA
 from .costing import require_plan_cost_approval
@@ -374,24 +375,6 @@ def _checkpoint_case_report(
         'attempt_count': int(attempt_count),
         'execution_source': execution_source,
     }
-
-
-def _checkpoint_artifact(
-    checkpoint: Dict[str, Any],
-    kind: str,
-) -> Optional[Dict[str, Any]]:
-    task_report = checkpoint.get('task_report') if isinstance(checkpoint, dict) else None
-    artifacts = task_report.get('artifacts') if isinstance(task_report, dict) else None
-    if not isinstance(artifacts, list):
-        return None
-    for artifact in artifacts:
-        if (
-            isinstance(artifact, dict)
-            and artifact.get('kind') == kind
-            and artifact.get('path')
-        ):
-            return copy.deepcopy(artifact)
-    return None
 
 
 def _resolve_case_density_state(
@@ -1044,6 +1027,14 @@ def _add_model_scalar_summary(row: Dict[str, Any], case, results: Dict[str, Any]
 def _add_molecular_scalar_summary(row: Dict[str, Any], results: Dict[str, Any]) -> None:
     if results.get('task_type') != 'molecular':
         return
+    spin_state = results.get('spin_state')
+    if isinstance(spin_state, dict) and spin_state.get('status') in ('matched', 'mismatch'):
+        root_spin_square = spin_state.get('root_spin_square') or []
+        if root_spin_square:
+            row['cas_spin_square'] = root_spin_square[0]
+        row['cas_target_total_spin'] = spin_state.get('target_total_spin')
+        row['cas_spin_target_source'] = spin_state.get('target_source')
+        row['cas_spin_state'] = spin_state['status']
     diagnostics = results.get('correlation_diagnostics')
     if not isinstance(diagnostics, dict):
         return
@@ -1212,6 +1203,10 @@ def _case_summary(
             recovery = details.get('recovery_recommendation') if isinstance(details, dict) else None
             if not isinstance(recovery, dict):
                 continue
+            if error.get('code') == 'spin_state_mismatch':
+                row['cas_spin_recovery_action'] = recovery.get('recommended_action')
+                row['cas_spin_recovery_summary'] = recovery.get('summary')
+                break
             row['dmrg_recovery_action'] = recovery.get('recommended_action')
             row['dmrg_failure_class'] = recovery.get('failure_class')
             row['dmrg_recovery_summary'] = recovery.get('summary')

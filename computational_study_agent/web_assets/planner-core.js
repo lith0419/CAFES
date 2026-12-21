@@ -295,6 +295,7 @@ async function handleReviewGateAction(event) {
     'increase_recovery_max_cycle',
     'increase_dmet_iterations',
     'retry_dmet_without_impurity_diis',
+    'retry_total_spin',
     'try_fci_recovery',
     'expand_active_space',
     'promote_casscf_recovery',

@@ -67,6 +67,7 @@ from .validation import (
     _validate_molecular_dynamics_spec,
     _validate_runtime,
     _validate_strong_correlation_spec,
+    _validate_total_spin_scope,
     _validate_xc_format,
 )
 from ..pyscf_i18n import join_items, t
@@ -74,7 +75,6 @@ from ..pyscf_i18n import join_items, t
 
 def intent_parser(state: Dict[str, Any]) -> Dict[str, Any]:
     state = copy.deepcopy(state)
-    locale = state.get('locale', 'en')
     parsed = parse_user_request(state['user_request'])
     if state.get('task_spec') is None:
         state['task_spec'] = parsed
@@ -85,7 +85,7 @@ def intent_parser(state: Dict[str, Any]) -> Dict[str, Any]:
     append_log(state, 'info', 'workflow.intent_parsed', {
         'keys': sorted(state['task_spec'].keys()),
     })
-    append_message(state, role='system', kind='intent', content=t(locale, 'intent_parsed'), metadata={
+    append_message(state, role='system', kind='intent', content=t('intent_parsed'), metadata={
         'task_spec': copy.deepcopy(state['task_spec']),
     })
     return state
@@ -646,7 +646,6 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
     state = copy.deepcopy(state)
     if any(error.get('code') == 'invalid_task_input' for error in state.get('errors', [])):
         return state
-    locale = state.get('locale', 'en')
     task_spec = task_spec_from_dict(state['task_spec'])
     errors: List[Dict[str, Any]] = []
     validation_errors: List[str] = []
@@ -666,6 +665,12 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
             'Unsupported task type: {0}'.format(task_spec.task_type),
             details={'task_type': task_spec.task_type},
         )
+
+    # Model and periodic validation both return before the molecular checks.
+    if task_spec.task_type != 'molecular':
+        for spin_error in _validate_total_spin_scope(task_spec):
+            errors.append(spin_error)
+            validation_errors.append(spin_error['message'])
 
     if task_spec.task_type == 'model_hamiltonian':
         task_spec.solver.name = normalize_solver_name(task_spec.solver.name)
@@ -749,7 +754,7 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
                 'invalid_periodic_task',
                 message,
             )
-        for runtime_error in _validate_runtime(task_spec, locale):
+        for runtime_error in _validate_runtime(task_spec):
             errors.append(runtime_error)
             validation_errors.append(runtime_error['message'])
         state['task_spec'] = task_spec_to_dict(task_spec)
@@ -776,8 +781,8 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
             validation_errors,
             questions,
             'missing_atom',
-            t(locale, 'validation_missing_atom'),
-            question=t(locale, 'question_missing_atom'),
+            t('validation_missing_atom'),
+            question=t('question_missing_atom'),
         )
     if not task_spec.system.basis:
         _append_validation_issue(
@@ -785,21 +790,21 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
             validation_errors,
             questions,
             'missing_basis',
-            t(locale, 'validation_missing_basis'),
-            question=t(locale, 'question_missing_basis'),
+            t('validation_missing_basis'),
+            question=t('question_missing_basis'),
         )
 
-    atom_error = _validate_atom_format(task_spec.system.atom, locale)
+    atom_error = _validate_atom_format(task_spec.system.atom)
     if atom_error is not None:
         errors.append(atom_error)
         validation_errors.append(atom_error['message'])
-        questions.append(t(locale, 'question_atom_format'))
+        questions.append(t('question_atom_format'))
 
-    basis_error = _validate_basis_format(task_spec.system.basis, locale)
+    basis_error = _validate_basis_format(task_spec.system.basis)
     if basis_error is not None:
         errors.append(basis_error)
         validation_errors.append(basis_error['message'])
-        questions.append(t(locale, 'question_basis_format'))
+        questions.append(t('question_basis_format'))
 
     if task_spec.method.name not in SUPPORTED_METHODS:
         _append_validation_issue(
@@ -807,8 +812,8 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
             validation_errors,
             questions,
             'unsupported_method',
-            t(locale, 'validation_unsupported_method', method=task_spec.method.name, supported_methods=', '.join(SUPPORTED_METHODS)),
-            question=t(locale, 'question_unsupported_method'),
+            t('validation_unsupported_method', method=task_spec.method.name, supported_methods=', '.join(SUPPORTED_METHODS)),
+            question=t('question_unsupported_method'),
             details={'method': task_spec.method.name},
         )
     if task_spec.method.name == 'dft' and not task_spec.method.xc:
@@ -817,15 +822,15 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
             validation_errors,
             questions,
             'missing_xc',
-            t(locale, 'validation_missing_xc'),
-            question=t(locale, 'question_missing_xc'),
+            t('validation_missing_xc'),
+            question=t('question_missing_xc'),
         )
 
-    xc_error = _validate_xc_format(task_spec.method.xc, locale)
+    xc_error = _validate_xc_format(task_spec.method.xc)
     if xc_error is not None:
         errors.append(xc_error)
         validation_errors.append(xc_error['message'])
-        questions.append(t(locale, 'question_xc_format'))
+        questions.append(t('question_xc_format'))
 
     if task_spec.job.name not in SUPPORTED_JOBS:
         _append_validation_issue(
@@ -833,7 +838,7 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
             validation_errors,
             questions,
             'unsupported_job',
-            t(locale, 'validation_unsupported_job', job=task_spec.job.name, supported_jobs=', '.join(SUPPORTED_JOBS)),
+            t('validation_unsupported_job', job=task_spec.job.name, supported_jobs=', '.join(SUPPORTED_JOBS)),
             details={'job': task_spec.job.name},
         )
 
@@ -891,8 +896,8 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
             validation_errors,
             questions,
             'unsupported_analysis_outputs',
-            t(locale, 'validation_unsupported_outputs', unsupported_outputs=', '.join(unsupported_outputs)),
-            question=t(locale, 'question_supported_outputs', outputs=join_items(locale, SUPPORTED_ANALYSIS)),
+            t('validation_unsupported_outputs', unsupported_outputs=', '.join(unsupported_outputs)),
+            question=t('question_supported_outputs', outputs=join_items(SUPPORTED_ANALYSIS)),
             details={'unsupported_outputs': list(unsupported_outputs)},
         )
 
@@ -901,12 +906,12 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
         if output in SUPPORTED_ANALYSIS
     ]
 
-    runtime_errors = _validate_runtime(task_spec, locale)
+    runtime_errors = _validate_runtime(task_spec)
     for runtime_error in runtime_errors:
         errors.append(runtime_error)
         validation_errors.append(runtime_error['message'])
         if runtime_error.get('code') == 'restricted_open_shell':
-            questions.append(t(locale, 'question_restricted_open_shell'))
+            questions.append(t('question_restricted_open_shell'))
 
     from .ccsd_labels import validate_ccsd_labels_request
     try:

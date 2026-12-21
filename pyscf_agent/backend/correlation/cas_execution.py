@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...contracts import ActiveSpaceSpec, DensityFittingSpec, OrbitalProcessingSpec
@@ -8,6 +9,113 @@ from ..script_helpers import _safe_to_list
 
 
 CAS_METHODS = ('casci', 'casscf')
+
+# A spin eigenstate has <S^2> = S(S+1) exactly.  Determinant-basis FCI only
+# fixes M_s, so near dissociation the solver can return a root of another
+# total spin, or a mixture of near-degenerate roots, while still reporting
+# convergence.  This bound accepts residual numerical noise of a converged
+# eigenvector and rejects any measurable admixture of another spin state.
+CAS_SPIN_SQUARE_TOLERANCE = 1.0e-3
+DEFAULT_SPIN_PENALTY_SHIFT = 0.2
+
+
+def normalize_total_spin_options(options: Optional[Dict[str, Any]], spin_2s: int) -> Optional[Dict[str, Any]]:
+    """Return the requested total-spin penalty, or None when no target is set.
+
+    ``total_spin`` is the quantum number S (0, 0.5, 1, ...).  It must be
+    reachable from the electron count fixed by ``system.spin`` = 2M_s.
+    """
+    options = options if isinstance(options, dict) else {}
+    raw_total_spin = options.get('total_spin')
+    raw_shift = options.get('spin_penalty_shift')
+    if raw_total_spin is None:
+        if raw_shift is not None:
+            raise ValueError('solver.options.spin_penalty_shift requires solver.options.total_spin.')
+        return None
+    if isinstance(raw_total_spin, bool) or not isinstance(raw_total_spin, (int, float)):
+        raise ValueError('solver.options.total_spin must be a number S such as 0, 0.5 or 1.')
+    total_spin = float(raw_total_spin)
+    twice_spin = 2.0 * total_spin
+    if not math.isfinite(twice_spin) or total_spin < 0.0 or abs(twice_spin - round(twice_spin)) > 1.0e-9:
+        raise ValueError('solver.options.total_spin must be a nonnegative integer or half-integer.')
+    twice_spin_int = int(round(twice_spin))
+    projection = abs(int(spin_2s))
+    if twice_spin_int < projection or (twice_spin_int - projection) % 2:
+        raise ValueError(
+            'solver.options.total_spin={0:g} is incompatible with system.spin={1} (2M_s); '
+            'S must be at least |M_s| and differ from it by an integer.'.format(total_spin, int(spin_2s))
+        )
+    shift = DEFAULT_SPIN_PENALTY_SHIFT if raw_shift is None else raw_shift
+    if (isinstance(shift, bool) or not isinstance(shift, (int, float))
+            or not math.isfinite(shift) or shift <= 0.0):
+        raise ValueError('solver.options.spin_penalty_shift must be a positive number in Hartree.')
+    return {
+        'total_spin': twice_spin_int / 2.0,
+        'spin_square': (twice_spin_int / 2.0) * (twice_spin_int / 2.0 + 1.0),
+        'shift': float(shift),
+        'implementation': 'pyscf.fci.addons.fix_spin_',
+    }
+
+
+def cas_spin_state(
+    mc: Any,
+    *,
+    ncas: int,
+    nelecas: Any,
+    spin_2s: int,
+    spin_penalty: Optional[Dict[str, Any]],
+    unrestricted: bool,
+) -> Dict[str, Any]:
+    """Measure <S^2> of every CAS root and compare it with the requested spin.
+
+    Without an explicit target the requested state is S = |2M_s|/2, the
+    lowest total spin in the M_s sector, and only root 0 is checked so that
+    multi-root studies may still collect states of other spin.  With an
+    explicit ``total_spin`` every root must have that spin.
+    """
+    if spin_penalty is not None:
+        target_spin = float(spin_penalty['total_spin'])
+        source = 'solver.options.total_spin'
+    else:
+        target_spin = abs(int(spin_2s)) / 2.0
+        source = 'system.spin'
+    target_spin_square = target_spin * (target_spin + 1.0)
+    payload: Dict[str, Any] = {
+        'target_total_spin': target_spin,
+        'target_spin_square': target_spin_square,
+        'target_source': source,
+        'spin_penalty': copy.deepcopy(spin_penalty),
+        'tolerance': CAS_SPIN_SQUARE_TOLERANCE,
+    }
+    if unrestricted:
+        payload.update(status='unavailable', reason='<S^2> of UCAS roots needs the alpha/beta orbital overlap; not evaluated.')
+        return payload
+    ci_states = getattr(mc, 'ci', None)
+    if ci_states is None:
+        payload.update(status='unavailable', reason='The CAS solver returned no CI vector.')
+        return payload
+    roots = list(ci_states) if isinstance(ci_states, (list, tuple)) else [ci_states]
+    from pyscf.fci import spin_op  # pylint: disable=import-outside-toplevel
+
+    nelec = getattr(mc, 'nelecas', nelecas)
+    if not isinstance(nelec, (list, tuple)):
+        total = int(nelec)
+        nelec = ((total + int(spin_2s)) // 2, (total - int(spin_2s)) // 2)
+    nelec = tuple(int(value) for value in nelec)
+    root_spin_square = [float(spin_op.spin_square0(ci, int(ncas), nelec)[0]) for ci in roots]
+    root_total_spin = [0.5 * (max(0.0, 1.0 + 4.0 * value) ** 0.5 - 1.0) for value in root_spin_square]
+    checked_roots = list(range(len(roots))) if spin_penalty is not None else [0]
+    deviations = [abs(root_spin_square[index] - target_spin_square) for index in checked_roots]
+    mismatched = [index for index, value in zip(checked_roots, deviations) if value > CAS_SPIN_SQUARE_TOLERANCE]
+    payload.update(
+        status='mismatch' if mismatched else 'matched',
+        root_spin_square=root_spin_square,
+        root_total_spin=root_total_spin,
+        checked_roots=checked_roots,
+        mismatched_roots=mismatched,
+        max_deviation=max(deviations) if deviations else None,
+    )
+    return payload
 
 
 def configure_fci_solver(solver: Any, nroots: int = 1) -> Any:
@@ -233,6 +341,41 @@ def _active_orbital_provenance(
     return transformed, provenance
 
 
+def check_continued_orbital_guess(mf: Any, mo_coeff: Any, ncas: int, nelecas: Any) -> Dict[str, Any]:
+    """Reject a continued orbital guess that is worse than the target SCF.
+
+    The lowest CASCI root in the continued orbitals is compared with the
+    target SCF energy. Orbitals carried from a converged neighbouring CASSCF
+    contain a near-optimal active space, so their CASCI energy lies below the
+    SCF determinant. A higher value means the transfer damaged the inactive
+    or active subspace; optimizing from it can stop in an unrelated local
+    solution while still reporting convergence. The CASCI uses exact FCI in
+    the active space, so the check is restricted to the FCI solver.
+    """
+    from pyscf import mcscf  # pylint: disable=import-outside-toplevel
+
+    casci = mcscf.CASCI(mf, int(ncas), nelecas)
+    casci.verbose = 0
+    casci.canonicalization = False
+    guess_energy = float(casci.kernel(mo_coeff)[0])
+    reference_energy = float(mf.e_tot)
+    check = {
+        'check': 'continued_orbital_casci_not_above_scf_reference',
+        'guess_casci_energy': guess_energy,
+        'scf_reference_energy': reference_energy,
+        'guess_minus_reference': guess_energy - reference_energy,
+        'numerical_tolerance': 1e-8,
+        'passed': guess_energy <= reference_energy + 1e-8,
+    }
+    if not check['passed']:
+        raise ValueError(
+            'Continued CASSCF orbitals give a CASCI energy {0:.6f} Ha above the target SCF '
+            'reference {1:.6f} Ha; the orbital transfer is not a usable initial guess. '
+            'Check the source point, use a smaller step, or start this point without continuation.'.format(
+                guess_energy - reference_energy, reference_energy))
+    return check
+
+
 def run_cas_method(
     mf: Any,
     mol: Any,
@@ -287,6 +430,13 @@ def run_cas_method(
         'implementation': type(mc).__name__,
     }
     configure_fci_solver(getattr(mc, 'fcisolver', None), requested_nroots)
+    spin_2s = int(getattr(mol, 'spin', 0) or 0)
+    spin_penalty = normalize_total_spin_options(solver_options, spin_2s)
+    if spin_penalty is not None:
+        if normalized_solver != 'fci' or unrestricted:
+            raise ValueError('solver.options.total_spin requires the restricted FCI active-space solver.')
+        # Applied before state averaging so every averaged root carries the penalty.
+        mc.fix_spin_(shift=spin_penalty['shift'], ss=spin_penalty['spin_square'])
     if method_name == 'casci' and requested_nroots > 1 and hasattr(mc, 'canonicalization'):
         # PySCF otherwise canonicalizes from root 0 and emits a misleading
         # warning.  This workflow keeps the input orbitals fixed and computes
@@ -350,6 +500,13 @@ def run_cas_method(
             continuation_policy=getattr(orbital_processing, 'continuation_policy', 'project_all'),
             casscf=mc,
         )
+        if orbital_restart_value:
+            checkpoint_orbital_restart['initial_guess_check'] = (
+                check_continued_orbital_guess(mf, mo_coeff, int(active_space.ncas), nelecas)
+                if normalized_solver == 'fci' else
+                {'check': 'continued_orbital_casci_not_above_scf_reference', 'passed': None,
+                 'reason': 'not evaluated: requires an exact active-space solve with the DMRG solver'}
+            )
     if (
         checkpoint_orbital_restart is None
         and active_space.initial_mo_coeff is None
@@ -838,8 +995,20 @@ def run_cas_method(
         'state_sector': {
             'electron_count': int(mol.nelectron),
             'spin_2s': int(getattr(mol, 'spin', 0)),
-            'scope': 'fixed_particle_spin_projection_sector',
+            'scope': (
+                'fixed_particle_total_spin_penalty'
+                if spin_penalty is not None
+                else 'fixed_particle_spin_projection_sector'
+            ),
         },
+        'spin_state': cas_spin_state(
+            mc,
+            ncas=int(active_space.ncas),
+            nelecas=nelecas,
+            spin_2s=spin_2s,
+            spin_penalty=spin_penalty,
+            unrestricted=unrestricted,
+        ),
         'solver': 'fci',
     }
     if checkpoint_orbital_restart is not None:
@@ -872,26 +1041,34 @@ def run_cas_method(
         result['state_average_energy'] = float(state_average_energy)
         result['state_average_weights'] = list(state_average_weights)
     if sc_nevpt2 is not None and bool(getattr(sc_nevpt2, 'enabled', False)):
-        from pyscf import mrpt  # pylint: disable=import-outside-toplevel
-
         root = int(getattr(sc_nevpt2, 'root', 0))
         if root != 0:
             raise ValueError('SC-NEVPT2 excited-state roots require a multi-state or state-averaged CAS workflow; current backend supports root=0 only.')
         density_fit = bool(getattr(sc_nevpt2, 'density_fit', True))
-        nevpt = mrpt.NEVPT(mc, root=root, density_fit=density_fit)
-        correction_energy = float(nevpt.kernel())
-        result['post_cas_results'] = {
-            'sc_nevpt2': {
-                'method': 'sc_nevpt2',
-                'enabled': True,
-                'status': 'succeeded',
-                'correction_energy': correction_energy,
-                'total_energy': float(energy) + correction_energy,
-                'reference_energy': float(energy),
-                'reference_method': method_name,
-                'root': root,
-                'density_fit': density_fit,
-                'reference': effective_reference,
-            },
+        correction = {
+            'method': 'sc_nevpt2',
+            'enabled': True,
+            'reference_energy': float(energy),
+            'reference_method': method_name,
+            'root': root,
+            'density_fit': density_fit,
+            'reference': effective_reference,
         }
+        if result['spin_state']['status'] == 'mismatch':
+            correction.update(
+                status='skipped',
+                reason_code='spin_state_mismatch',
+                reason='The CAS reference failed the requested total-spin check.',
+            )
+        else:
+            from pyscf import mrpt  # pylint: disable=import-outside-toplevel
+
+            nevpt = mrpt.NEVPT(mc, root=root, density_fit=density_fit)
+            correction_energy = float(nevpt.kernel())
+            correction.update(
+                status='succeeded',
+                correction_energy=correction_energy,
+                total_energy=float(energy) + correction_energy,
+            )
+        result['post_cas_results'] = {'sc_nevpt2': correction}
     return result

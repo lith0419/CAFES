@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 import shutil
 import subprocess
@@ -66,7 +67,6 @@ class TaskInspectionTests(unittest.TestCase):
         self.assertEqual(before, {p: p.read_bytes() for p in self.run.rglob('*') if p.is_file()})
 
     def test_completed_process_can_have_failed_science_and_no_final_energy(self):
-        from dataclasses import replace
         status = replace(self.status, state=JobState.COMPLETED, task_status='failed', report_available=True,
                          completed_at='2026-09-20T12:01:01+00:00')
         self.executor._write_status(status)
@@ -100,6 +100,14 @@ class TaskInspectionTests(unittest.TestCase):
 
     def test_http_and_rpc_use_same_inspection_without_execution(self):
         self.log.write_text(header(7) + RESULT)
+        self.executor._write_status(replace(self.status, state=JobState.COMPLETED, report_available=True))
+        compact = {'method': 'casscf', 'energy': -1.0, 'final_method': 'casscf+sc_nevpt2',
+                   'final_energy': -1.1, 'solver_converged': True, 'converged': True,
+                   'spin_state': {'status': 'matched'}, 'runtime_integrity': {'status': 'unmodified'},
+                   'post_cas_results': {'sc_nevpt2': {'status': 'succeeded'}}}
+        (self.run / 'job-task-report.json').write_text(json.dumps({
+            'run_id': 'job', 'execution_status': 'succeeded', 'compact_results': compact,
+        }))
         code, headers, body = handle_task_view_request(json.dumps({'handle': self.handle.to_dict()}).encode(),
                                                      task_executor=self.executor, work_dir=str(self.root))
         self.assertEqual(code, 200)
@@ -108,6 +116,12 @@ class TaskInspectionTests(unittest.TestCase):
         rpc = dispatch_rpc('inspect-task', {'handle': self.handle.to_dict()},
                            executor=self.executor, work_root=str(self.root))
         self.assertEqual(view['solver_progress'], rpc['solver_progress'])
+        self.assertEqual(view['summary'], rpc['summary'])
+        for key in ('energy', 'method', 'final_energy', 'final_method', 'solver_converged', 'converged'):
+            self.assertEqual(view['summary'][key], compact[key])
+        self.assertEqual(view['summary']['post_cas_status'], {'sc_nevpt2': 'succeeded'})
+        self.assertEqual(view['summary']['spin_state_status'], 'matched')
+        self.assertEqual(view['summary']['runtime_integrity_status'], 'unmodified')
         code, _, _ = handle_task_view_request(json.dumps({'handle': self.handle.to_dict()}).encode(),
                                               task_executor=self.executor, work_dir=str(self.root / 'elsewhere'))
         self.assertEqual(code, 400)

@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 from pyscf import gto, lib, scf, mcscf
 
+from pyscf_agent.providers import close_temporary_scf_checkpoint
 from pyscf_agent.backend.orbital_projection import project_orbital_blocks
 from pyscf_agent.backend.correlation.orbital_projection import project_partitioned_orbitals, project_casscf_active_guess
 from pyscf_agent.providers.block2.checkpoint import attach_optimized_orbitals, load_optimized_orbitals
@@ -18,6 +19,7 @@ class OrbitalProjectionTests(unittest.TestCase):
         cls.source = gto.M(atom='Li 0 0 0; H 0 0 1.6', basis='6-31g', verbose=0)
         cls.target = gto.M(atom='Li 0 0 0; H 0 0 1.7', basis='6-31g', verbose=0)
         cls.mf = scf.RHF(cls.source).run()
+        cls.addClassCleanup(close_temporary_scf_checkpoint, cls.mf)
 
     def test_identity_preserves_every_column_and_frozen_partition(self):
         mo, info = project_partitioned_orbitals(self.source, self.source, self.mf.mo_coeff,
@@ -25,17 +27,36 @@ class OrbitalProjectionTests(unittest.TestCase):
         np.testing.assert_allclose(mo, self.mf.mo_coeff, atol=1e-12)
         self.assertEqual([p['dimension'] for p in info['partitions']], [1, 0, 2, 8])
 
-    def test_cross_geometry_uses_cross_overlap_and_keeps_partition_ranks(self):
+    def test_cross_geometry_carries_coefficients_with_nuclei_and_keeps_partition_ranks(self):
         mo, info = project_partitioned_orbitals(self.source, self.target, self.mf.mo_coeff,
                                                ncore=1, ncas=2, frozen_indices=[0])
         overlap = self.target.intor_symmetric('int1e_ovlp')
         np.testing.assert_allclose(mo.T @ overlap @ mo, np.eye(11), atol=1e-12)
         raw_error = np.max(np.abs(self.mf.mo_coeff.T @ overlap @ self.mf.mo_coeff - np.eye(11)))
         self.assertGreater(raw_error, 1e-3)
-        projected = scf.addons.project_mo_nr2nr(self.source, self.mf.mo_coeff, self.target)
-        np.testing.assert_allclose(mo[:, 0], projected[:, 0] / np.sqrt(projected[:, 0] @ overlap @ projected[:, 0]), atol=1e-12)
+        carried = self.mf.mo_coeff[:, 0]
+        np.testing.assert_allclose(mo[:, 0], carried / np.sqrt(carried @ overlap @ carried), atol=1e-12)
+        self.assertEqual(info['geometry_transfer'], 'ao_coefficients_follow_nuclei')
+        self.assertEqual(info['basis_transfer'], 'unchanged')
         self.assertGreater(info['partitions'][2]['minimum_subspace_overlap'], .98)
         self.assertFalse(info['mps_transferred'])
+
+    def test_core_orbital_of_a_displaced_atom_survives_transfer(self):
+        source = gto.M(atom='N 0 0 0; N 0 0 2.2', basis='6-31g', verbose=0)
+        target = gto.M(atom='N 0 0 0; N 0 0 2.4', basis='6-31g', verbose=0)
+        source_mf = scf.RHF(source).run()
+        target_mf = scf.RHF(target).run()
+        self.addCleanup(close_temporary_scf_checkpoint, source_mf)
+        self.addCleanup(close_temporary_scf_checkpoint, target_mf)
+        mo, _ = project_orbital_blocks(source, target, source_mf.mo_coeff,
+                                      blocks=[('occupied', range(7)), ('virtual', range(7, 18))])
+        overlap = target.intor_symmetric('int1e_ovlp')
+        # Both 1s combinations stay inside the target SCF core space.
+        values = np.linalg.svd(target_mf.mo_coeff[:, :2].T @ overlap @ mo[:, :2], compute_uv=False)
+        self.assertGreater(values.min(), .9999)
+        moved = gto.M(atom='N 0 0 0; O 0 0 2.4', basis='6-31g', charge=1, verbose=0)
+        with self.assertRaisesRegex(ValueError, 'same atoms in the same order'):
+            project_orbital_blocks(source, moved, source_mf.mo_coeff, blocks=[('all', range(18))])
 
     def test_rank_loss_bad_source_and_frozen_external_fail_closed(self):
         bad = self.mf.mo_coeff.copy(); bad[:, 2] = bad[:, 1]
@@ -100,6 +121,7 @@ class GeneralOrbitalBlockProjectionTests(unittest.TestCase):
         cls.source = gto.M(atom='O 0 0 0; H 0 -.75 .58; H 0 .75 .58', basis='sto-3g', verbose=0)
         cls.target = gto.M(atom='O 0 0 0; H 0 -.78 .60; H 0 .78 .60', basis='sto-3g', verbose=0)
         cls.mf = scf.RHF(cls.source).run(conv_tol=1e-12)
+        cls.addClassCleanup(close_temporary_scf_checkpoint, cls.mf)
         cls.s_target = cls.target.intor_symmetric('int1e_ovlp')
 
     def test_target_scf_core_follows_translated_nucleus_and_keeps_full_virtual_space(self):
@@ -148,7 +170,7 @@ class GeneralOrbitalBlockProjectionTests(unittest.TestCase):
         mo, info = project_orbital_blocks(self.source, self.target, self.mf.mo_coeff, blocks=groups)
         np.testing.assert_allclose(mo.T @ self.s_target @ mo, np.eye(7), atol=1e-12)
         self.assertEqual([p['dimension'] for p in info['partitions']], [2, 2, 3])
-        raw = scf.addons.project_mo_nr2nr(self.source, self.mf.mo_coeff[:, [3, 1]], self.target)
+        raw = self.mf.mo_coeff[:, [3, 1]]
         raw_projector = raw @ np.linalg.solve(raw.T @ self.s_target @ raw, raw.T @ self.s_target)
         kept = mo[:, [3, 1]]
         np.testing.assert_allclose(kept @ kept.T @ self.s_target, raw_projector, atol=1e-12)

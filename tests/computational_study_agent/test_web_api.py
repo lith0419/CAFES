@@ -206,7 +206,6 @@ class PlannerWebApiTests(StudyAgentTestCase):
             status, _headers, body = handle_study_run_request(json_dumps({
                 'plan': plan.to_dict(),
                 'work_dir': tmpdir,
-                'locale': 'en',
             }))
 
         payload = json_loads(body)
@@ -505,13 +504,12 @@ class PlannerWebApiTests(StudyAgentTestCase):
             def __init__(self):
                 self.calls = []
 
-            def build_result_analysis(self, request_text, execution_report, locale='zh'):
+            def build_result_analysis(self, request_text, execution_report, locale='en'):
                 self.calls.append((request_text, execution_report, locale))
                 return '1. Calculation Overview\nThe planner result was analyzed.'
 
         builder = DummyStudyLLM()
         status, _headers, body = handle_study_result_analysis_request(json_dumps({
-            'locale': 'en',
             'report': {
                 'name': 'u-sweep',
                 'objective': 'sweep U',
@@ -531,9 +529,7 @@ class PlannerWebApiTests(StudyAgentTestCase):
 
     def test_result_analysis_prepares_path_refinement_active_space_review(self):
         class DummyStudyLLM:
-            def build_result_analysis(self, _request_text, _execution_report, locale='zh'):
-                if locale != 'en':
-                    raise AssertionError('Expected English result analysis')
+            def build_result_analysis(self, _request_text, _execution_report, locale='en'):
                 return 'A method-boundary discontinuity was found.'
 
         cases = [
@@ -593,7 +589,6 @@ class PlannerWebApiTests(StudyAgentTestCase):
             return_value=service,
         ):
             status, _headers, body = handle_study_result_analysis_request(json_dumps({
-                'locale': 'en',
                 'report': report,
                 'plan': {
                     'study_id': 'n2-plan',

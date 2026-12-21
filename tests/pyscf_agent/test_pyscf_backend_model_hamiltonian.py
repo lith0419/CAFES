@@ -161,7 +161,7 @@ def bloch_chain_spec(*, ssh=False, u=0):
 
 class ModelHamiltonianBackendTests(unittest.TestCase):
     def test_generated_script_preserves_literal_input_and_solver_options(self):
-        text = '中文 MODEL_SPEC_JSON SOLVER_NAME OUTPUTS SOLVER_OPTIONS RUNTIME_OPTIONS """\ntrailing\\'
+        text = 'ΔE MODEL_SPEC_JSON SOLVER_NAME OUTPUTS SOLVER_OPTIONS RUNTIME_OPTIONS """\ntrailing\\'
         spec = hubbard_dimer_spec()
         spec['label'] = text
         spec['sites'][0]['label'] = text

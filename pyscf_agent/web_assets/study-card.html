@@ -34,7 +34,8 @@ button:disabled { opacity: .5; cursor: default; }
 button:focus-visible { outline: 2px solid #409b86; outline-offset: 3px; }
 #message { margin-top: 12px; overflow-wrap: anywhere; }
 #message.error { color: light-dark(#a23b2c, #ffb0a0); }
-#review { padding: 10px 12px; background: light-dark(#fff5db, #443e28); border-radius: 6px; }
+#review { padding: 10px 12px; background: light-dark(#fff5db, #443e28); border-radius: 6px; overflow-wrap: anywhere; }
+.path-review { display: block; max-width: 28ch; white-space: normal; overflow-wrap: anywhere; color: light-dark(#785000, #ffd580); }
 #link { display: block; overflow-wrap: anywhere; margin-top: 8px; color: inherit; }
 [hidden] { display: none !important; }
 @media (max-width: 440px) { main { padding: 15px; } h1 { font-size: 18px; } }
@@ -46,7 +47,7 @@ button:focus-visible { outline: 2px solid #409b86; outline-offset: 3px; }
 <div id="counts" class="counts" aria-label="Case counts"></div>
 <p id="count-source" class="muted"></p>
 <p id="scheduler" class="muted"></p>
-<p id="review" hidden>Review is available in the full workbench.</p>
+<p id="review" hidden></p>
 <h2 id="results-title">Saved results</h2>
 <p id="results-note" class="muted">Waiting for Study data.</p>
 <div class="table-wrap"><table><thead><tr><th>Case</th><th>Method / basis</th><th>CAS (e, o)</th><th>Task status</th><th>Energy</th><th>Converged</th></tr></thead><tbody id="rows"></tbody></table></div>
@@ -112,6 +113,7 @@ button:focus-visible { outline: 2px solid #409b86; outline-offset: 3px; }
     const scheduler = Object.entries(data.scheduler_state_counts || {}).map(([key, value]) => `${label(key)} ${value}`).join(' · ');
     $('scheduler').textContent = scheduler ? `Scheduler jobs across execution stages: ${scheduler}` : '';
     $('review').hidden = !data.review_required;
+    $('review').textContent = data.review_message || 'Review the saved Study report before proceeding.';
     $('results-title').textContent = data.rows_source === 'saved_report' ? 'Saved results' : 'Planned cases';
     $('results-note').textContent = `Showing ${data.rows.length} of ${data.case_count} cases. Saved results may precede an active retry; refresh does not collect new results. Convergence is the reported summary; see the full report for inner-solver accuracy.`;
     $('rows').replaceChildren();
@@ -124,9 +126,15 @@ button:focus-visible { outline: 2px solid #409b86; outline-offset: 3px; }
         label(row.execution_status), Number.isFinite(row.energy) ? `${row.energy.toFixed(10)}${row.energy_unit ? ' ' + row.energy_unit : ''}` : '—',
         row.converged === true ? 'Yes' : row.converged === false ? 'No' : 'Not reported'];
       values.forEach((value, index) => { const td = document.createElement('td'); td.textContent = value; if (index === 4) td.className = 'energy'; tr.append(td); });
+      if (row.path_review === 'required') {
+        const note = document.createElement('small');
+        note.className = 'path-review';
+        note.textContent = ['Path review required', row.path_recommendation].filter(Boolean).join(' · ');
+        tr.children[0].append(note);
+      }
       $('rows').append(tr);
     }
-    $('checked').textContent = `Last checked: ${new Date(data.checked_at).toLocaleString()}`;
+    $('checked').textContent = `Last checked: ${new Date(data.checked_at).toLocaleString('en-US')}`;
     message(ready && !capabilities.serverTools ? 'This host displays results but does not support card actions.' : '');
     buttons();
   }

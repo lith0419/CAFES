@@ -116,6 +116,16 @@ class ExampleStudiesTests(unittest.TestCase):
             self.assertEqual(before, (report_path.read_bytes(), plot_path.read_bytes()))
             self.assertEqual(list(Path(folder).iterdir()), [destination])
 
+    def test_examples_are_found_from_a_subdirectory_of_the_checkout(self):
+        with tempfile.TemporaryDirectory() as folder:
+            checkout = Path(folder).resolve()
+            (checkout / 'examples').mkdir()
+            (checkout / 'examples' / 'manifest.json').write_text('{"studies": []}')
+            workshop = checkout / 'workshop' / 'executed'
+            workshop.mkdir(parents=True)
+            self.assertEqual(example_studies._find_examples_root(workshop), checkout / 'examples')
+            self.assertEqual(example_studies._find_examples_root(checkout), checkout / 'examples')
+
     def test_wheel_without_source_examples_returns_an_empty_catalog(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(
                 example_studies, 'EXAMPLES_ROOT', Path(folder)):

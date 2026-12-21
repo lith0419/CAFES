@@ -16,6 +16,7 @@ import tempfile
 import traceback
 import types
 
+from .. import close_temporary_scf_checkpoint
 from .availability import libdmet2_availability
 from .evidence import real_scalar, audit_restricted_density
 from .runtime import LibDMET2ExecutionError, NATIVE_EXECUTION_LOCK, native_context, checkpoint_files
@@ -309,6 +310,8 @@ class _AuditedModelSolver:
             record['error'] = str(exc)
             raise
         finally:
+            if self.solver_name != 'block2_dmrg':
+                close_temporary_scf_checkpoint(getattr(self.native.scfsolver, '_scf', None))
             record['preliminary_scf'] = copy.deepcopy(self.scf_records[start:])
 
     def run_dmet_ham(self, *args, **kwargs):

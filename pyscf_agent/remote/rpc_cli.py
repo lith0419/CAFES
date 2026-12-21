@@ -11,11 +11,12 @@ import re
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Iterator, Optional, Sequence
 
 from ..executors import BatchHandle, BatchTask, JobHandle, SlurmExecutor
 from ..executors.slurm_config import load_slurm_executor_config
 from ..executors.local import _write_json_atomic
+from ..pyscf_i18n import require_english
 from ..schema_contracts import public_schema_manifest
 from ..runtime_identity import load_runtime_identity
 from .protocol import error_response, success_response
@@ -23,6 +24,7 @@ from .protocol import error_response, success_response
 
 RPC_OPERATIONS = (
     'capabilities',
+    'list-tasks',
     'submit-task',
     'status',
     'inspect-task',
@@ -55,6 +57,19 @@ def _submission_root(work_root: str) -> Path:
         raise ValueError('Remote submission path escapes the configured work root') from exc
     path.mkdir(parents=True, exist_ok=False)
     return path
+
+
+def _standalone_task_roots(work_root: str) -> Iterator[Path]:
+    """Read only the server's single-task submission directories, excluding Study cases."""
+    submissions = Path(work_root).expanduser().resolve() / 'remote-submissions'
+    if submissions.is_symlink() or not submissions.is_dir():
+        return
+    for submission in submissions.glob('remote-*'):
+        if submission.is_symlink() or not submission.is_dir():
+            continue
+        tasks = submission / 'tasks'
+        if not tasks.is_symlink() and tasks.is_dir():
+            yield tasks
 
 
 def _dataset_output_root(work_root: str, payload: Dict[str, Any]) -> Path:
@@ -183,7 +198,16 @@ def dispatch_rpc(
             runtime_identity.to_dict() if runtime_identity is not None else None
         )
         return capabilities
+    if operation == 'list-tasks':
+        from ..executors.inspection import list_saved_tasks
+
+        if set(payload) - {'run_id', 'limit', 'offset'}:
+            raise ValueError('list-tasks accepts only run_id, limit and offset')
+        return list_saved_tasks(
+            _standalone_task_roots(work_root), executor_id=SlurmExecutor.executor_id, **payload
+        )
     if operation == 'submit-task':
+        require_english(payload.get('locale', 'en'))
         submission_root = _submission_root(work_root)
         run_id = _safe_run_id(
             payload.get('run_id'),
@@ -191,7 +215,7 @@ def dispatch_rpc(
         )
         submit_kwargs = {
             'channel': str(payload.get('channel') or 'remote'),
-            'locale': str(payload.get('locale') or 'en'),
+            'locale': 'en',
             'work_dir': str(submission_root / 'tasks'),
             'run_id': run_id,
         }

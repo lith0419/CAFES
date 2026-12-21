@@ -662,6 +662,10 @@ class SlurmExecutor:
             raise ExecutorContractError('Persisted TaskReport must be a dictionary')
         return payload
 
+    def list_tasks(self, *, work_dir, run_id=None, limit=20, offset=0) -> Dict[str, Any]:
+        from .inspection import list_saved_tasks
+        return list_saved_tasks([work_dir], executor_id=self.executor_id, run_id=run_id, limit=limit, offset=offset)
+
     def inspect_task(self, handle: Any) -> Dict[str, Any]:
         from .inspection import inspect_saved_task
         return inspect_saved_task(self, handle)

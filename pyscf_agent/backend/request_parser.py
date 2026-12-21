@@ -21,8 +21,13 @@ def _extract_first_match(pattern: re.Pattern[str], text: str) -> Optional[str]:
 
 
 def _extract_xc_from_text(text: str) -> Optional[str]:
+    # Preserve custom PySCF expressions such as "xc pbe,pbe". Words linking
+    # the field to its value cannot themselves name the functional.
     explicit_xc = _extract_first_match(
-        re.compile(r'\bxc\s*(?:=|:)?\s*([a-z0-9+*(),/_-]+)\b'),
+        re.compile(
+            r'\bxc\b(?:[ \t]+functional\b)?(?:[ \t]*(?:[=:]|(?:to|is|of|should[ \t]+be)\b))?[ \t]*'
+            r'(?!(?:functional|and|or|for|to|is|of|should|with|as)\b)([a-z0-9+*(),/_-]+)\b'
+        ),
         text,
     )
     if explicit_xc:
@@ -51,6 +56,34 @@ def _detect_post_hf_method(text: str) -> Optional[str]:
     if re.search(r'\bmp2\b', text):
         return 'mp2'
     return None
+
+
+_TARGET_FIRST = re.compile(
+    r'\b(?:change|switch)\s+to\s+([^.!?;,\n]+?)\s+from\s+[^.!?;,\n]+',
+    re.IGNORECASE,
+)
+_OLD_CHOICE = re.compile(
+    r'\b(?:change|switch|from)\s+(?!to\b)[^.!?;,\n]*?\s+to\b'
+    r'|\b(?:replace|swap)\s+[^.!?;,\n]*?\s+(?:with|for)\b'
+    r'|\b[a-z0-9_()+/*-]+[ \t]*(?:->|→)',
+    re.IGNORECASE,
+)
+_REJECTED_CHOICE = re.compile(
+    r"\b(?:instead\s+of|in\s+place\s+of|rather\s+than|avoid|(?:do\s+not|don['’]t|never)\s+(?:use|choose|run)"
+    # Uppercase NO may be the molecule in "use NO with MP2".
+    r"|(?:use|choose|run)\s+(?-i:no)"
+    r"|not(?!\s+(?:only|change|modify|alter)\b))\s+"
+    r"([^.!?;,\n]*?)(?=\b(?:but|use|run|choose|switch|try|calculate)\b|[.!?;,\n]|$)",
+    re.IGNORECASE,
+)
+
+
+def method_choices(text: str) -> tuple[str, str]:
+    """Keep the intended side of a revision without dropping basis, job or output hints."""
+    revised = _TARGET_FIRST.sub(r'\1', text)
+    revised = _OLD_CHOICE.sub(' ', revised)
+    rejected = _REJECTED_CHOICE.findall(revised)
+    return _REJECTED_CHOICE.sub(' ', revised), ' '.join(rejected)
 
 
 def _extract_basis_from_text(text: str) -> Optional[str]:
@@ -191,7 +224,8 @@ def parse_user_request(user_request: str) -> Dict[str, Any]:
         lower_source = request_hints
     else:
         lower_source = [user_request]
-    lower = '\n'.join(lower_source).lower()
+    source = '\n'.join(lower_source)
+    lower = source.lower()
 
     if 'task_type' not in parsed:
         if 'model_hamiltonian' in parsed or 'model_hamiltonian_input_file' in parsed:
@@ -203,8 +237,10 @@ def parse_user_request(user_request: str) -> Dict[str, Any]:
         elif re.search(r'\b(?:periodic|crystal|solid-state|solid state|poscar|cif|k-point|k point)\b', lower):
             parsed['task_type'] = 'periodic'
 
+    preferred, _ = method_choices(source)
+    method_text = preferred.lower()
     if 'xc' not in parsed:
-        detected_xc = _extract_xc_from_text(lower)
+        detected_xc = _extract_xc_from_text(method_text)
         if detected_xc:
             parsed['xc'] = detected_xc
 
@@ -213,13 +249,13 @@ def parse_user_request(user_request: str) -> Dict[str, Any]:
         if detected_basis:
             parsed['basis'] = detected_basis
 
-    detected_post_hf = _detect_post_hf_method(lower)
+    detected_post_hf = _detect_post_hf_method(method_text)
     if 'method' not in parsed:
         if detected_post_hf:
             parsed['method'] = detected_post_hf
-        elif re.search(r'\b(?:hf|rhf|uhf|hartree-fock|hartree fock)\b', lower):
+        elif re.search(r'\b(?:hf|rhf|uhf|hartree-fock|hartree fock)\b', method_text):
             parsed['method'] = 'hf'
-        elif parsed.get('xc') or re.search(r'\bdft\b', lower):
+        elif parsed.get('xc') or re.search(r'\bdft\b', method_text):
             parsed['method'] = 'dft'
     elif isinstance(parsed.get('method'), str):
         explicit_method = parsed['method'].strip().lower()
@@ -230,9 +266,9 @@ def parse_user_request(user_request: str) -> Dict[str, Any]:
             parsed['method'] = _normalize_method_name(parsed['method'])
 
     if parsed.get('method') == 'hf':
-        if re.search(r'\buhf\b', lower):
+        if re.search(r'\buhf\b', method_text):
             parsed.update(molecular_method_request_variant('uhf'))
-        elif re.search(r'\brhf\b', lower):
+        elif re.search(r'\brhf\b', method_text):
             parsed.update(molecular_method_request_variant('rhf'))
 
     if parsed.get('task_type') == 'model_hamiltonian' and 'solver' not in parsed:
@@ -252,12 +288,12 @@ def parse_user_request(user_request: str) -> Dict[str, Any]:
         if re.search(r'\bdensity[- ]?fitting\b|\bdf\b', lower):
             parsed['density_fitting'] = True
 
-    if 'active_space' not in parsed and re.search(r'\b(?:active space|active-space|casci|casscf)\b', lower):
+    if 'active_space' not in parsed and re.search(r'\b(?:active space|active-space|casci|casscf)\b', method_text):
         parsed['active_space'] = True
 
     if 'job' not in parsed:
         if re.search(
-            r'\b(?:molecular[- ]?dynamics|bomd|md|nve)\b|分子动力学',
+            r'\b(?:molecular[- ]?dynamics|bomd|md|nve)\b',
             lower,
         ):
             parsed['job'] = 'molecular_dynamics'

@@ -61,29 +61,29 @@ function formatDiagnosticValue(value) {
 
 function prettifyDiagnosticKey(key) {
   const labelMap = {
-    gap: langText('Gap', '能隙'),
+    gap: 'Gap',
     gap_over_t: 'Gap / |t|',
     homo: 'HOMO',
     lumo: 'LUMO',
-    min_spin_channel_gap: langText('Min spin-channel gap', '最小自旋通道能隙'),
-    max_fractionality: langText('Max fractionality', '最大分数占据度'),
-    average_fractionality: langText('Average fractionality', '平均分数占据度'),
-    fractional_orbital_count: langText('Fractional orbital count', '分数占据轨道数'),
-    reference_converged: langText('Reference converged', '参考态收敛'),
-    reference_initial_guess: langText('Reference initial guess', '参考态初猜'),
-    occupations: langText('Natural occupations', '自然轨道占据数'),
-    frontier_occupations: langText('Frontier occupations', '前线自然占据数'),
-    max_abs_t2: langText('Max |T2|', '最大 |T2|'),
+    min_spin_channel_gap: 'Min spin-channel gap',
+    max_fractionality: 'Max fractionality',
+    average_fractionality: 'Average fractionality',
+    fractional_orbital_count: 'Fractional orbital count',
+    reference_converged: 'Reference converged',
+    reference_initial_guess: 'Reference initial guess',
+    occupations: 'Natural occupations',
+    frontier_occupations: 'Frontier occupations',
+    max_abs_t2: 'Max |T2|',
     rms_t2: 'RMS |T2|',
-    large_amplitude_count_0_10: langText('|T2| >= 0.10 count', '|T2| >= 0.10 数量'),
-    large_amplitude_count_0_20: langText('|T2| >= 0.20 count', '|T2| >= 0.20 数量'),
-    mean_double_occupancy: langText('Mean double occupancy', '平均双占据'),
-    reference_uncorrelated_estimate: langText('Uncorrelated estimate', '非关联参考估计'),
-    suppression: langText('Suppression', '抑制程度'),
-    mean: langText('Mean', '平均值'),
-    minimum: langText('Minimum', '最小值'),
-    maximum: langText('Maximum', '最大值'),
-    mean_abs: langText('Mean absolute value', '平均绝对值'),
+    large_amplitude_count_0_10: '|T2| >= 0.10 count',
+    large_amplitude_count_0_20: '|T2| >= 0.20 count',
+    mean_double_occupancy: 'Mean double occupancy',
+    reference_uncorrelated_estimate: 'Uncorrelated estimate',
+    suppression: 'Suppression',
+    mean: 'Mean',
+    minimum: 'Minimum',
+    maximum: 'Maximum',
+    mean_abs: 'Mean absolute value',
   };
   if (Object.prototype.hasOwnProperty.call(labelMap, key)) {
     return labelMap[key];
@@ -160,31 +160,31 @@ function renderStrongCorrelationDiagnostics(results) {
   const recommendation = diagnostics.method_recommendation || {};
   const labelMap = {
     u_over_t: 'U/t',
-    mean_field_homo_lumo_gap: langText('Mean-field HOMO-LUMO gap', '平均场 HOMO-LUMO 能隙'),
-    frontier_orbital_degeneracy: langText('Frontier orbital degeneracy', '前线轨道简并度'),
-    natural_orbital_occupations: langText('Natural occupations', '自然轨道占据数'),
-    max_double_excitation_amplitude: langText('Max double-excitation amplitude', '最大双激发振幅'),
-    solver_convergence: langText('Solver convergence', '求解器收敛'),
-    many_body_gap: langText('Many-body gap', '多体能隙'),
-    double_occupancy_suppression: langText('Double occupancy', '双占据'),
-    nearest_neighbor_spin_correlation: langText('Spin correlation', '自旋关联'),
-    nearest_neighbor_charge_correlation: langText('Charge correlation', '电荷关联'),
+    mean_field_homo_lumo_gap: 'Mean-field HOMO-LUMO gap',
+    frontier_orbital_degeneracy: 'Frontier orbital degeneracy',
+    natural_orbital_occupations: 'Natural occupations',
+    max_double_excitation_amplitude: 'Max double-excitation amplitude',
+    solver_convergence: 'Solver convergence',
+    many_body_gap: 'Many-body gap',
+    double_occupancy_suppression: 'Double occupancy',
+    nearest_neighbor_spin_correlation: 'Spin correlation',
+    nearest_neighbor_charge_correlation: 'Charge correlation',
   };
   const rows = [];
   if (parameterSummary.u_over_t !== null && typeof parameterSummary.u_over_t !== 'undefined') {
     rows.push(['U/t', Number(parameterSummary.u_over_t).toFixed(3)]);
   }
   if (parameterSummary.filling !== null && typeof parameterSummary.filling !== 'undefined') {
-    rows.push([langText('Filling', '填充度'), Number(parameterSummary.filling).toFixed(3)]);
+    rows.push(['Filling', Number(parameterSummary.filling).toFixed(3)]);
   }
   if (parameterSummary.mean_abs_t !== null && typeof parameterSummary.mean_abs_t !== 'undefined') {
-    rows.push([langText('Mean |t|', '平均 |t|'), Number(parameterSummary.mean_abs_t).toFixed(3)]);
+    rows.push(['Mean |t|', Number(parameterSummary.mean_abs_t).toFixed(3)]);
   }
   if (parameterSummary.mean_abs_u !== null && typeof parameterSummary.mean_abs_u !== 'undefined') {
-    rows.push([langText('Mean |U|', '平均 |U|'), Number(parameterSummary.mean_abs_u).toFixed(3)]);
+    rows.push(['Mean |U|', Number(parameterSummary.mean_abs_u).toFixed(3)]);
   }
   if (parameterSummary.mean_abs_v !== null && typeof parameterSummary.mean_abs_v !== 'undefined') {
-    rows.push([langText('Mean |V|', '平均 |V|'), Number(parameterSummary.mean_abs_v).toFixed(3)]);
+    rows.push(['Mean |V|', Number(parameterSummary.mean_abs_v).toFixed(3)]);
   }
   (diagnostics.diagnostics || []).forEach((item) => {
     if (item.name === 'u_over_t') {
@@ -195,9 +195,9 @@ function renderStrongCorrelationDiagnostics(results) {
     }
     const label = labelMap[item.name] || item.name || 'diagnostic';
     const categoryLabel = {
-      physics: langText('Correlation evidence', '关联证据'),
-      solver_stress: langText('Solver reliability', '求解器可靠性'),
-      context: langText('State and parameter context', '态与参数特征'),
+      physics: 'Correlation evidence',
+      solver_stress: 'Solver reliability',
+      context: 'State and parameter context',
     }[item.category];
     appendDiagnosticRows(rows, categoryLabel ? `${categoryLabel} · ${label}` : label, item.value);
   });
@@ -207,16 +207,16 @@ function renderStrongCorrelationDiagnostics(results) {
       levelNotes.push(summaryText);
     }
   }
-  levelNotes.push(`${langText('Correlation evidence', '电子关联证据')}: ${diagnostics.physics_level || 'unknown'} | ${langText('Solver stress', '求解器风险')}: ${diagnostics.solver_stress_level || 'unknown'}`);
-  levelNotes.push(`${langText('Overall warning', '总体警示')}: ${diagnostics.level || 'unknown'} | confidence: ${diagnostics.confidence || 'n/a'}`);
+  levelNotes.push(`Correlation evidence: ${diagnostics.physics_level || 'unknown'} | Solver stress: ${diagnostics.solver_stress_level || 'unknown'}`);
+  levelNotes.push(`Overall warning: ${diagnostics.level || 'unknown'} | confidence: ${diagnostics.confidence || 'n/a'}`);
   if (recommendation.preferred && recommendation.preferred.length) {
-    methodNotes.push(`${langText('Preferred methods', '推荐方法')}: ${recommendation.preferred.join(', ')}`);
+    methodNotes.push(`Preferred methods: ${recommendation.preferred.join(', ')}`);
   }
   if (recommendation.usable_for_trends && recommendation.usable_for_trends.length) {
-    methodNotes.push(`${langText('Trend methods', '趋势方法')}: ${recommendation.usable_for_trends.join(', ')}`);
+    methodNotes.push(`Trend methods: ${recommendation.usable_for_trends.join(', ')}`);
   }
   if (recommendation.risky && recommendation.risky.length) {
-    methodNotes.push(`${langText('Risky methods', '风险较高的方法')}: ${recommendation.risky.join(', ')}`);
+    methodNotes.push(`Risky methods: ${recommendation.risky.join(', ')}`);
   }
   if (Array.isArray(diagnostics.limitations)) {
     diagnostics.limitations.forEach((item) => {
@@ -272,7 +272,7 @@ function renderActiveSpaceAudit(results) {
     });
   }
   if (recommendation.recommended_next_step) {
-    notes.push(`${langText('Next step', '下一步')}: ${recommendation.recommended_next_step}`);
+    notes.push(`Next step: ${recommendation.recommended_next_step}`);
   }
   if (decision.reason) {
     notes.push(decision.reason);
@@ -291,15 +291,15 @@ function renderActiveSpaceAudit(results) {
   }
   const rows = [
     ['CAS', `(${consistency.final_nelecas ?? activeSpace.nelecas ?? 'n/a'}, ${consistency.final_ncas ?? activeSpace.ncas ?? 'n/a'})`],
-    [langText('Orbital index basis', '轨道编号基准'), audit.orbital_index_basis || 'canonical_mo'],
-    [langText('Selection method', '选择方法'), audit.selection_method || activeSpace.selection_method || 'n/a'],
+    ['Orbital index basis', audit.orbital_index_basis || 'canonical_mo'],
+    ['Selection method', audit.selection_method || activeSpace.selection_method || 'n/a'],
     ['Recommended candidate', selectedCandidate.method || audit.selected_candidate_method || 'n/a'],
     ['Next expansion candidate', expansionCandidate.method ? activeSpaceCandidateLabel(expansionCandidate) : null],
     ['Candidate role', selectedCandidate.role || 'n/a'],
     ['Evidence coverage', Number.isFinite(Number(evidenceCoverage.coverage)) ? `${(Number(evidenceCoverage.coverage) * 100).toFixed(1)}%` : 'n/a'],
     ['Selection confidence', decision.confidence || 'n/a'],
-    [langText('Approval', '人工确认'), approval.status || (activeSpace.approved ? 'approved' : 'requires_user_review')],
-    [langText('Consistency', '一致性'), consistency.consistent ? langText('passed', '通过') : langText('needs review', '需检查')],
+    ['Approval', approval.status || (activeSpace.approved ? 'approved' : 'requires_user_review')],
+    ['Consistency', consistency.consistent ? 'passed' : 'needs review'],
   ];
   (audit.selected_orbitals || []).forEach((orbital) => {
     const natural = Array.isArray(orbital.natural_orbital_occupations)
@@ -316,9 +316,9 @@ function renderActiveSpaceAudit(results) {
       orbital.t2_importance !== null && typeof orbital.t2_importance !== 'undefined' ? `max|t2|=${Number(orbital.t2_importance).toFixed(4)}` : '',
       reason,
     ].filter(Boolean);
-    rows.push([`${langText('Orbital', '轨道')} ${orbital.index}`, parts.join(' | ')]);
+    rows.push([`Orbital ${orbital.index}`, parts.join(' | ')]);
   });
-  renderTableWithNotes('active-space-audit', [langText('Item', '项目'), langText('Value', '数值')], rows, notes, t('activeSpaceAuditEmpty'), 'compact');
+  renderTableWithNotes('active-space-audit', ['Item', 'Value'], rows, notes, t('activeSpaceAuditEmpty'), 'compact');
 }
 
 function block2DmrgResult(results) {
@@ -737,15 +737,15 @@ function renderDefaultsAndRetries(payload) {
 function renderDiagnostics(payload) {
   const items = [];
   (payload.validation_errors || []).forEach((message) => {
-    items.push(`${langText('Validation error', '校验错误')}: ${message}`);
+    items.push(`Validation error: ${message}`);
   });
   (payload.clarification_questions || []).forEach((question) => {
-    items.push(`${langText('Needs input', '待补充')}: ${question}`);
+    items.push(`Needs input: ${question}`);
   });
   (payload.errors || []).forEach((error) => {
     const code = error.code ? `[${error.code}] ` : '';
     const stage = error.stage ? ` (${error.stage})` : '';
-    items.push(`${langText('Structured error', '结构化错误')}${stage}: ${code}${error.message || ''}`);
+    items.push(`Structured error${stage}: ${code}${error.message || ''}`);
   });
   renderList('diagnostics', items, t('diagnosticsEmpty'));
 }
@@ -953,10 +953,10 @@ function dmetEvidenceValue(value) {
 }
 
 function dmetEvidenceStatus(values) {
-  if (values.some((value) => value === false)) return langText('Not converged', '未收敛');
-  if (!values.length || values.every((value) => value !== true)) return langText('Not recorded', '未记录');
+  if (values.some((value) => value === false)) return 'Not converged';
+  if (!values.length || values.every((value) => value !== true)) return 'Not recorded';
   return values.every((value) => value === true)
-    ? langText('Converged', '已收敛') : langText('Incomplete evidence', '证据不完整');
+    ? 'Converged' : 'Incomplete evidence';
 }
 
 function normalizeDmetSolverEvidence(dmet) {
@@ -1043,7 +1043,7 @@ function dmetCheckStatus(check) {
 }
 
 function appendDmetDiagnosticRows(dmet, appendRow) {
-  const missing = langText('Not recorded', '未记录');
+  const missing = 'Not recorded';
   const evidence = normalizeDmetSolverEvidence(dmet);
   appendRow('DMET provider', dmet.provider || (dmet.provenance || {}).provider || missing);
   appendRow('DMET impurity convergence', dmetEvidenceStatus(evidence.convergence));
@@ -1058,7 +1058,7 @@ function appendDmetDiagnosticRows(dmet, appendRow) {
     const betaCalls = evidence.scfCalls.filter((call) => Object.hasOwn(call, 'beta'));
     const betas = [...new Set(betaCalls.map((call) => betaLabel(call.beta)))];
     appendRow('CCSD impurity SCF β', betas.length
-      ? betas.join(', ') + (betaCalls.length < evidence.scfCalls.length ? ` (${langText('partial evidence', '部分证据')})` : '')
+      ? betas.join(', ') + (betaCalls.length < evidence.scfCalls.length ? ` (partial evidence)` : '')
       : missing);
     const scfStatus = evidence.scfCalls.map((call) => call.accepted ?? call.converged);
     evidence.calls.forEach((call) => {
@@ -1067,7 +1067,7 @@ function appendDmetDiagnosticRows(dmet, appendRow) {
     appendRow('CCSD preliminary SCF', dmetEvidenceStatus(scfStatus));
     const gradients = evidence.scfCalls.filter((call) => dmetFiniteNumber(call.gradient_norm) !== null);
     appendRow('CCSD unshifted SCF gradient', gradients.length
-      ? `${langText('max', '最大')} ${Math.max(...gradients.map((call) => call.gradient_norm)).toExponential(3)}; ${gradients.length}/${evidence.scfCalls.length} ${langText('SCF calls recorded', '次 SCF 有记录')}` : missing);
+      ? `max ${Math.max(...gradients.map((call) => call.gradient_norm)).toExponential(3)}; ${gradients.length}/${evidence.scfCalls.length} SCF calls recorded` : missing);
     const thresholds = [...new Set(gradients.map((call) => dmetFiniteNumber(call.gradient_tolerance)).filter((value) => value !== null))];
     appendRow('CCSD SCF gradient tolerance', thresholds.length ? thresholds.map((value) => value.toExponential(3)).join(', ') : null);
     const ratios = gradients.filter((call) => dmetFiniteNumber(call.gradient_tolerance) !== null && call.gradient_tolerance > 0)
@@ -1087,7 +1087,7 @@ function appendDmetDiagnosticRows(dmet, appendRow) {
     appendRow('DMRG energy convergence', dmetEvidenceStatus(summaries.map((item) => (item.convergence || {}).energy_converged)));
     appendRow('DMRG discarded-weight convergence', dmetEvidenceStatus(summaries.map((item) => (item.convergence || {}).discarded_weight_converged)));
     appendRow('DMRG final discarded weight', weights.length
-      ? `${Math.max(...weights).toExponential(3)} (${langText('worst reported solve', '已记录求解中的最大值')})` : missing);
+      ? `${Math.max(...weights).toExponential(3)} (worst reported solve)` : missing);
     const dimensions = summaries.map((item) => dmetFiniteNumber(((item.convergence || {}).adaptive_schedule || {}).final_bond_dimension)
       ?? dmetFiniteNumber((item.bond_dimension_plan || {}).effective_max_bond_dimension)).filter((value) => value !== null);
     appendRow('DMRG maximum bond dimension', dimensions.length ? Math.max(...dimensions) : missing);
@@ -1095,11 +1095,11 @@ function appendDmetDiagnosticRows(dmet, appendRow) {
     const continued = restartKnown.filter((call) => call.restart_applied).length;
     const complete = evidence.callCount !== null && restartKnown.length === evidence.callCount;
     appendRow('DMRG MPS continuations', complete ? continued
-      : (restartKnown.length ? `${continued} (${restartKnown.length}/${evidence.callCount ?? '?'} ${langText('calls recorded', '次调用有记录')})` : missing));
+      : (restartKnown.length ? `${continued} (${restartKnown.length}/${evidence.callCount ?? '?'} calls recorded)` : missing));
   }
   const muText = (value, infinite = false) => {
     const one = (item) => dmetFiniteNumber(item) !== null ? String(item)
-      : (item === null && infinite ? langText('empty/full-sector limit', '空/满填充极限') : missing);
+      : (item === null && infinite ? 'empty/full-sector limit' : missing);
     return Array.isArray(value) ? value.map(one).join(', ') : one(value);
   };
   if (Object.hasOwn(dmet, 'chemical_potential')) {
@@ -1114,7 +1114,7 @@ function appendDmetDiagnosticRows(dmet, appendRow) {
   const required = checks.filter((check) => check && check.required !== false);
   const failed = required.filter((check) => dmetCheckStatus(check) !== 'passed');
   appendRow('DMET scientific checks', required.length
-    ? `${required.length - failed.length}/${required.length} ${langText('required checks passed', '项必要检查通过')}` : missing);
+    ? `${required.length - failed.length}/${required.length} required checks passed` : missing);
   const labels = {dmet_energy_change: 'Energy change', dmet_mean_field_density_change: 'Mean-field density change',
     dmet_all_impurity_calls_converged: 'Impurity solver convergence', dmet_spin_particle_error: 'Particle count',
     dmet_spin_rdm2_contractions: '2RDM consistency', dmet_physical_energy_reconstruction: 'Energy accounting'};
@@ -1123,14 +1123,14 @@ function appendDmetDiagnosticRows(dmet, appendRow) {
     const relations = {absolute_less_than: '|value| <', less_than: '<', less_than_or_equal: '≤', greater_than_or_equal: '≥', equal: '='};
     const bound = check.operator === 'equal' ? check.expected : check.limit;
     const comparison = Object.hasOwn(relations, check.operator)
-      ? `; ${langText('requires', '要求')} ${relations[check.operator]} ${bound == null ? missing : String(bound)}` : '';
+      ? `; requires ${relations[check.operator]} ${bound == null ? missing : String(bound)}` : '';
     const invalid = dmetCheckStatus(check) === 'invalid' && check.observed != null
-      ? `${check.message || langText('invalid evidence', '无效证据')}; ` : '';
+      ? `${check.message || 'invalid evidence'}; ` : '';
     return `${name}: ${invalid}${check.observed == null ? missing : dmetEvidenceValue(check.observed)}${comparison}`;
   };
   const failures = failed.map(explain);
   evidence.calls.forEach((call) => {
-    if (call.error) failures.push(`${call.fragment_id != null ? `${call.fragment_id}, ` : ''}${langText('solve', '求解')} ${call.call ?? '?'}: ${call.error}`);
+    if (call.error) failures.push(`${call.fragment_id != null ? `${call.fragment_id}, ` : ''}solve ${call.call ?? '?'}: ${call.error}`);
   });
   if (dmet.message) failures.push(dmet.message);
   appendRow('DMET failed / missing evidence', [...new Set(failures)].join('; ') || null);
@@ -1185,15 +1185,15 @@ function renderSummary(payload) {
   }
   if (taskType === 'model_hamiltonian') {
     const results = payload.structured_results || {};
-    appendRow(langText('Task type', '任务类型'), langText('Model Hamiltonian', '模型哈密顿量'));
-    appendRow(langText('Model', '模型'), results.model || modelHamiltonian.model);
-    appendRow(langText('Representation', '表示'), results.representation);
+    appendRow('Task type', 'Model Hamiltonian');
+    appendRow('Model', results.model || modelHamiltonian.model);
+    appendRow('Representation', results.representation);
     if (modelHamiltonian.input_file) {
       const baseWorkDir = payload.work_dir || effectiveWorkDir();
-      appendRow(langText('Input file', '输入文件'), pathRelativeToWorkDir(modelHamiltonian.input_file, baseWorkDir));
+      appendRow('Input file', pathRelativeToWorkDir(modelHamiltonian.input_file, baseWorkDir));
     }
     if (solver.name) {
-      appendRow(langText('Solver', '求解器'), String(solver.name).toUpperCase());
+      appendRow('Solver', String(solver.name).toUpperCase());
     }
     if (results.norb !== null && typeof results.norb !== 'undefined') {
       appendRow('norb', results.norb);
@@ -1201,34 +1201,34 @@ function renderSummary(payload) {
     if (results.nelec !== null && typeof results.nelec !== 'undefined') {
       appendRow('nelec', formatTupleValue(results.nelec));
     }
-    appendRow(langText('Electrons per cell', '每原胞电子数'), results.electrons_per_cell);
-    appendRow(langText('Filling per orbital', '每轨道填充度'), results.filling);
+    appendRow('Electrons per cell', results.electrons_per_cell);
+    appendRow('Filling per orbital', results.filling);
     appendRow('k-mesh', Array.isArray(results.kmesh) ? results.kmesh.join(' x ') : results.kmesh);
-    appendRow(langText('k-points', 'k 点数'), results.kpoint_count);
+    appendRow('k-points', results.kpoint_count);
     if (results.band_gap !== null && typeof results.band_gap !== 'undefined') {
-      appendRow(langText('Band gap', '能带带隙'), `${results.band_gap} ${results.energy_unit || 'a.u.'}`);
+      appendRow('Band gap', `${results.band_gap} ${results.energy_unit || 'a.u.'}`);
     }
     if (results.direct_gap !== null && typeof results.direct_gap !== 'undefined') {
-      appendRow(langText('Direct gap', '直接带隙'), `${results.direct_gap} ${results.energy_unit || 'a.u.'}`);
+      appendRow('Direct gap', `${results.direct_gap} ${results.energy_unit || 'a.u.'}`);
     }
     if (results.fermi_energy !== null && typeof results.fermi_energy !== 'undefined') {
-      appendRow(langText('Fermi energy', '费米能'), `${results.fermi_energy} ${results.energy_unit || 'a.u.'}`);
+      appendRow('Fermi energy', `${results.fermi_energy} ${results.energy_unit || 'a.u.'}`);
     }
     if (results.bandwidth !== null && typeof results.bandwidth !== 'undefined') {
-      appendRow(langText('Bandwidth', '带宽'), `${results.bandwidth} ${results.energy_unit || 'a.u.'}`);
+      appendRow('Bandwidth', `${results.bandwidth} ${results.energy_unit || 'a.u.'}`);
     }
     if (results.is_metal !== null && typeof results.is_metal !== 'undefined') {
-      appendRow(langText('Metallic', '金属性'), results.is_metal ? langText('yes', '是') : langText('no', '否'));
+      appendRow('Metallic', results.is_metal ? 'yes' : 'no');
     }
     const interactionTreatment = results.interaction_treatment;
     if (interactionTreatment && interactionTreatment.status === 'recorded_not_applied') {
-      appendRow(langText('Interaction treatment', '相互作用处理'), langText('U/V recorded, not applied by tight binding', 'U/V 已记录，但未进入紧束缚求解'));
+      appendRow('Interaction treatment', 'U/V recorded, not applied by tight binding');
     }
     if (results.site_count !== null && typeof results.site_count !== 'undefined') {
-      appendRow(langText('Sites', '格点数'), results.site_count);
+      appendRow('Sites', results.site_count);
     }
     if (results.bond_count !== null && typeof results.bond_count !== 'undefined') {
-      appendRow(langText('Bonds', '键数'), results.bond_count);
+      appendRow('Bonds', results.bond_count);
     }
     appendPreparationMetaRows();
   }
@@ -1250,132 +1250,132 @@ function renderSummary(payload) {
     const smearing = results.smearing && typeof results.smearing === 'object'
       ? results.smearing
       : (numerics.smearing || {});
-    appendRow(langText('Task type', '任务类型'), langText('Periodic electronic structure', '周期电子结构'));
-    appendRow(langText('Formula', '化学式'), structure.formula);
-    appendRow(langText('Atoms per cell', '每晶胞原子数'), structure.atom_count);
+    appendRow('Task type', 'Periodic electronic structure');
+    appendRow('Formula', structure.formula);
+    appendRow('Atoms per cell', structure.atom_count);
     if (structure.cell_role === 'seekpath_standardized_primitive') {
       appendRow(
-        langText('Calculation cell', '计算晶胞'),
-        langText('SeeK-path standardized primitive cell', 'SeeK-path 标准原胞')
+        'Calculation cell',
+        'SeeK-path standardized primitive cell'
       );
       appendRow(
-        langText('Input / primitive atoms', '输入/标准原胞原子数'),
+        'Input / primitive atoms',
         `${standardization.input_atom_count ?? ''} / ${standardization.primitive_atom_count ?? structure.atom_count ?? ''}`
       );
       if (standardization.volume_original_wrt_primitive !== null
           && typeof standardization.volume_original_wrt_primitive !== 'undefined') {
         appendRow(
-          langText('Input / primitive volume', '输入/标准原胞体积比'),
+          'Input / primitive volume',
           Number(standardization.volume_original_wrt_primitive).toFixed(4)
         );
       }
       appendRow(
-        langText('SeeK-path convention', 'SeeK-path 约定'),
+        'SeeK-path convention',
         `${standardization.recipe || 'hpkot'} / symprec=${standardization.symprec_angstrom ?? ''} Angstrom`
       );
     }
     if (structure.source_site_count !== null && typeof structure.source_site_count !== 'undefined') {
-      appendRow(langText('Source sites', '输入独立位点数'), structure.source_site_count);
+      appendRow('Source sites', structure.source_site_count);
     }
     if (structure.space_group_symbol || structure.space_group_number) {
       appendRow(
         structure.cell_role === 'seekpath_standardized_primitive'
-          ? langText('Effective space group', '实际空间群')
-          : langText('Source space group', '输入空间群'),
+          ? 'Effective space group'
+          : 'Source space group',
         `${structure.space_group_symbol || ''}${structure.space_group_number ? ` (#${structure.space_group_number})` : ''}`.trim()
       );
     }
     appendRow(
-      langText('Normalized symmetry', '规范化对称性'),
-      structure.symmetry_expanded ? langText('Expanded to P1', '已展开为 P1') : 'P1'
+      'Normalized symmetry',
+      structure.symmetry_expanded ? 'Expanded to P1' : 'P1'
     );
-    appendRow(langText('Structure format', '结构格式'), String(periodic.structure_format || structure.source_format || '').toUpperCase());
+    appendRow('Structure format', String(periodic.structure_format || structure.source_format || '').toUpperCase());
     appendRow(
-      langText('Lattice lengths', '晶格长度'),
+      'Lattice lengths',
       structure.lattice_lengths_angstrom ? `${formatPeriodicNumberList(structure.lattice_lengths_angstrom)} Angstrom` : null
     );
     appendRow(
-      langText('Cell volume', '晶胞体积'),
+      'Cell volume',
       typeof structure.cell_volume_angstrom3 !== 'undefined'
         ? `${Number(structure.cell_volume_angstrom3).toFixed(4)} Angstrom^3`
         : null
     );
-    appendRow(langText('Basis set', '基组'), results.basis || periodic.basis);
-    appendRow(langText('Pseudopotential', '赝势'), results.pseudo || periodic.pseudo);
+    appendRow('Basis set', results.basis || periodic.basis);
+    appendRow('Pseudopotential', results.pseudo || periodic.pseudo);
     if (method.name || results.method) {
       const methodName = String(method.name || results.method).toUpperCase();
       const methodXc = method.xc || results.xc;
-      appendRow(langText('Method', '方法'), methodXc ? `${methodName} / ${methodXc}` : methodName);
+      appendRow('Method', methodXc ? `${methodName} / ${methodXc}` : methodName);
     }
     const kmesh = results.kmesh || periodic.kmesh;
     appendRow('k-mesh', Array.isArray(kmesh) ? kmesh.join(' x ') : kmesh);
     appendRow(
-      langText('k-point scheme / shift', 'k 点方案 / 位移'),
+      'k-point scheme / shift',
       `${results.kpoint_scheme || kpoints.scheme || periodic.kpoint_scheme || ''} / ${formatPeriodicNumberList(results.kpoint_shift || kpoints.shift_mesh_steps || periodic.kpoint_shift, 3)}`
     );
-    appendRow(langText('k-points', 'k 点数'), results.kpoint_count);
+    appendRow('k-points', results.kpoint_count);
     if (typeof numerics.precision !== 'undefined') {
-      appendRow(langText('Integral precision', '积分精度'), numerics.precision);
+      appendRow('Integral precision', numerics.precision);
     }
     if (Array.isArray(numerics.fft_mesh)) {
       appendRow(
-        langText('Effective FFT mesh', '实际 FFT 网格'),
+        'Effective FFT mesh',
         `${numerics.fft_mesh.join(' x ')} (${numerics.fft_mesh_source || 'automatic'})`
       );
     }
     if (densityFitting.method) {
       appendRow(
-        langText('Density fitting', '密度拟合'),
+        'Density fitting',
         `${String(densityFitting.method).toUpperCase()}${densityFitting.auxbasis ? ` / ${densityFitting.auxbasis}` : ''}`
       );
     }
     if (numerics.exxdiv) {
-      appendRow(langText('Exact-exchange divergence', '精确交换发散处理'), numerics.exxdiv);
+      appendRow('Exact-exchange divergence', numerics.exxdiv);
     }
     if (smearing.method && smearing.method !== 'none') {
       appendRow(
-        langText('Occupation smearing', '占据展宽'),
-        `${smearing.method} / sigma=${smearing.sigma} Ha${smearing.fix_spin ? langText(' / fixed spin', ' / 固定自旋') : ''}`
+        'Occupation smearing',
+        `${smearing.method} / sigma=${smearing.sigma} Ha${smearing.fix_spin ? ' / fixed spin' : ''}`
       );
       if (smearing.free_energy !== null && typeof smearing.free_energy !== 'undefined') {
-        appendRow(langText('Smearing free energy', '展宽自由能'), `${smearing.free_energy} Ha/cell`);
+        appendRow('Smearing free energy', `${smearing.free_energy} Ha/cell`);
       }
       if (smearing.zero_temperature_energy !== null && typeof smearing.zero_temperature_energy !== 'undefined') {
-        appendRow(langText('Zero-temperature extrapolated energy', '零温外推能量'), `${smearing.zero_temperature_energy} Ha/cell`);
+        appendRow('Zero-temperature extrapolated energy', `${smearing.zero_temperature_energy} Ha/cell`);
       }
     }
     if (analysis.outputs && analysis.outputs.length) {
-      appendRow(langText('Analysis outputs', '分析输出'), analysis.outputs.join(', '));
+      appendRow('Analysis outputs', analysis.outputs.join(', '));
     }
-    appendRow(langText('Charge / Spin', '电荷 / 自旋'), `${system.charge ?? 0} / ${system.spin ?? 0}`);
+    appendRow('Charge / Spin', `${system.charge ?? 0} / ${system.spin ?? 0}`);
     if (results.reference) {
-      appendRow(langText('Reference', 'Reference'), String(results.reference).toUpperCase());
+      appendRow('Reference', String(results.reference).toUpperCase());
     } else if (typeof method.restricted === 'boolean') {
-      appendRow(langText('Reference', 'Reference'), method.restricted ? langText('Restricted', '限制性') : langText('Unrestricted', '非限制性'));
+      appendRow('Reference', method.restricted ? 'Restricted' : 'Unrestricted');
     }
     if (results.band_structure_status) {
       appendRow(
-        langText('Band structure', '能带结构'),
+        'Band structure',
         results.band_structure_status === 'completed'
-          ? `${results.band_path_mode || 'auto'} / ${results.band_path || ''} / ${results.band_path_point_count || 0} ${langText('points', '个点')}`
+          ? `${results.band_path_mode || 'auto'} / ${results.band_path || ''} / ${results.band_path_point_count || 0} points`
           : results.band_structure_status
       );
     }
   }
   if (taskType === 'molecular' && system.atom) {
-    appendRow(langText('System', '体系'), system.atom);
+    appendRow('System', system.atom);
   }
   if (taskType === 'molecular' && system.basis) {
-    appendRow(langText('Basis set', '基组'), system.basis);
+    appendRow('Basis set', system.basis);
   }
   if (taskType === 'molecular' && isActiveSpaceProbe) {
     const activeSpace = taskSpec.active_space || {};
-    appendRow(langText('Calculation role', '计算角色'), langText('Active-space probe', '活性空间探测'));
+    appendRow('Calculation role', 'Active-space probe');
     if (activeSpace.target_method) {
-      appendRow(langText('Target method', '目标方法'), String(activeSpace.target_method).toUpperCase());
+      appendRow('Target method', String(activeSpace.target_method).toUpperCase());
     }
     if (activeSpace.target_solver) {
-      appendRow(langText('Target solver', '目标求解器'), activeSpaceSolverLabel(activeSpace.target_solver));
+      appendRow('Target solver', activeSpaceSolverLabel(activeSpace.target_solver));
     }
   }
   if (taskType === 'molecular' && method.name) {
@@ -1384,19 +1384,19 @@ function renderSummary(payload) {
       methodLabel += ` / ${method.xc}`;
     }
     appendRow(
-      isActiveSpaceProbe ? langText('Probe method', '探测方法') : langText('Method', '方法'),
+      isActiveSpaceProbe ? 'Probe method' : 'Method',
       methodLabel
     );
   }
   if (taskType === 'molecular' && (resultsSolverName(payload.structured_results) || solver.name)
       && (method.name === 'casci' || method.name === 'casscf')) {
     appendRow(
-      langText('Solver', '求解器'),
+      'Solver',
       activeSpaceSolverLabel(resultsSolverName(payload.structured_results) || solver.name)
     );
   }
   if (taskType === 'molecular' && analysis.outputs && analysis.outputs.length) {
-    appendRow(langText('Analysis outputs', '分析输出'), analysis.outputs.join(', '));
+    appendRow('Analysis outputs', analysis.outputs.join(', '));
   }
   if (taskType === 'molecular' && payload.structured_results
       && payload.structured_results.scf_algorithm
@@ -1404,7 +1404,7 @@ function renderSummary(payload) {
     appendRow('SCF algorithm', String(payload.structured_results.scf_algorithm).toUpperCase());
   }
   if (taskType === 'molecular' && (typeof system.charge !== 'undefined' || typeof system.spin !== 'undefined')) {
-    appendRow(langText('Charge / Spin', '电荷 / 自旋'), `${system.charge ?? 0} / ${system.spin ?? 0}`);
+    appendRow('Charge / Spin', `${system.charge ?? 0} / ${system.spin ?? 0}`);
   }
   if (taskType === 'molecular' && (method.name === 'casci' || method.name === 'casscf')) {
     const molecularResults = payload.structured_results || {};
@@ -1418,19 +1418,19 @@ function renderSummary(payload) {
       `${String(casReference).toUpperCase()}${molecularResults.cas_spin_adapted === false ? '' : ' (spin-adapted)'}`
     );
   } else if (taskType === 'molecular' && typeof method.restricted === 'boolean') {
-    appendRow(langText('Reference', 'Reference'), method.restricted ? langText('Restricted', '限制性') : langText('Unrestricted', '非限制性'));
+    appendRow('Reference', method.restricted ? 'Restricted' : 'Unrestricted');
   }
   if (payload.structured_results
       && payload.structured_results.energy !== undefined
       && payload.structured_results.energy !== null) {
     const energyUnit = payload.structured_results.energy_unit || (taskType === 'model_hamiltonian' ? 'a.u.' : 'Ha');
     const energyLabel = taskType === 'periodic'
-      ? langText('Energy per cell', '每晶胞总能')
+      ? 'Energy per cell'
       : payload.structured_results.energy_kind === 'noninteracting_band_energy_per_cell'
-      ? langText('Band energy per cell', '每原胞能带能量')
+      ? 'Band energy per cell'
       : payload.structured_results.energy_kind === 'cas_energy'
-      ? langText('CAS energy', 'CAS 能量')
-      : langText('Total energy', '总能');
+      ? 'CAS energy'
+      : 'Total energy';
     appendRow(energyLabel, `${payload.structured_results.energy} ${energyUnit}`);
   }
   if (taskType === 'model_hamiltonian' && payload.structured_results) {
@@ -1735,16 +1735,18 @@ function renderSummary(payload) {
   }
   if (payload.structured_results && payload.structured_results.post_cas_results && payload.structured_results.post_cas_results.sc_nevpt2) {
     const scNevpt2 = payload.structured_results.post_cas_results.sc_nevpt2;
-    if (scNevpt2.correction_energy !== null && typeof scNevpt2.correction_energy !== 'undefined') {
+    if (scNevpt2.status === 'skipped') {
+      appendRow('SC-NEVPT2 correction', scNevpt2.reason ? `Skipped. ${scNevpt2.reason}` : 'Skipped');
+    } else if (scNevpt2.correction_energy !== null && typeof scNevpt2.correction_energy !== 'undefined') {
       appendRow('SC-NEVPT2 correction', `${scNevpt2.correction_energy} Ha`);
     }
   }
   if (payload.structured_results && payload.structured_results.final_method) {
-    appendRow(langText('Final method', '最终方法'), payload.structured_results.final_method);
+    appendRow('Final method', payload.structured_results.final_method);
   }
   if (payload.structured_results && payload.structured_results.final_energy !== null && typeof payload.structured_results.final_energy !== 'undefined') {
     const finalEnergyUnit = payload.structured_results.energy_unit || 'Ha';
-    appendRow(langText('Final energy', '最终能量'), `${payload.structured_results.final_energy} ${finalEnergyUnit}`);
+    appendRow('Final energy', `${payload.structured_results.final_energy} ${finalEnergyUnit}`);
   }
   if (payload.structured_results && payload.structured_results.converged !== undefined) {
     const hasDmftResult = taskType === 'periodic'
@@ -1757,80 +1759,80 @@ function renderSummary(payload) {
     const isMolecularCas = taskType === 'molecular'
       && (method.name === 'casci' || method.name === 'casscf');
     const convergenceLabel = taskType === 'model_hamiltonian'
-      ? langText('Solver converged', '求解器收敛')
+      ? 'Solver converged'
       : (isMolecularCas
-        ? `${String(method.name).toUpperCase()} ${langText('converged', '收敛')}`
-        : ((hasDmftResult || hasGwResult || hasPeriodicDmet) ? null : `SCF ${langText('converged', '收敛')}`));
+        ? `${String(method.name).toUpperCase()} converged`
+        : ((hasDmftResult || hasGwResult || hasPeriodicDmet) ? null : `SCF converged`));
     if (convergenceLabel) {
-      appendRow(convergenceLabel, payload.structured_results.converged ? langText('yes', '是') : langText('no', '否'));
+      appendRow(convergenceLabel, payload.structured_results.converged ? 'yes' : 'no');
     }
     if (isMolecularCas && payload.structured_results.reference_converged !== undefined) {
       const warningOnly = payload.structured_results.reference_status
         && payload.structured_results.reference_status.affects_task_status === false
         && payload.structured_results.reference_converged === false;
       appendRow(
-        langText('Initial reference converged', '初始参考态收敛'),
-        `${payload.structured_results.reference_converged ? langText('yes', '是') : langText('no', '否')}${warningOnly ? langText(' (warning only)', '（仅警告）') : ''}`
+        'Initial reference converged',
+        `${payload.structured_results.reference_converged ? 'yes' : 'no'}${warningOnly ? ' (warning only)' : ''}`
       );
     }
   }
   if (taskType === 'model_hamiltonian' && payload.structured_results && payload.structured_results.reference_converged !== undefined && payload.structured_results.reference_converged !== null) {
-    appendRow(langText('Reference SCF converged', '参考 SCF 收敛'), payload.structured_results.reference_converged ? langText('yes', '是') : langText('no', '否'));
+    appendRow('Reference SCF converged', payload.structured_results.reference_converged ? 'yes' : 'no');
   }
   const displayedGap = payload.structured_results
     ? (taskType === 'periodic' ? payload.structured_results.band_gap : payload.structured_results.gap)
     : null;
   if (displayedGap !== undefined && displayedGap !== null) {
     const gapLabel = taskType === 'periodic'
-      ? langText('Mean-field band gap', '平均场带隙')
-      : langText('Gap', '能隙');
+      ? 'Mean-field band gap'
+      : 'Gap';
     appendRow(gapLabel, `${displayedGap} Ha`);
   }
   if (taskType === 'periodic' && payload.structured_results) {
     const results = payload.structured_results;
     if (results.direct_gap !== undefined && results.direct_gap !== null) {
-      appendRow(langText('Direct band gap', '直接带隙'), `${results.direct_gap} Ha`);
+      appendRow('Direct band gap', `${results.direct_gap} Ha`);
     }
     if (results.gap_type) {
-      appendRow(langText('Gap character', '带隙类型'), results.gap_type);
+      appendRow('Gap character', results.gap_type);
     }
     if (typeof results.is_metal === 'boolean') {
-      appendRow(langText('Electronic character', '电子结构类型'), results.is_metal
-        ? langText('metallic / fractionally occupied', '金属或存在分数占据')
-        : langText('insulating / semiconducting', '绝缘体或半导体'));
+      appendRow('Electronic character', results.is_metal
+        ? 'metallic / fractionally occupied'
+        : 'insulating / semiconducting');
     }
     if (results.valence_band_max !== undefined && results.valence_band_max !== null) {
-      appendRow(langText('Valence-band maximum', '价带顶'), `${results.valence_band_max} Ha`);
+      appendRow('Valence-band maximum', `${results.valence_band_max} Ha`);
     }
     if (results.conduction_band_min !== undefined && results.conduction_band_min !== null) {
-      appendRow(langText('Conduction-band minimum', '导带底'), `${results.conduction_band_min} Ha`);
+      appendRow('Conduction-band minimum', `${results.conduction_band_min} Ha`);
     }
   }
   if (taskType === 'periodic' && payload.structured_results && payload.structured_results.fermi_energy !== undefined && payload.structured_results.fermi_energy !== null) {
-    appendRow(langText('Fermi level', '费米能级'), `${payload.structured_results.fermi_energy} Ha`);
+    appendRow('Fermi level', `${payload.structured_results.fermi_energy} Ha`);
     const fermiBySpin = payload.structured_results.fermi_energy_by_spin;
     if (fermiBySpin && typeof fermiBySpin === 'object' && Object.keys(fermiBySpin).length > 1) {
       appendRow(
-        langText('Fermi level by spin', '分自旋费米能级'),
+        'Fermi level by spin',
         Object.entries(fermiBySpin).map(([spin, value]) => `${spin}=${value} Ha`).join(', ')
       );
     }
     appendRow(
-      langText('Fermi convention', '费米能级约定'),
+      'Fermi convention',
       payload.structured_results.fermi_energy_source === 'pyscf_get_fermi_smearing_chemical_potential'
-        ? langText('PySCF get_fermi; smearing chemical potential', 'PySCF get_fermi；展宽占据下的化学势')
+        ? 'PySCF get_fermi; smearing chemical potential'
         : payload.structured_results.fermi_energy_source === 'pyscf_get_fermi_vbm_convention'
-          ? langText('PySCF get_fermi; VBM for integer occupations', 'PySCF get_fermi；整数占据时取价带顶')
-          : langText('VBM fallback', '价带顶回退值')
+          ? 'PySCF get_fermi; VBM for integer occupations'
+          : 'VBM fallback'
     );
   }
   if (payload.structured_results && payload.structured_results.dipole) {
-    appendRow(langText('Dipole', '偶极矩'), payload.structured_results.dipole.join(', '));
+    appendRow('Dipole', payload.structured_results.dipole.join(', '));
   }
   if (payload.result_analysis) {
     notes.push(payload.result_analysis);
   }
-  renderTableWithNotes('summary', [langText('Item', '项目'), langText('Value', '数值')], rows, notes, t('summaryEmpty'), 'compact');
+  renderTableWithNotes('summary', ['Item', 'Value'], rows, notes, t('summaryEmpty'), 'compact');
   renderStrongCorrelationDiagnostics(payload.structured_results);
   renderActiveSpaceAudit(payload.structured_results);
   renderTargetedStateEnergies(payload.structured_results);
@@ -1887,10 +1889,10 @@ function renderPreparationState(payload) {
     appendRow(t('summaryPrecisionLabel'), payload.precision_note);
   }
   if (payload.approval && payload.approval.type === 'structure') {
-    appendRow(t('summaryApprovalPending'), langText('Pending', '待确认'));
+    appendRow(t('summaryApprovalPending'), 'Pending');
   }
   if (payload.clarification_questions && payload.clarification_questions.length) {
-    appendRow(t('summaryNeedsInput'), langText('Pending', '待补充'));
+    appendRow(t('summaryNeedsInput'), 'Pending');
   }
   renderTableWithNotes('summary', [t('summaryItemLabel'), t('summaryValueLabel')], summaryRows, [preparationNote], t('notExecutedYet'), 'compact');
   setPre('structured-results', JSON.stringify(payload.structured_request || {}, null, 2));

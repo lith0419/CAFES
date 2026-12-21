@@ -277,6 +277,7 @@ def inspect_execution(
                 result['pending_review'] = {
                     key: report['pending_review'][key]
                     for key in (
+                        'kind',
                         'action_id',
                         'status',
                         'can_run',

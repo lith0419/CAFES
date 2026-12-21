@@ -124,7 +124,7 @@ Schema:
 
 Rules:
 - Interpret default-setting or geometry-generation permission from the user's intent, including negation. Return the chosen basis and any proposed coordinates explicitly; the application will not infer them from keywords or summaries.
-- Clarification questions must be concise English shown directly to the user.
+- Write request summaries and other user-facing text in English. Clarification questions must be concise English shown directly to the user.
 - Do not ask separately about low-risk defaults such as unit, charge, spin, symmetry, restricted, max_cycle, conv_tol, or verbose when they can use ordinary defaults.
 - For MP2 active-space screening, unrestricted references are acceptable and often preferred for strong-correlation diagnostics; for final CASCI/CASSCF requests, leave restricted null/auto or set restricted=true unless the user explicitly requests unrestricted CAS or provides spin-resolved alpha/beta active orbitals.
 - Treat DMRG-CASCI and DMRG-CASSCF as composite requests: method is casci/casscf and solver.name is block2_dmrg. Never silently replace block2_dmrg with the default FCI active-space solver.
@@ -140,7 +140,8 @@ Rules:
 - Molecular dynamics requires an explicit profile: "qh9" uses the reference SCF tolerance 1e-13; "qh9_relaxed_scf" uses 1e-8. Match the user's requested accuracy. Clarify generic MD requests instead of assuming a QH9 profile. Sampling steps, stride and offset are explicit choices independent of the SCF profile.
 - outputs must be selected from supported_outputs in the user payload.
 - messages may contain only the most recent clarification turn, not the full chat history.
-- Prefer the provided task_spec_seed as the authoritative accumulated state when it already contains structured values.
+- Start from task_spec_seed. Apply the user's latest explicit corrections, including corrections in the same message. Return the revised fields explicitly and preserve unrelated settings.
+- Prepare one calculation. If the user requests multiple methods, functionals or bases for comparison, ask which one to prepare or suggest a Study. Include the relevant field in missing_fields and ask a clarification question. Never silently select one.
 - request_summary should be a short cumulative summary of the user's goal and constraints across turns.
 - request should keep the user's intent or extra preferences in concise form.
 '''.strip()
@@ -159,6 +160,7 @@ Rules:
 - `state_energies` and `excitation_energies` are result fields; the corresponding requestable output is `excited_states`.
 - `dmrg_spin_square` is a derived postprocessing metric; the requestable numerical output is `symmetry_analysis`.
 - Treat task_spec.solver as the executed solver. Do not report a conflicting solver copied from nested Model Hamiltonian input metadata.
+- For a DMET model task, `block2_dmrg` is a valid nested `solver.options.impurity_solver`; keep the top-level solver as `dmet` and do not advise moving the impurity solver to the top level.
 - Keep active-space probes separate from the approved CAS calculation. A probe's SCF status is evidence for ActiveSpaceAudit and is not the final CAS task status.
 - For CASSCF, `reference_converged=false` describes only the initial mean-field orbital guess when `reference_status.affects_task_status=false`. If CASSCF/DMRG and all targeted roots converged, treat the task as succeeded and mention the reference issue only as a limitation; do not ask for a rerun merely to clear that flag.
 - Ground your advice in the execution result provided. Do not invent chemistry facts.
@@ -181,7 +183,7 @@ Output requirements:
 - If the task failed or was blocked, clearly state what prevented a valid chemistry conclusion.
 - For an unavailable periodic basis or pseudopotential, mention only replacements explicitly listed by the backend as verified compatible for all structure elements. If none are listed, do not invent one.
 - Do not invent chemistry facts not supported by the execution result.
-- Respect registered output contracts appended by the runtime; registered result fields and artifact kinds are generated outputs.
+- Respect the relevant output contracts in the user payload; registered result fields and artifact kinds are generated outputs.
 - Distinguish requested low-energy FCI or DMRG roots from a complete many-body spectrum, and do not call a completed target-root calculation incomplete.
 - Refer to requestable capabilities rather than generated result fields. In particular, use `excited_states` and `symmetry_analysis`, not `state_energies`, `excitation_energies`, or `dmrg_spin_square`.
 - Keep active-space probe results separate from the approved CAS calculation. For CASSCF, an unconverged initial mean-field orbital guess is a limitation rather than a failed final result when `reference_status.affects_task_status=false` and the CASSCF/DMRG solver converged.

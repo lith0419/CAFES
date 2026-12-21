@@ -65,7 +65,7 @@ class SerializationSafetyTests(unittest.TestCase):
 
     def test_fingerprint_bytes_remain_compatible_for_saved_json(self):
         from computational_study_agent.grid.refinement import fingerprint as grid_fingerprint, canonical
-        value = {'unicode': '能量', 'values': [1, 1.5, True, None]}
+        value = {'unicode': 'ΔE', 'values': [1, 1.5, True, None]}
         expected = hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
         self.assertEqual(json_fingerprint(value), expected)
         grid_expected = hashlib.sha256(json.dumps(canonical(value), sort_keys=True, separators=(',', ':')).encode()).hexdigest()

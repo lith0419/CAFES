@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -117,25 +119,27 @@ class BackendWorkflowTests(unittest.TestCase):
         self.assertEqual(report['schema'], contracts.TASK_REPORT_SCHEMA)
         self.assertEqual(report['execution_status'], 'succeeded')
 
-    def test_execute_request_can_return_english_summary_and_questions(self):
-        report = backend_workflow.execute_request('{"method": "dft"}', channel='web', locale='en')['task_report']
+    def test_missing_geometry_blocks_execution_and_requests_clarification(self):
+        report = backend_workflow.execute_request('{"method": "dft"}', channel='web')['task_report']
 
         self.assertEqual(report['execution_status'], 'blocked')
         self.assertTrue(report['analysis_summary'].startswith('Task was not executed:'))
+        self.assertEqual(len(report['attempts']), 1)
+        self.assertEqual(report['attempts'][0]['stage'], 'validation')
+        self.assertIn('Missing molecular geometry', report['raw_stderr'])
         self.assertIn('Please provide the molecular structure', report['clarification_questions'][0])
         self.assertEqual(report['messages'][-1]['content'], report['analysis_summary'])
 
-    def test_execute_request_localizes_invalid_atom_type_in_english(self):
-        report = backend_workflow.execute_request('{"atom": ["C", 0, 0, 0], "basis": "sto-3g"}', channel='web', locale='en')['task_report']
+    def test_invalid_atom_type_explains_coordinate_format(self):
+        report = backend_workflow.execute_request('{"atom": ["C", 0, 0, 0], "basis": "sto-3g"}', channel='web')['task_report']
 
         self.assertEqual(report['execution_status'], 'blocked')
         self.assertIn('atom coordinates must be specified as strings', report['validation_errors'][0])
         self.assertIn('not as Python list/tuple', report['validation_errors'][0])
         self.assertTrue(report['analysis_summary'].startswith('Task was not executed:'))
-        self.assertNotIn('任务未执行', report['analysis_summary'])
 
     def test_execute_request_accepts_standard_xyz_header(self):
-        state = backend_state.default_state('hydrogen xyz header', channel='web', locale='en')
+        state = backend_state.default_state('hydrogen xyz header', channel='web')
         state['task_spec'] = {
             'atom': '2\nHydrogen\nH 0 0 0\nH 0 0 0.74',
             'basis': 'sto-3g',
@@ -149,7 +153,7 @@ class BackendWorkflowTests(unittest.TestCase):
 
     def test_molecular_default_outputs_include_homo_lumo_and_dipole(self):
         request = '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", "method": "hf"}'
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
         results = report['structured_results']
 
         self.assertEqual(report['execution_status'], 'succeeded')
@@ -185,7 +189,6 @@ class BackendWorkflowTests(unittest.TestCase):
         report = backend_workflow.execute_request(
             json.dumps(request),
             channel='test',
-            locale='en',
         )['task_report']
 
         self.assertEqual(report['execution_status'], 'succeeded')
@@ -335,7 +338,6 @@ class BackendWorkflowTests(unittest.TestCase):
             source = backend_workflow.execute_request(
                 json.dumps(source_request),
                 channel='test',
-                locale='en',
                 work_dir=tmpdir,
                 run_id='one-particle-source',
             )['task_report']
@@ -356,7 +358,6 @@ class BackendWorkflowTests(unittest.TestCase):
             restarted = backend_workflow.execute_request(
                 json.dumps(restart_request),
                 channel='test',
-                locale='en',
                 work_dir=tmpdir,
                 run_id='one-particle-restart',
             )['task_report']
@@ -378,7 +379,7 @@ class BackendWorkflowTests(unittest.TestCase):
                     '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", '
                     '"method": "%s", "outputs": ["energy"]}'
                 ) % method_name
-                report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+                report = backend_workflow.execute_request(request, channel='test')['task_report']
 
                 self.assertEqual(report['execution_status'], 'succeeded')
                 self.assertEqual(report['structured_results']['method'], method_name)
@@ -399,7 +400,7 @@ class BackendWorkflowTests(unittest.TestCase):
             'outputs': ['energy', 'excited_states'],
         })
 
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'succeeded')
         results = report['structured_results']
@@ -419,7 +420,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"method": "cisd", "outputs": ["energy"]}'
         )
 
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'blocked')
         self.assertTrue(any('Unsupported method "cisd"' in item for item in report['validation_errors']))
@@ -430,7 +431,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", '
             '"method": "mp2", "xc": "", "outputs": ["energy"]}'
         )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'succeeded')
         self.assertFalse(any('xc' in message.lower() for message in report.get('validation_errors', [])))
@@ -442,7 +443,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"method": "hf", "density_fitting": {"enabled": true, "auxbasis": null, "apply_to": "scf"}, '
             '"outputs": ["energy"]}'
         )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'succeeded')
         self.assertEqual(report['structured_results']['density_fitting']['enabled'], True)
@@ -458,32 +459,30 @@ class BackendWorkflowTests(unittest.TestCase):
         })
         script = backend_execution.generate_input_script(task_spec)
 
-        self.assertIn('from pyscf_agent.backend.execution import _run_pyscf_task', script)
-        self.assertIn('task_spec = task_spec_from_dict', script)
-        self.assertIn("'density_fitting'", script)
-        self.assertIn('def2-svp-jkfit', script)
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, PYSCF_AGENT_RUNS_DIR=root), \
+                mock.patch.object(backend_execution, '_run_pyscf_task', return_value={'energy': -1.0}) as run, \
+                contextlib.redirect_stdout(output):
+            exec(compile(script, '<exported-input>', 'exec'), {})
+            result = json.loads(output.getvalue())
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0].density_fitting, task_spec.density_fitting)
+            self.assertEqual(run.call_args.kwargs['execution_directory'], backend_execution.get_run_dir(result))
 
-    def test_density_fitting_auxbasis_must_match_basis(self):
-        request = (
-            '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", '
-            '"method": "hf", "density_fitting": {"enabled": true, "auxbasis": "cc-pvdz-jkfit", "apply_to": "scf"}, '
-            '"outputs": ["energy"]}'
-        )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
-
-        self.assertEqual(report['execution_status'], 'blocked')
-        self.assertTrue(any('not recommended for basis sto-3g' in item for item in report['validation_errors']))
-
-    def test_density_fitting_auxbasis_must_be_registered(self):
-        request = (
-            '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", '
-            '"method": "hf", "density_fitting": {"enabled": true, "auxbasis": "cc-pvdz-ri", "apply_to": "scf"}, '
-            '"outputs": ["energy"]}'
-        )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
-
-        self.assertEqual(report['execution_status'], 'blocked')
-        self.assertTrue(any('Unsupported density fitting auxbasis' in item for item in report['validation_errors']))
+    def test_density_fitting_rejects_invalid_auxiliary_basis(self):
+        for auxiliary, reason in (
+            ('cc-pvdz-jkfit', 'not recommended for basis sto-3g'),
+            ('cc-pvdz-ri', 'Unsupported density fitting auxbasis'),
+        ):
+            with self.subTest(auxiliary=auxiliary):
+                request = json.dumps({
+                    'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g', 'method': 'hf',
+                    'density_fitting': {'enabled': True, 'auxbasis': auxiliary, 'apply_to': 'scf'},
+                    'outputs': ['energy'],
+                })
+                report = backend_workflow.execute_request(request, channel='test')['task_report']
+                self.assertEqual(report['execution_status'], 'blocked')
+                self.assertTrue(any(reason in item for item in report['validation_errors']))
 
     def test_density_fitting_request_text_is_parsed(self):
         parsed = backend_parsing.parse_user_request('calculate H2 HF/STO-3G with density fitting')
@@ -491,7 +490,7 @@ class BackendWorkflowTests(unittest.TestCase):
         self.assertTrue(parsed['density_fitting'])
 
     def test_molecular_dynamics_request_text_selects_trajectory_job(self):
-        parsed = backend_parsing.parse_user_request('对这个分子做 QH9 分子动力学')
+        parsed = backend_parsing.parse_user_request('Run QH9 molecular dynamics on this molecule')
 
         self.assertEqual(parsed['job'], 'molecular_dynamics')
         self.assertEqual(parsed['outputs'], ['trajectory'])
@@ -530,15 +529,11 @@ class BackendWorkflowTests(unittest.TestCase):
                 parsed = backend_parsing.parse_user_request(text)
                 self.assertEqual(parsed.get('basis'), expected_basis)
 
-    def test_ccsd_t_text_is_parsed_as_perturbative_triples(self):
-        parsed = backend_parsing.parse_user_request('calculate H2 with CCSD(T) sto-3g')
-
-        self.assertEqual(parsed['method'], 'ccsd_t')
-
-    def test_ccsdt_text_keeps_conventional_ccsd_t_alias(self):
-        parsed = backend_parsing.parse_user_request('calculate H2 with CCSDT sto-3g')
-
-        self.assertEqual(parsed['method'], 'ccsd_t')
+    def test_perturbative_triples_request_spellings(self):
+        for spelling in ('CCSD(T)', 'CCSDT'):
+            with self.subTest(spelling=spelling):
+                parsed = backend_parsing.parse_user_request(f'calculate H2 with {spelling} sto-3g')
+                self.assertEqual(parsed['method'], 'ccsd_t')
 
     def test_molecular_post_hf_methods_support_open_shell(self):
         for method_name in ('mp2', 'ccsd', 'fci'):
@@ -547,7 +542,7 @@ class BackendWorkflowTests(unittest.TestCase):
                     '{"atom": "H 0 0 0", "basis": "sto-3g", "spin": 1, '
                     '"method": "%s", "outputs": ["energy"]}'
                 ) % method_name
-                report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+                report = backend_workflow.execute_request(request, channel='test')['task_report']
 
                 self.assertEqual(report['execution_status'], 'succeeded')
                 self.assertEqual(report['structured_results']['method'], method_name)
@@ -563,7 +558,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"method": "hf", "outputs": ["energy"], '
             '"orbital_processing": {"enabled": true, "localization_method": "none", "use_natural_orbitals": true}}'
         )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'succeeded')
         self.assertEqual(report['structured_results']['method'], 'hf')
@@ -576,7 +571,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"method": "hf", "outputs": ["energy"], '
             '"orbital_processing": {"enabled": true, "localization_method": "boys", "use_natural_orbitals": false}}'
         )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'succeeded')
         orbital = report['structured_results']['orbital_processing']
@@ -593,7 +588,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"active_space": {"enabled": true, "selection_method": "manual", '
             '"ncas": 2, "nelecas": 2, "orbital_indices": [0, 1], "approved": false}}'
         )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'succeeded')
         self.assertNotIn('solver', report['task_spec'])
@@ -651,7 +646,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"target_method": "casscf", "target_solver": "block2_dmrg", "approved": false}}'
         )
 
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'succeeded')
         active_space = report['structured_results']['active_space']
@@ -680,7 +675,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"target_method": "casscf", "target_solver": "block2_dmrg", "approved": false}}'
         )
 
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'succeeded')
         active_space = report['structured_results']['active_space']
@@ -704,7 +699,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"workflow": {"module_config": {"molecular.active_space_audit": '
             '{"candidate_limit": 2, "require_approval": true}}}}'
         )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         audit = report['structured_results']['active_space']['audit']
         self.assertEqual(len(audit['candidate_active_spaces']), 2)
@@ -717,7 +712,7 @@ class BackendWorkflowTests(unittest.TestCase):
 
     def test_cas_methods_require_active_space_contract(self):
         request = '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", "method": "casci"}'
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'blocked')
         self.assertTrue(any('active_space.ncas' in message for message in report['validation_errors']))
@@ -731,7 +726,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"ncas": 2, "nelecas": 2, "orbital_indices": [0, 1], "approved": false}}'
         )
 
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'blocked')
         self.assertEqual(report['task_spec']['method']['name'], 'casscf')
@@ -753,7 +748,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"active_space": {"enabled": true, "selection_method": "manual", '
             '"ncas": 2, "nelecas": 2, "orbital_indices": [0, 1], "approved": true}}'
         )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'succeeded')
         self.assertEqual(report['structured_results']['method'], 'casci')
@@ -770,7 +765,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"active_space": {"enabled": true, "selection_method": "manual", '
             '"ncas": 1, "nelecas": [1, 0], "orbital_indices": [0], "approved": true}}'
         )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'succeeded')
         self.assertEqual(report['applied_defaults'][0]['field'], 'method.restricted')
@@ -793,7 +788,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"ncas": 2, "nelecas": 2, "orbital_indices": [0, 1], "approved": true}, '
             '"post_cas": {"sc_nevpt2": {"enabled": true, "root": 0, "density_fit": true}}}'
         )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'succeeded')
         structured_results = report['structured_results']
@@ -824,7 +819,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"ncas": 1, "nelecas": [1, 0], "orbital_indices": [0], "approved": true}, '
             '"post_cas": {"sc_nevpt2": {"enabled": true, "root": 0, "density_fit": true}}}'
         )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'blocked')
         self.assertTrue(any('unrestricted CAS is not supported' in message for message in report['validation_errors']))
@@ -837,7 +832,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"ncas": 2, "nelecas": 2, "orbital_indices": [0, 1], "approved": true}, '
             '"post_cas": {"sc_nevpt2": {"enabled": true, "root": 2, "density_fit": true}}}'
         )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'blocked')
         self.assertTrue(any('supports root=0 only' in message for message in report['validation_errors']))
@@ -851,7 +846,7 @@ class BackendWorkflowTests(unittest.TestCase):
                     '"active_space": {"enabled": true, "selection_method": "manual", '
                     '"ncas": 1, "nelecas": [1, 0], "orbital_indices": [0], "approved": true}}'
                 ) % method_name
-                report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+                report = backend_workflow.execute_request(request, channel='test')['task_report']
 
                 self.assertEqual(report['execution_status'], 'succeeded')
                 self.assertEqual(report['structured_results']['reference'], 'uhf')
@@ -874,7 +869,7 @@ class BackendWorkflowTests(unittest.TestCase):
                     '"ncas": 1, "nelecas": [1, 0], '
                     '"orbital_indices": {"alpha": [0], "beta": [0]}, "approved": true}}'
                 ) % method_name
-                report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+                report = backend_workflow.execute_request(request, channel='test')['task_report']
 
                 self.assertEqual(report['execution_status'], 'succeeded')
                 cas_result = report['structured_results']['cas_result']
@@ -892,7 +887,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"ncas": 1, "nelecas": [1, 0], '
             '"orbital_indices": {"alpha": [0], "beta": [0]}, "approved": true}}'
         )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'blocked')
         self.assertTrue(any('restricted=false' in message for message in report['validation_errors']))
@@ -905,7 +900,7 @@ class BackendWorkflowTests(unittest.TestCase):
             '"ncas": 1, "nelecas": [1, 0], '
             '"orbital_indices": "alpha:0; beta:0", "approved": true}}'
         )
-        report = backend_workflow.execute_request(request, channel='test', locale='en')['task_report']
+        report = backend_workflow.execute_request(request, channel='test')['task_report']
 
         self.assertEqual(report['execution_status'], 'succeeded')
         self.assertEqual(report['structured_results']['cas_result']['active_orbital_indices'], {'alpha': [0], 'beta': [0]})

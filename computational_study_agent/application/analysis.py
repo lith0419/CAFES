@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 from ..gates.presentation import build_report_workflow
+from ..adaptive.path_diagnostics import annotate_path_diagnostics
 from .types import StudyFeatureUnavailableError
 
 
@@ -196,9 +197,9 @@ def diagnose_results(
                 decision_key='entanglement_active_space_decisions',
                 mode='entanglement_active_space_review',
             )
-    report_payload['scan_path_diagnostics'] = copy.deepcopy(
-        analysis_package['scan_path_diagnostics']
-    )
+    report_payload = annotate_path_diagnostics(report_payload, analysis_package['scan_path_diagnostics'])
+    analysis_package['comparison_table'] = report_payload.get('comparison_table') or []
+    report_payload['workflow'] = copy.deepcopy(report_payload.get('adaptive', {}).get('workflow') or {})
     report_payload.setdefault('adaptive', {})['path_diagnostics'] = copy.deepcopy(
         analysis_package['scan_path_diagnostics']
     )
@@ -364,9 +365,6 @@ def _analyze_saved_results(
         kwargs[key] = review['analysis_approval']
     result = self.diagnose_results(
         report, plan=plan, locale=locale, resource_profile=resource_profile, **kwargs
-    )
-    result['report']['workflow'] = copy.deepcopy(
-        (result['report'].get('adaptive') or {}).get('workflow') or {}
     )
     if postprocess:
         result['postprocessing'] = self.run_postprocessing(result['report'])

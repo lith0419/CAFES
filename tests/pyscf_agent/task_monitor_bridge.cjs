@@ -57,7 +57,8 @@ async function main() {
   browser.nodes.auto.checked = false; browser.nodes.auto.events.change(); assert.equal(browser.timers.size, 0);
   browser.nodes.auto.checked = true; browser.nodes.auto.events.change();
   const failed = {...data(), status: {state: 'completed', terminal: true, report_available: true, task_status: 'failed'},
-    summary: {execution_status: 'failed', energy: null, errors: [{message: '<script>bad()</script>'}]},
+    summary: {execution_status: 'failed', energy: null, errors: [{message: '<script>bad()</script>'}],
+      converged: false, solver_converged: true, spin_state_status: 'mismatch', post_cas_status: {sc_nevpt2: 'skipped'}},
     solver_progress: {observed_sweep: {sweep_index: 8, bond_dimension: 2000},
       last_completed_sweep: {sweep_index: 7, bond_dimension: 2000, energy: -7, energy_change: 0, discarded_weight: 0},
       source: 'solver.log', logged_at: '2026-09-20T00:00:00Z', note: 'Last observed'},
@@ -69,8 +70,14 @@ async function main() {
   assert.equal(browser.nodes.logs.children[0].children[1].textContent, '<img onerror=bad()>');
   assert.equal(browser.nodes.delta.textContent, '0.000e+0');
   assert.equal(browser.nodes['result-energy'].textContent, '');
+  assert.match(browser.nodes['result-checks'].textContent, /Task converged: no.*Solver converged: yes.*Spin state: mismatch.*SC-NEVPT2: skipped/);
   assert.equal(browser.timers.size, 0);
+  browser.setNext({...data(), status: {state: 'completed', terminal: true, report_available: true},
+    summary: {execution_status: 'succeeded', energy: 0.1, method: 'casscf', energy_unit: 'Ha',
+      final_energy: 0, final_method: 'casscf+sc_nevpt2'}});
   await browser.nodes.refresh.events.click(); assert.equal(browser.requests.length, 4);
+  assert.equal(browser.nodes['result-energy'].textContent, 'Method: casscf+sc_nevpt2 · Final energy: 0 Ha');
+  assert.equal(browser.nodes['result-checks'].textContent, '');
   assert.equal(browser.timers.size, 0);
 
   const h = environment(true); await h.init();
@@ -100,7 +107,8 @@ async function main() {
   h.reply(h.sent.at(-1), {}); await open;
   h.emit({id: 100, method: 'ui/resource-teardown'});
   assert.equal(h.nodes.refresh.disabled, true); assert.equal(h.timers.size, 0);
-  const readonly = environment(true, data(), {}); await readonly.init();
+  const readonly = environment(true, {...data(), summary: {energy: -1.1, energy_unit: 'Ha'}}, {}); await readonly.init();
+  assert.equal(readonly.nodes['result-energy'].textContent, 'Reported task energy: -1.1 Ha');
   assert.equal(readonly.nodes.refresh.disabled, true); assert.equal(readonly.timers.size, 0);
   console.log('Task monitor: HTTP and MCP, active polling, terminal stop, hidden/pause, errors, no overlap, safe text, identity and teardown passed');
 }

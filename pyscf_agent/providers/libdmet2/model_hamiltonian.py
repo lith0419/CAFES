@@ -11,6 +11,8 @@ import itertools
 import copy
 from pathlib import Path
 
+from .. import close_temporary_scf_checkpoint
+
 
 def _translation_source(spec, configuration):
     """Add deterministic one-site cell metadata for legacy regular lattices."""
@@ -211,6 +213,7 @@ def build_model_bridge(spec, configuration, *, scratch_directory, reference_dens
                             spin=int(configuration.get('nalpha', 0) - configuration.get('nbeta', 0)),
                             h0=0., h1=bridge['hcore_k'], h2=bridge['h2'], verbose=0)
     mean_field.chkfile = str(Path(scratch_directory).resolve() / 'model-reference.h5')
+    close_temporary_scf_checkpoint(mean_field)
     vj, vk = mean_field.get_jk(dm_kpts=native_seed_k)
     vhf_k = vj - .5*vk if restricted else vj.sum(axis=0)[None] - vk
     baseline = np.asarray(latt.k2R(vhf_k)[None, 0] if restricted else latt.k2R(vhf_k)[:, 0]).real

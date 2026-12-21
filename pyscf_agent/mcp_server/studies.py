@@ -4,10 +4,21 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from mcp.server.mcpserver.exceptions import ResourceError
 from mcp.types import ToolAnnotations
+from pydantic import StrictBool
+
+
+_STUDY_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,119}')
+
+
+def _retry_preview(record):
+    """Expose the decision and its cost without the executable plan or internal guards."""
+    keys = ('action_id', 'kind', 'status', 'action', 'execution_case_ids', 'total_case_count',
+            'dependent_case_ids', 'changes', 'contexts', 'cost_estimate')
+    return {key: record[key] for key in keys if key in record}
 
 
 def register_studies(server, service, root, tool_errors, *, workbench=None):
@@ -15,8 +26,11 @@ def register_studies(server, service, root, tool_errors, *, workbench=None):
     writes = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
 
     def checked_id(study_id):
-        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,119}', study_id):
+        if not _STUDY_ID.fullmatch(study_id):
             raise ValueError('study_id must be 1-120 letters, digits, underscores or hyphens')
+        # The workbench can fall back to a legacy checkout. MCP has one configured root.
+        if not (root / study_id).is_dir():
+            raise FileNotFoundError('Study not found: ' + study_id)
         return study_id
 
     def uris(study_id):
@@ -29,6 +43,19 @@ def register_studies(server, service, root, tool_errors, *, workbench=None):
 
     from .study_view import register_study_view
     register_study_view(server, service, root, tool_errors, checked_id, workbench=workbench)
+
+    @server.tool(annotations=read_only)
+    @tool_errors
+    def list_studies(limit: int = 20, offset: int = 0) -> dict[str, Any]:
+        """Find saved Study IDs in this server's work directory, ordered by descending ID.
+
+        Returns saved status, not live scheduler state. Follow next_offset for more
+        results, then call get_study_status before resuming an existing Study.
+        """
+        page = service.list_studies_page(work_dir=str(root), limit=limit, offset=offset,
+                                         id_filter=_STUDY_ID.fullmatch)
+        fields = ('study_id', 'name', 'mode', 'status')
+        return {**page, 'studies': [{k: row[k] for k in fields if k in row} for row in page['studies']]}
 
     if workbench is not None:
         @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
@@ -65,15 +92,15 @@ def register_studies(server, service, root, tool_errors, *, workbench=None):
     def submit_study(study_id: str,
                      rerun_case_ids: Optional[list[str]] = None, rerun_statuses: Optional[list[str]] = None,
                      max_case_attempts: int = 2, resource_profile: Optional[str] = None,
-                     locale: str = 'en') -> dict[str, Any]:
+                     locale: Literal['en'] = 'en') -> dict[str, Any]:
         """Start the agent's complete Study workflow in the background and return immediately.
 
         The agent runs all static tasks, or its existing adaptive stages, until
         completion, required review or interruption. Do not submit one task at a
         time. Repeating while running returns the existing invocation. Reconnect
         with the same Study ID to inspect/collect. Explicit later starts use the
-        agent's existing resume/retry rules and approval gates. review_study
-        saves the chosen action in the agent; start it using the same Study ID.
+        agent's existing resume/retry rules and approval gates. For a prepared
+        retry action, use start_retry with its specific action ID.
         """
         checked_id(study_id)
         result = service.start_study(study_id, work_dir=str(root), locale=locale,
@@ -88,11 +115,30 @@ def register_studies(server, service, root, tool_errors, *, workbench=None):
 
         While the agent is running, wait for it to complete or request review.
         can_collect is false during orchestration. Scheduler and scientific
-        outcomes remain separate; read study_status and the full StudyReport.
+        outcomes remain separate. For pending_review.kind='retry_cases', check
+        the saved retry preview in the report before starting its action_id.
         """
         checked_id(study_id)
         service.load_study_preparation(study_id, work_dir=str(root))
         return {**service.inspect_execution(study_id, work_dir=str(root)), **uris(study_id)}
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True))
+    @tool_errors
+    def cancel_study(study_id: str, expected_started_at: Optional[str] = None) -> dict[str, Any]:
+        """Stop a local Study coordinator and all its active workers, preserving results and logs.
+
+        Check get_study_status first. Pass its agent.started_at as expected_started_at
+        to protect a later restart. Repeating a cancellation is safe for the same
+        invocation. A finished or unstarted Study returns not_running. If the
+        status is stop_incomplete, inspect errors and refresh before retrying.
+        Remote and Slurm Studies are unsupported.
+        """
+        checked_id(study_id)
+        if (root / study_id).is_symlink():
+            raise ValueError('Cannot cancel a Study through a directory alias')
+        service.load_study_preparation(study_id, work_dir=str(root))
+        result = service.stop_study(study_id, work_dir=str(root), expected_started_at=expected_started_at)
+        return {**result, **uris(study_id)}
 
     @server.tool(annotations=writes)
     @tool_errors
@@ -129,7 +175,7 @@ def register_studies(server, service, root, tool_errors, *, workbench=None):
     @server.tool(annotations=writes)
     @tool_errors
     def start_dmet_continuation(study_id: str, action_id: str, approve_cost: bool = False,
-                                locale: str = 'en') -> dict[str, Any]:
+                                locale: Literal['en'] = 'en') -> dict[str, Any]:
         """Start a prepared density-only sweep using the Study's existing retry runner.
 
         Repeated starts of the same action do not resubmit. Inspect and collect
@@ -143,7 +189,7 @@ def register_studies(server, service, root, tool_errors, *, workbench=None):
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
     @tool_errors
-    def collect_study(study_id: str, include_report: bool = False, locale: str = 'en') -> dict[str, Any]:
+    def collect_study(study_id: str, include_report: bool = False, locale: Literal['en'] = 'en') -> dict[str, Any]:
         """Read the agent's complete StudyReport, or recover existing runs after interruption.
 
         Does not launch another Study invocation. While the agent is running,
@@ -152,8 +198,18 @@ def register_studies(server, service, root, tool_errors, *, workbench=None):
         """
         checked_id(study_id)
         report = service.collect_saved_study(study_id, work_dir=str(root), locale=locale)
-        keys = ('study_id', 'status', 'summary', 'comparison_table', 'lifecycle', 'workflow', 'gate_decisions', 'artifacts', 'dataset_manifest', 'pending_review')
-        result = {'study_id': study_id, 'summary': {key: report[key] for key in keys if key in report}, **uris(study_id)}
+        keys = ('study_id', 'status', 'summary', 'comparison_table', 'lifecycle', 'workflow',
+                'gate_decisions', 'artifacts', 'dataset_manifest', 'pending_review')
+        summary = {key: report[key] for key in keys if key in report}
+        diagnostics = report.get('scan_path_diagnostics') or (report.get('adaptive') or {}).get('path_diagnostics')
+        if diagnostics:
+            summary['scan_path_diagnostics'] = {
+                key: diagnostics[key] for key in ('status', 'summary', 'sample_count') if key in diagnostics
+            }
+        pending = summary.get('pending_review') or {}
+        if pending.get('retry_action'):
+            summary['pending_review'] = {**pending, 'retry_action': _retry_preview(pending['retry_action'])}
+        result = {'study_id': study_id, 'summary': summary, **uris(study_id)}
         if include_report:
             result['report'] = report
         return result
@@ -165,21 +221,61 @@ def register_studies(server, service, root, tool_errors, *, workbench=None):
         """Save an existing review action on the Study; never execute calculations.
 
         Use displayed action IDs and case IDs. Approval actions require the user's
-        decision. The agent stores the reviewed plan and workflow. Call submit_study
-        with the Study ID to execute after can_run becomes true, even after reconnect.
+        decision. If retry_action is returned, check its scope and cost and use
+        start_retry with retry_action.action_id. For other reviews use submit_study
+        with the Study ID once can_run becomes true.
         """
         checked_id(study_id)
         result = service.review_study(study_id, action_id, work_dir=str(root), case_ids=case_ids,
                                       approval_token=approval_token, plan_kind=plan_kind)
-        return {'study_id': study_id, 'action_id': result['action_id'], 'message': result['message'],
-                'saved': True, 'can_run': result['can_run'],
-                'case_ids': result['case_ids'], 'workflow': result['workflow'], 'lifecycle': result['lifecycle'],
-                **uris(study_id)}
+        keys = ('action_id', 'message', 'can_run', 'case_ids', 'workflow', 'lifecycle', 'kind')
+        receipt = {key: result[key] for key in keys if key in result}
+        if result.get('retry_action'):
+            receipt['retry_action'] = _retry_preview(result['retry_action'])
+        return {'study_id': study_id, 'saved': True, **receipt, **uris(study_id)}
+
+    @server.tool(annotations=read_only)
+    @tool_errors
+    def get_retry_context(study_id: str) -> dict[str, Any]:
+        """Read the saved Study revision for prepare_retry after collecting results."""
+        return service.retry_context(checked_id(study_id), work_dir=str(root))
+
+    @server.tool(annotations=writes)
+    @tool_errors
+    def prepare_retry(study_id: str, base_study_fingerprint: str, case_ids: list[str],
+                      case_overrides: Optional[dict[str, dict[str, Any]]] = None,
+                      include_dependents: StrictBool = False, reason: str = '') -> dict[str, Any]:
+        """Save a selected-case retry preview without executing it.
+
+        Use the fingerprint from get_retry_context and nonempty saved case IDs.
+        Optional case_overrides maps selected IDs to request paths and values,
+        e.g. {"case-0001":{"runtime.max_cycle":100}}. Inspect execution_case_ids,
+        changes, dependencies and cost_estimate before calling start_retry.
+        """
+        action = {'study_id': checked_id(study_id), 'base_study_fingerprint': base_study_fingerprint,
+                  'case_ids': case_ids, 'case_overrides': case_overrides or {},
+                  'include_dependents': include_dependents, 'reason': reason}
+        record = service.prepare_retry(action, work_dir=str(root))
+        return {'study_id': study_id, **_retry_preview(record), **uris(study_id)}
+
+    @server.tool(annotations=writes)
+    @tool_errors
+    def start_retry(study_id: str, action_id: str, approve_cost: StrictBool = False,
+                    locale: Literal['en'] = 'en') -> dict[str, Any]:
+        """Start one saved retry using its preview ID, never the review command name.
+
+        Use prepare_retry.action_id or review_study's retry_action.action_id.
+        Set approve_cost only after approval of this estimate. Reusing a submitted
+        ID cannot launch another retry. Follow get_study_status and collect_study.
+        """
+        result = service.start_retry(checked_id(study_id), action_id, work_dir=str(root),
+                                     approve_cost=approve_cost, locale=locale)
+        return {**result, **uris(study_id)}
 
     @server.tool(annotations=writes)
     @tool_errors
     def analyze_study(study_id: str, postprocess: bool = False,
-                      include_report: bool = False, locale: str = 'en') -> dict[str, Any]:
+                      include_report: bool = False, locale: Literal['en'] = 'en') -> dict[str, Any]:
         """Ask the agent to diagnose saved results without an LLM or new calculations.
 
         Returns scientific diagnostics, continuation/review proposals and suggested

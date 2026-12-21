@@ -6,11 +6,17 @@ import copy
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 from pyscf_agent.paths import study_search_roots
-from ..gates.review_actions import apply_study_review_action
+from ..gates.review_actions import StudyReviewActionError, apply_study_review_action
+from ..reports import refresh_report_workflow
 from ..study_state import read_json
 from ..schema import StudyPlan
 from pyscf_agent.artifacts import default_artifact_repository
 
+
+_RETRY_ACTIONS = {
+    'increase_recovery_max_cycle', 'increase_dmet_iterations', 'try_fci_recovery',
+    'retry_dmet_without_impurity_diis', 'retry_total_spin',
+}
 
 
 def _study_directory(self, study_id: str, work_dir=None) -> Path:
@@ -43,6 +49,13 @@ def load_report(self, study_id: str, *, work_dir=None) -> Dict[str, Any]:
     )
     if report.get('study_id') != study_id:
         raise ValueError('Saved report belongs to a different Study')
+    # Older retries updated only the top-level queue. Repair the read-only
+    # projection without rewriting the saved report or its stage evidence.
+    previous = (report.get('adaptive') or {}).get('workflow') or {}
+    if (previous.get('stage') in ('recovery_review_required', 'plan_ready')
+            and report.get('workflow') and previous != report['workflow']
+            and not report.get('pending_review')):
+        refresh_report_workflow(report)
     return report
 
 
@@ -173,17 +186,39 @@ def list_studies(self, *, work_dir=None) -> List[Dict[str, Any]]:
     return self._list_studies_in_root(roots[0])
 
 
-def _list_studies_in_root(self, root: Path) -> List[Dict[str, Any]]:
-    root = root.resolve()
+def _study_directories(root: Path) -> List[Path]:
     if not root.is_dir():
         return []
+    return sorted(
+        (directory for directory in root.iterdir()
+         if any((directory / filename).is_file()
+                for filename in ('study-plan.json', 'adaptive-study-request.json'))),
+        key=lambda path: path.name, reverse=True,
+    )
+
+
+def list_studies_page(self, *, work_dir, limit=20, offset=0, id_filter=None) -> Dict[str, Any]:
+    """Read only the requested page of saved reports from one work directory."""
+    if not 1 <= limit <= 100 or offset < 0:
+        raise ValueError('limit must be 1-100 and offset must be nonnegative')
+    root = Path(work_dir).resolve()
+    directories = _study_directories(root)
+    if id_filter is not None:
+        directories = [path for path in directories if id_filter(path.name)]
+    end = offset + limit
+    return {
+        'studies': self._list_studies_in_root(root, directories=directories[offset:end]),
+        'total': len(directories),
+        'next_offset': end if end < len(directories) else None,
+    }
+
+
+def _list_studies_in_root(self, root: Path, *, directories=None) -> List[Dict[str, Any]]:
+    root = root.resolve()
+    if directories is None:
+        directories = _study_directories(root)
     entries = []
-    for directory in sorted(root.iterdir(), key=lambda path: path.name, reverse=True):
-        if not any(
-            (directory / filename).is_file()
-            for filename in ('study-plan.json', 'adaptive-study-request.json')
-        ):
-            continue
+    for directory in directories:
         try:
             saved = self.open_study(directory.name, work_dir=str(root))
             plan = saved.get('plan') or saved.get('initial_scan_plan') or {}
@@ -395,6 +430,20 @@ def review_study(
         )
 
 
+def _check_recovery_selection(state, action_id, case_ids):
+    """Recheck the displayed action against the latest saved evidence under the Study lock."""
+    from ..gates.presentation import build_report_workflow
+
+    workflow = build_report_workflow(copy.deepcopy(state))
+    selected = set(case_ids or ())
+    if not selected or not any(
+        action['id'] == action_id and selected.issubset(action.get('case_ids') or ())
+        for action in workflow['allowed_actions']
+    ):
+        raise StudyReviewActionError('This recovery action is unavailable for the selected cases. Refresh the Study.')
+    return workflow.get('active_plan_kind')
+
+
 def _review_saved_study(
     self, study_id, action_id, *, work_dir, case_ids, approval_token, plan_kind
 ):
@@ -421,6 +470,13 @@ def _review_saved_study(
             'lifecycle': copy.deepcopy((plan or {}).get('lifecycle') or {}),
         }
     previous_review = state.pop('pending_review', None) or {}
+    action_id = str(action_id or '').strip().lower()
+    recovery = action_id in _RETRY_ACTIONS or action_id in ('expand_active_space', 'promote_casscf_recovery')
+    if recovery:
+        # Explicit static reruns also exist outside a recovery queue.
+        if (action_id == 'retry_total_spin' or (state.get('adaptive') or {}).get('workflow')
+                or (state.get('workflow') or {}).get('stage') == 'recovery_review_required'):
+            plan_kind = _check_recovery_selection(state, action_id, case_ids) or plan_kind
     if (
         previous_review.get('plan')
         and previous_review['plan'].get('mode') != 'adaptive'
@@ -436,6 +492,12 @@ def _review_saved_study(
             from ..gates.review_actions import _PLAN_KEY_BY_KIND
 
             plan = adaptive.get(_PLAN_KEY_BY_KIND.get(plan_kind, 'refined_plan'))
+    if recovery and prepared.get('plan'):
+        # Expansion and promotion must start from the same current parameters
+        # as a retry. Approval still consumes the proposed active-space draft.
+        plan = prepared.get('plan')
+    elif action_id in _RETRY_ACTIONS:
+        raise StudyReviewActionError('Recovery requires an executed Study plan.')
     result = self.apply_review_action(
         action_id,
         study_state=state,
@@ -479,12 +541,11 @@ def _review_saved_study(
         adaptive_state['workflow'] = copy.deepcopy(result['workflow'])
         adaptive_state['refined_plan'] = copy.deepcopy(full_plan)
         adaptive_state['refined_plan'].pop('_review_kind', None)
-    if action_id in ('increase_recovery_max_cycle', 'increase_dmet_iterations',
-                     'try_fci_recovery', 'retry_dmet_without_impurity_diis'):
+    if action_id in _RETRY_ACTIONS:
         from .retries import _prepare_retry
         from ..retry import RetryAction, saved_revision
         # Existing structured recovery buttons use the same typed retry boundary.
-        source = {c['case_id']: c for c in self.load_plan(study_id, work_dir=work_dir)['cases']}
+        source = {c['case_id']: c for c in plan['cases']}
         overrides = {}
         for case in result['plan']['cases']:
             old = source[case['case_id']]['request']

@@ -22,9 +22,9 @@ INTENTS = {'new_study', 'modify_study', 'retry_cases', 'analyze'}
 def classify_goal(goal, *, http_post=None):
     # This common command is fully deterministic and works without an LLM.
     match = re.fullmatch(
-        r'\s*(?:retry|rerun|重试|重跑)\s+(case-[\w-]+)'
+        r'\s*(?:retry|rerun)\s+(case-[\w-]+)'
         r'(?:\s+(?:with\s+)?(max_iterations|max_cycle|impurity_scf_diis)'
-        r'\s*(?:=|to|改成|设为)?\s*(\d+|true|false))?\s*[.!。]?\s*',
+        r'\s*(?:=|to)?\s*(\d+|true|false))?\s*[.!]?\s*',
         goal,
         re.I,
     )
@@ -40,7 +40,7 @@ def classify_goal(goal, *, http_post=None):
         return {'intent': 'retry_cases', 'overrides': changes}
     base_url, model = os.getenv(LLM_BASE_URL_ENV), os.getenv(LLM_MODEL_ENV)
     if not base_url or not model:
-        if re.search(r'retry|rerun|重试|重跑', goal, re.I):
+        if re.search(r'retry|rerun', goal, re.I):
             return {
                 'intent': 'retry_cases',
                 'needs_input': True,
@@ -79,7 +79,7 @@ def classify_goal(goal, *, http_post=None):
     ):
         raise ValueError('Invalid planner intent response; no Study was changed')
     if (
-        re.search(r'\bretry\b|\brerun\b|重试|重跑', goal, re.I)
+        re.search(r'\bretry\b|\brerun\b', goal, re.I)
         and result['intent'] != 'retry_cases'
     ):
         raise ValueError('Retry intent cannot be converted into a complete Study draft')
@@ -99,8 +99,8 @@ def resolve_retry_cases(goal, report, selected_case_ids=None):
     elif selected:
         ids = selected
     else:
-        failed = bool(re.search(r'\bfailed\b|失败', goal, re.I))
-        unconverged = bool(re.search(r'\bunconverged\b|未收敛|不收敛', goal, re.I))
+        failed = bool(re.search(r'\bfailed\b', goal, re.I))
+        unconverged = bool(re.search(r'\bunconverged\b', goal, re.I))
         ids = []
         if failed or unconverged:
             for case in report.get('cases') or []:

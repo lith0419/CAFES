@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { isDeepStrictEqual } = require('node:util');
 
 const ROOT = __dirname;
 const SOURCES_DIR = path.join(ROOT, 'sources');
@@ -9,6 +10,7 @@ const WIKI_DIR = path.join(ROOT, 'wiki');
 const CONCEPTS_DIR = path.join(WIKI_DIR, 'concepts');
 const EXPORT_DIR = path.join(ROOT, '.llmwiki', 'review-export');
 const PACKAGE_EXPORT_DIR = path.join(ROOT, '..', 'computational_study_agent', 'knowledge');
+const PACKAGE_EXPORT = path.join(PACKAGE_EXPORT_DIR, 'curated_wiki.json');
 
 function slugify(value) {
   return String(value)
@@ -91,34 +93,7 @@ function readCompiledCandidates() {
     });
 }
 
-function readPublishedCandidates() {
-  const publishedPath = path.join(PACKAGE_EXPORT_DIR, 'curated_wiki.json');
-  if (!fs.existsSync(publishedPath)) {
-    return [];
-  }
-  const payload = readJson(publishedPath);
-  if (!Array.isArray(payload.pages)) {
-    return [];
-  }
-  return payload.pages.flatMap((page) => {
-    const body = String(page.body || '');
-    const sourcesSection = body.split(/^## Sources\s*$/m)[1] || '';
-    const sources = [...sourcesSection.matchAll(/^-\s+`([^`]+)`/gm)].map((match) => match[1]);
-    const candidate = {
-      id: `published:${page.slug}`,
-      title: page.title,
-      slug: page.slug,
-      summary: page.summary || '',
-      sources,
-      body,
-      sourceStates: {},
-      fallbackSource: true,
-    };
-    return expandFallbackAliases(candidate, Array.isArray(page.aliases) ? page.aliases : []);
-  });
-}
-
-function readSourceFallbackCandidates() {
+function readSources() {
   if (!fs.existsSync(SOURCES_DIR)) {
     return [];
   }
@@ -248,7 +223,7 @@ function unique(values) {
 function buildCandidateIndexes(candidates) {
   const byTitle = new Map();
   const bySlug = new Map();
-  // Reviewed source notes outrank historical compiler candidates and exports.
+  // Reviewed source notes outrank historical compiler candidates.
   // pageGuidance remains the explicit editorial override in renderGuidance.
   const priority = (candidate) => candidate?.maintainedSource ? 2 : candidate?.fallbackSource ? 0 : 1;
   const put = (index, key, candidate) => {
@@ -328,15 +303,12 @@ function renderGuidance(guidance, fallbackBody, titleRoute) {
   return lines.join('\n').trim();
 }
 
-function renderPage({ title, section, pageKind, candidate, mergedCandidates, seeAlso, titleRoute, guidance }) {
-  const mergedTitles = mergedCandidates.map((item) => item.title);
-  const sources = unique([
-    ...candidate.sources,
-    ...mergedCandidates.flatMap((item) => item.sources),
-  ]);
+function renderPage({ title, section, pageKind, source, notes, mergedTitles, seeAlso, titleRoute, guidance }) {
+  const [candidate] = notes;
+  const sources = unique(notes.flatMap((note) => note.sources));
   const aliases = unique([
-    candidate.slug,
-    candidate.title,
+    slugify(source),
+    source,
     ...mergedTitles,
     ...(guidance?.aliases || []),
   ]).filter((alias) => normalizeTitle(alias) !== normalizeTitle(title));
@@ -493,7 +465,7 @@ function markdownToHtml(markdown) {
   return output.join('\n');
 }
 
-function renderCuratedExports(pages, missing, unassigned) {
+function renderCuratedExports(pages, unassigned) {
   fs.mkdirSync(EXPORT_DIR, { recursive: true });
 
   const markdown = [];
@@ -507,12 +479,6 @@ function renderCuratedExports(pages, missing, unassigned) {
     markdown.push(`- ${page.section}: [${page.title}](../../wiki/concepts/${page.slug}.md)`);
   }
   markdown.push('');
-  if (missing.length) {
-    markdown.push('## Missing Candidates');
-    markdown.push('');
-    for (const item of missing) markdown.push(`- ${item}`);
-    markdown.push('');
-  }
   if (unassigned.length) {
     markdown.push('## Unassigned Candidates');
     markdown.push('');
@@ -526,10 +492,7 @@ function renderCuratedExports(pages, missing, unassigned) {
     .map((page) => `<a href="#${page.slug}">${escapeHtml(page.section)} / ${escapeHtml(page.title)}</a>`)
     .join('\n');
   const sections = pages
-    .map((page) => {
-      const content = fs.readFileSync(path.join(CONCEPTS_DIR, `${page.slug}.md`), 'utf8');
-      return `<article id="${page.slug}">${markdownToHtml(stripFrontmatter(content))}</article>`;
-    })
+    .map((page) => `<article id="${page.slug}">${markdownToHtml(stripFrontmatter(page.markdown))}</article>`)
     .join('\n');
 
   const html = `<!doctype html>
@@ -575,10 +538,10 @@ function renderCuratedExports(pages, missing, unassigned) {
   fs.writeFileSync(path.join(EXPORT_DIR, 'curated-wiki.html'), html, 'utf8');
 }
 
-function writeRuntimeExport(pages) {
+function runtimeExport(pages) {
   const exportedPages = pages.map((page) => {
     const relativePath = `wiki/concepts/${page.slug}.md`;
-    const markdown = fs.readFileSync(path.join(ROOT, relativePath), 'utf8');
+    const { markdown } = page;
     const body = stripFrontmatter(markdown);
     return {
       title: extractFrontmatterValue(markdown, 'title') || page.title,
@@ -592,34 +555,22 @@ function writeRuntimeExport(pages) {
       section: page.section,
     };
   });
-  const payload = {
+  return {
     kind: 'curated_action_guide',
     generatedAt: new Date().toISOString(),
     pageCount: exportedPages.length,
     pages: exportedPages,
   };
-  const json = JSON.stringify(payload, null, 2);
-  fs.mkdirSync(PACKAGE_EXPORT_DIR, { recursive: true });
-  fs.writeFileSync(path.join(PACKAGE_EXPORT_DIR, 'curated_wiki.json'), `${json}\n`, 'utf8');
 }
 
 function main() {
   const structure = readJson(STRUCTURE_PATH);
-  const reviewCandidates = readCandidates();
-  const compiledCandidates = readCompiledCandidates();
-  const publishedCandidates = readPublishedCandidates();
-  const sourceCandidates = readSourceFallbackCandidates();
-  if (!sourceCandidates.length && !reviewCandidates.length && !compiledCandidates.length && !publishedCandidates.length) {
-    throw new Error(
-      'Wiki curation requires maintained sources, review candidates, compiled concept pages, or a published runtime Wiki.'
-    );
-  }
-  const candidates = [
-    ...sourceCandidates,
-    ...publishedCandidates,
-    ...compiledCandidates,
-    ...reviewCandidates,
-  ];
+  const check = process.argv.includes('--check');
+  const sources = readSources();
+  const byFile = new Map(sources.map((note) => [note.sources[0], note]));
+  // A release must be reproducible from reviewed notes alone. Local compiler
+  // output remains available for previewing new pages outside the CI check.
+  const candidates = check ? sources : [...sources, ...readCompiledCandidates(), ...readCandidates()];
   const indexes = buildCandidateIndexes(candidates);
   const titleRoute = buildTitleRoute(structure);
   const pageTitles = new Set(
@@ -630,34 +581,32 @@ function main() {
   const missing = [];
   const brokenLinks = [];
 
-  fs.rmSync(CONCEPTS_DIR, { recursive: true, force: true });
-  fs.mkdirSync(CONCEPTS_DIR, { recursive: true });
-
   for (const section of structure.sections) {
     for (const pageSpec of section.pages) {
       const title = getPageTitle(pageSpec);
       const source = getPageSource(pageSpec);
       const pageKind = getPageKind(pageSpec);
-      const candidate = findCandidate(source, indexes);
-      if (!candidate) {
-        missing.push(`${section.name} / ${title} <- ${source}`);
-        continue;
+      const guidance = structure.pageGuidance?.[title];
+      const mergedTitles = structure.mergeInto?.[title] || [];
+      // Guided pages cite reviewed notes by filename. Historical concept
+      // names serve as retrieval aliases and need no separate source files.
+      const inputs = pageSpec.sourceFiles ?? (guidance ? [source] : [source, ...mergedTitles]);
+      if (!Array.isArray(inputs) || !inputs.length) {
+        throw new Error(`Expected a nonempty sourceFiles list for ${title}.`);
       }
-      assigned.add(candidate.id);
-      const mergedCandidates = [];
-      for (const mergedTitle of structure.mergeInto?.[title] || []) {
-        const merged = findCandidate(mergedTitle, indexes);
-        if (!merged) {
-          missing.push(`${section.name} / ${title} <- ${mergedTitle}`);
+      const notes = [];
+      for (const input of inputs) {
+        const note = pageSpec.sourceFiles ? byFile.get(input) : findCandidate(input, indexes);
+        if (!note) {
+          missing.push(`${section.name} / ${title} <- ${input}`);
           continue;
         }
-        assigned.add(merged.id);
-        mergedCandidates.push(merged);
+        assigned.add(note.id);
+        notes.push(note);
       }
+      if (notes.length !== inputs.length) continue;
 
       const slug = slugify(title);
-      const page = { title, section: section.name, slug };
-      pages.push(page);
       const seeAlso = structure.seeAlso?.[title] || [];
       for (const target of seeAlso) {
         if (!pageTitles.has(target)) {
@@ -668,14 +617,39 @@ function main() {
         title,
         section: section.name,
         pageKind,
-        candidate,
-        mergedCandidates,
+        source,
+        notes,
+        mergedTitles,
         seeAlso,
         titleRoute,
-        guidance: structure.pageGuidance?.[title],
+        guidance,
       });
-      fs.writeFileSync(path.join(CONCEPTS_DIR, `${slug}.md`), markdown, 'utf8');
+      pages.push({ title, section: section.name, slug, markdown });
     }
+  }
+
+  if (missing.length || brokenLinks.length) {
+    console.error('Unresolved Wiki sources or links', ...missing, ...brokenLinks);
+    process.exitCode = 1;
+    return;
+  }
+  const payload = runtimeExport(pages);
+  if (check) {
+    const published = fs.existsSync(PACKAGE_EXPORT) ? readJson(PACKAGE_EXPORT) : {};
+    if (published.kind !== payload.kind || published.pageCount !== payload.pageCount
+        || !isDeepStrictEqual(published.pages, payload.pages)) {
+      console.error('The packaged Wiki is out of date. Run node agent_knowledge/curate_wiki.js from the project root.');
+      process.exitCode = 1;
+    } else {
+      console.log(`Verified ${pages.length} packaged Wiki pages.`);
+    }
+    return;
+  }
+
+  fs.rmSync(CONCEPTS_DIR, { recursive: true, force: true });
+  fs.mkdirSync(CONCEPTS_DIR, { recursive: true });
+  for (const { slug, markdown } of pages) {
+    fs.writeFileSync(path.join(CONCEPTS_DIR, `${slug}.md`), markdown, 'utf8');
   }
 
   const unassigned = candidates
@@ -696,12 +670,6 @@ function main() {
     }
     index.push('');
   }
-  if (brokenLinks.length) {
-    index.push('## Broken Internal Links');
-    index.push('');
-    for (const item of brokenLinks) index.push(`- ${item}`);
-    index.push('');
-  }
   if (unassigned.length) {
     index.push('## Unassigned Candidate Pages');
     index.push('');
@@ -712,30 +680,17 @@ function main() {
     }
     index.push('');
   }
-  if (missing.length) {
-    index.push('## Missing Candidate Lookups');
-    index.push('');
-    for (const item of missing) index.push(`- ${item}`);
-    index.push('');
-  }
   fs.mkdirSync(WIKI_DIR, { recursive: true });
   fs.writeFileSync(path.join(WIKI_DIR, 'index.md'), index.join('\n'), 'utf8');
-  renderCuratedExports(pages, missing, unassigned);
-  writeRuntimeExport(pages);
+  renderCuratedExports(pages, unassigned);
+  fs.mkdirSync(PACKAGE_EXPORT_DIR, { recursive: true });
+  fs.writeFileSync(PACKAGE_EXPORT, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
 
   console.log(`Wrote ${pages.length} curated pages to wiki/concepts/`);
   console.log(`Wrote wiki/index.md`);
   console.log(`Wrote .llmwiki/review-export/curated-wiki.md`);
   console.log(`Wrote .llmwiki/review-export/curated-wiki.html`);
   console.log(`Wrote computational_study_agent/knowledge/curated_wiki.json`);
-  if (missing.length) {
-    console.log(`Missing candidate lookups: ${missing.length}`);
-    for (const item of missing) console.log(`  - ${item}`);
-  }
-  if (brokenLinks.length) {
-    console.log(`Broken internal links: ${brokenLinks.length}`);
-    for (const item of brokenLinks) console.log(`  - ${item}`);
-  }
   if (unassigned.length) {
     console.log(`Unassigned candidates: ${unassigned.length}`);
   }

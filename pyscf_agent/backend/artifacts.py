@@ -26,6 +26,8 @@ COMPACT_CONTEXT_KEYS = (
     'reference_initial_guess',
     'reference_status',
     'solver_converged',
+    'spin_state',
+    'runtime_integrity',
     'scf_algorithm',
     'restricted_reference',
     'converged',

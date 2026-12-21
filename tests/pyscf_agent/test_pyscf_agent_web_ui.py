@@ -1,738 +1,402 @@
+"""Check the rendered assistant form and exercise its scripts with offline responses."""
+
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
+from types import SimpleNamespace
 
-import pyscf_agent.web.ui as web_ui
-
-
-WEB_ASSET_DIR = Path(__file__).resolve().parents[2] / 'pyscf_agent' / 'web_assets'
-ASSISTANT_SOURCE_ASSETS = (
-    'assistant.css',
-    'molecular-preview.css',
-    'molecular-preview.js',
-    'assistant-core.js',
-    'assistant-sessions.js',
-    'assistant-structures.js',
-    'assistant-forms.js',
-    'assistant-results.js',
-    'assistant-actions.js',
-    'assistant-init.js',
-)
+from pyscf_agent.web.ui import build_index_html
 
 
-def assistant_ui_source(page_html: str) -> str:
-    sources = [page_html]
-    sources.extend(
-        (WEB_ASSET_DIR / asset_name).read_text(encoding='utf-8')
-        for asset_name in ASSISTANT_SOURCE_ASSETS
-    )
-    return '\n'.join(sources)
+ASSETS = Path(__file__).resolve().parents[2] / 'pyscf_agent' / 'web_assets'
 
 
-class DummyLLMBuilder:
-    @staticmethod
-    def get_llm_cache_scope():
-        return 'llm:test:supported'
+class AssistantPage(HTMLParser):
+    """Read actual form defaults so tests exercise the Python to JavaScript handoff."""
+
+    def __init__(self, **kwargs):
+        super().__init__()
+        self.html = build_index_html(**kwargs)
+        self.controls = {}
+        self.options = {}
+        self.outputs = {}
+        self.scripts = []
+        self.inline_script = ''
+        self.select_id = self.output_group = None
+        self.in_script = False
+        self.feed(self.html)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        key = attrs.get('id')
+        if key:
+            if key in self.controls:
+                raise ValueError(f'Duplicate control ID {key}')
+            self.controls[key] = attrs
+        if tag == 'select':
+            self.select_id = key
+            self.options[key] = []
+        elif tag == 'option' and self.select_id:
+            values = self.options[self.select_id]
+            if not values or 'selected' in attrs:
+                self.controls[self.select_id]['value'] = attrs['value']
+            values.append(attrs['value'])
+        elif 'data-output-family' in attrs:
+            self.output_group = key
+            self.outputs[key] = []
+        elif attrs.get('name') == 'outputs':
+            self.outputs[self.output_group].append(attrs)
+        elif tag == 'script':
+            if 'src' in attrs:
+                self.scripts.append(attrs['src'].split('?')[0].split('/')[-1])
+            else:
+                self.in_script = True
+
+    def handle_endtag(self, tag):
+        if tag == 'select':
+            self.select_id = None
+        elif tag == 'script':
+            self.in_script = False
+        elif tag == 'div':
+            self.output_group = None
+
+    def handle_data(self, data):
+        if self.in_script:
+            self.inline_script += data
 
 
 class WebUiTests(unittest.TestCase):
-    def test_all_calculation_families_share_the_confirmed_run_lifecycle(self):
-        actions_source = (WEB_ASSET_DIR / 'assistant-actions.js').read_text(encoding='utf-8')
-        run_agent_start = actions_source.index('async function runAgent()')
-        run_agent_source = actions_source[run_agent_start:]
+    @classmethod
+    def setUpClass(cls):
+        cls.page = AssistantPage()
 
-        self.assertIn("if (task_spec.task_type === 'model_hamiltonian')", run_agent_source)
-        self.assertIn("if (task_spec.task_type === 'periodic')", run_agent_source)
-        self.assertEqual(run_agent_source.count('renderComputeConfirmPanel('), 3)
-        self.assertNotIn('executePreparedRequest(', run_agent_source)
-        self.assertIn('await executePreparedRequest(pendingExecutionRequest);', actions_source)
-        self.assertIn("postCalculationLifecycle('/api/run-submit'", actions_source)
-        self.assertIn("postCalculationLifecycle('/api/run-cancel'", actions_source)
-        self.assertIn("postCalculationLifecycle('/api/task-review-action'", actions_source)
+    def test_page_loads_versioned_assets_in_dependency_order(self):
+        self.assertIn('<title>Calculation Assistant</title>', self.page.html)
+        self.assertIn('<h1 id="hero-title">Calculation Assistant</h1>', self.page.html)
+        self.assertRegex(self.page.html, r'/assets/assistant\.css\?v=[0-9a-f]{12}')
+        self.assertRegex(self.page.html, r'/assets/assistant-core\.js\?v=[0-9a-f]{12}')
+        scripts = self.page.scripts
+        self.assertLess(scripts.index('shared.js'), scripts.index('assistant-core.js'))
+        self.assertLess(scripts.index('execution-targets.js'), scripts.index('assistant-init.js'))
+        self.assertLess(scripts.index('assistant-actions.js'), scripts.index('assistant-init.js'))
 
-    def test_submitted_job_status_can_be_refreshed_and_collected_after_polling_stops(self):
-        html = (WEB_ASSET_DIR / 'assistant_index.html').read_text(encoding='utf-8')
-        actions_source = (WEB_ASSET_DIR / 'assistant-actions.js').read_text(encoding='utf-8')
-        sessions_source = (WEB_ASSET_DIR / 'assistant-sessions.js').read_text(encoding='utf-8')
-        init_source = (WEB_ASSET_DIR / 'assistant-init.js').read_text(encoding='utf-8')
-        execute_start = actions_source.index('async function executePreparedRequest(')
-        execute_end = actions_source.index('async function analyzeCurrentResult()', execute_start)
-        execute_source = actions_source[execute_start:execute_end]
+    def test_prepare_cache_scope_uses_configured_builder_or_fallback(self):
+        builder = SimpleNamespace(get_llm_cache_scope=lambda: 'llm:test:supported')
+        configured = AssistantPage(llm_request_builder_module=builder)
+        self.assertIn('currentPrepareCacheScope = "llm:unknown"', self.page.inline_script)
+        self.assertIn('currentPrepareCacheScope = "llm:test:supported"', configured.inline_script)
 
-        self.assertIn('id="refresh-status"', html)
-        self.assertIn('async function refreshActiveRunStatus()', actions_source)
-        self.assertIn("postCalculationLifecycle('/api/run-status'", actions_source)
-        self.assertIn('status.report_available', actions_source)
-        self.assertIn('collectSubmittedRun(handle, activeRunPreparedRequestText', actions_source)
-        self.assertIn("t('runConnectionInterrupted')", actions_source)
-        self.assertNotIn('activeRunHandle = null;', execute_source)
-        self.assertIn('session.activeRunHandle = activeRunHandle', sessions_source)
-        self.assertIn('activeRunHandle = session.activeRunHandle', sessions_source)
-        self.assertIn("renderStatus(activeRunLastState);", sessions_source)
+    def test_initial_task_and_execution_controls(self):
+        fields = self.page.controls
+        self.assertEqual(fields['task-family']['value'], 'molecular')
+        self.assertCountEqual(
+            self.page.options['task-family'], ['molecular', 'model_hamiltonian', 'periodic']
+        )
+        for key in (
+            'task-session-select',
+            'new-task',
+            'work-dir',
+            'execution-target',
+            'resource-profile',
+        ):
+            self.assertIn(key, fields)
+        self.assertNotIn('disabled', fields['run'])
+        self.assertIn('disabled', fields['confirm-compute'])
+        self.assertIn('disabled', fields['refresh-status'])
+
+    def test_molecular_solver_and_root_constraints(self):
+        fields = self.page.controls
+        self.assertEqual(fields['restricted']['value'], 'auto')
+        self.assertEqual(fields['active-space-solver']['value'], 'fci')
+        self.assertIn('block2_dmrg', self.page.options['active-space-solver'])
+        self.assertEqual(fields['active-space-solver-hint']['data-optional-dependency'], 'block2')
+        self.assertEqual(fields['state-target-nroots']['min'], '1')
+        self.assertEqual(fields['sc-nevpt2-root']['min'], '0')
+        self.assertEqual(fields['sc-nevpt2-root']['max'], '0')
+        self.assertTrue(
+            {'__off__', '', 'def2-svp-jkfit'}.issubset(self.page.options['density-fitting-auxbasis'])
+        )
+
+    def test_model_builder_and_solver_choices(self):
+        fields = self.page.controls
+        self.assertIn('open-model-builder', fields)
+        self.assertEqual(fields['model-hamiltonian-input-file']['type'], 'hidden')
+        self.assertEqual(fields['model-solver']['value'], 'fci')
+        self.assertEqual(fields['model-nroots']['min'], '1')
+        self.assertTrue(
+            {'mp2', 'ccsd', 'ccsd_t', 'block2_dmrg', 'dmet'}.issubset(self.page.options['model-solver'])
+        )
+        self.assertIn('block2_dmrg', self.page.options['model-dmet-impurity-solver'])
+        self.assertIn('primitive_cell', self.page.options['model-dmet-fragment-mode'])
+        self.assertEqual(fields['model-dmet-reference-density']['value'], 'pm')
         self.assertIn(
-            "document.getElementById('refresh-status').addEventListener('click', refreshActiveRunStatus);",
-            init_source,
+            'strong_correlation_diagnostics',
+            [item['value'] for item in self.page.outputs['model-output-group']],
         )
 
-    def test_model_messages_use_the_shared_hamiltonian_edit_endpoint(self):
-        actions_source = (WEB_ASSET_DIR / 'assistant-actions.js').read_text(encoding='utf-8')
-        helper_start = actions_source.index('async function prepareModelHamiltonianEdit(')
-        run_start = actions_source.index('async function runAgent()', helper_start)
-        helper_source = actions_source[helper_start:run_start]
-        run_source = actions_source[run_start:]
-
-        self.assertIn("fetch('/api/model-hamiltonian-edit'", helper_source)
-        self.assertIn('lifecycle: currentTaskLifecycle', helper_source)
-        self.assertIn('updateCurrentTaskLifecycle(prepared);', helper_source)
-        self.assertIn('applyTaskSpecToForm(pendingStructuredRequest);', helper_source)
-        self.assertIn('await previewModelHamiltonianStructure();', helper_source)
-        self.assertIn('if (request) {', run_source)
-        self.assertIn('await prepareModelHamiltonianEdit(task_spec, request);', run_source)
-
-    def test_approval_advances_lifecycle_before_enabling_execution(self):
-        actions_source = (WEB_ASSET_DIR / 'assistant-actions.js').read_text(encoding='utf-8')
-        active_start = actions_source.index('async function approvePendingActiveSpace()')
-        active_end = actions_source.index('async function approvePendingApproval()', active_start)
-        active_source = actions_source[active_start:active_end]
-        execute_start = actions_source.index('async function executePreparedRequest(')
-        execute_end = actions_source.index('async function analyzeCurrentResult()', execute_start)
-        execute_source = actions_source[execute_start:execute_end]
-
-        self.assertLess(
-            active_source.index("applyPendingApprovalLifecycle('approve', 'active_space')"),
-            active_source.index('renderComputeConfirmPanel('),
+    def test_periodic_import_and_band_structure_options(self):
+        upload = self.page.controls['periodic-file']
+        self.assertEqual(upload['type'], 'file')
+        self.assertNotIn('accept', upload)
+        self.assertCountEqual(
+            self.page.options['periodic-band-path-mode'], ['auto', 'seekpath', 'custom', 'explicit']
         )
-        self.assertLess(
-            execute_source.index("postCalculationLifecycle('/api/run-submit'"),
-            execute_source.index("content: t('runStarted')"),
+        self.assertTrue(
+            {'gw', 'hf_dmft', 'gw_dmft'}.issubset(self.page.options['periodic-correlation-treatment'])
         )
 
-    def test_english_only_runtime_surfaces_do_not_embed_chinese_copy(self):
-        template = (WEB_ASSET_DIR / 'assistant_index.html').read_text(encoding='utf-8')
-        results_source = (WEB_ASSET_DIR / 'assistant-results.js').read_text(encoding='utf-8')
-        block2_start = results_source.index('function renderBlock2Bars')
-        block2_end = results_source.index('function activeSpaceAuditContract')
 
-        self.assertNotRegex(template, r'[\u3400-\u9fff]')
-        self.assertNotRegex(results_source[block2_start:block2_end], r'[\u3400-\u9fff]')
-
-    def test_build_index_html_without_llm_builder_still_returns_page(self):
-        html = web_ui.build_index_html()
-
-        self.assertIn('<title>Calculation Assistant</title>', html)
-        self.assertIn('<h1 id="hero-title">Calculation Assistant</h1>', html)
-        self.assertIn('Individual task calculation', html)
-        self.assertIn('let currentPrepareCacheScope = "llm:unknown";', html)
-        self.assertRegex(html, r'<link rel="stylesheet" href="/assets/assistant\.css\?v=[0-9a-f]{12}">')
-        self.assertRegex(html, r'<script src="/assets/assistant-core\.js\?v=[0-9a-f]{12}"></script>')
-        self.assertLess(html.index('/assets/shared.js?v='), html.index('/assets/assistant-core.js?v='))
-
-    def test_preparation_states_and_capability_guidance_are_explicit(self):
-        html = assistant_ui_source(web_ui.build_index_html())
-
-        self.assertIn('id="atom-validation" class="field-validation"', html)
-        self.assertIn('function validateMolecularStructureBeforePrepare(request)', html)
-        self.assertIn("missing_fields: ['atom']", html)
-        self.assertIn("renderStatus(preparationStatus);", html)
-        self.assertIn("prepared: t('statusPrepared')", html)
-        self.assertIn("changed: t('statusChanged')", html)
-        self.assertIn("updateActiveTaskSessionStatus('changed');", html)
-        self.assertIn("t('configurationChangedMessage')", html)
-        self.assertIn('id="active-space-solver-hint"', html)
-        self.assertIn('data-optional-dependency="block2"', html)
-        self.assertIn("t('block2SolverRequiresCas')", html)
-        self.assertIn('id="task-family-effective"', html)
-        self.assertIn('id="task-session-effective"', html)
-        self.assertIn('@media (max-width: 1280px)', html)
-
-    def test_build_index_html_preserves_javascript_newline_escapes(self):
-        html = assistant_ui_source(
-            web_ui.build_index_html(llm_request_builder_module=DummyLLMBuilder())
+@unittest.skipUnless(shutil.which('node'), 'node is not installed')
+class AssistantBehaviorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        page = AssistantPage()
+        # Load the same inline state and assistant scripts as the page. Skip browser startup.
+        scripts = [
+            (ASSETS / name).read_text(encoding='utf-8')
+            for name in page.scripts
+            if name.startswith('assistant-') and name != 'assistant-init.js'
+        ]
+        cls.source = '\n'.join(
+            [
+                'const controls = ' + json.dumps(page.controls) + ';',
+                'const outputs = ' + json.dumps(page.outputs) + ';',
+                r"""
+            const assert = require('node:assert/strict');
+            const noop = () => {};
+            const selectedExecutionTarget = () => 'local';
+            const selectedResourceProfile = () => 'small';
+            const field = id => controls[id];
+            for (const item of Object.values(controls)) {
+              item.value ??= '';
+              item.checked = 'checked' in item;
+              item.disabled = 'disabled' in item;
+              item.classList = {add: noop, remove: noop, toggle: noop};
+              item.setAttribute = item.removeAttribute = item.focus = item.scrollIntoView = noop;
+            }
+            const document = {
+              getElementById: field,
+              querySelectorAll: selector => outputs[selector.split(' ')[0].slice(1)].filter(o => 'checked' in o),
+            };
+            const requests = [];
+            const responses = {};
+            async function fetch(path, options) {
+              const body = JSON.parse(options.body);
+              requests.push({path, body});
+              if (!(path in responses)) throw Error('Unexpected request to ' + path);
+              return {ok: true, status: 200, json: async () => responses[path]};
+            }
+            """,
+                page.inline_script,
+                *scripts,
+                """
+            renderConversation = renderPreparationState = renderStatus = setRunState = noop;
+            updateActiveTaskSessionStatus = snapshotCurrentTaskSession = noop;
+            """,
+            ]
         )
 
-        self.assertIn('let currentPrepareCacheScope = "llm:test:supported";', html)
-        self.assertIn('id="lang-toggle"', html)
-        self.assertIn('const TRANSLATIONS = {', html)
-        self.assertIn('const LANGUAGE_SWITCH_ENABLED = false;', html)
-        self.assertIn("let currentLanguage = 'en';", html)
-        self.assertIn('id="lang-toggle" type="button" class="ghost" hidden disabled', html)
-        self.assertIn('function updateStaticText()', html)
-        self.assertIn('function setLanguage(nextLanguage)', html)
-        self.assertIn('Assistant Conversation', html)
-        self.assertIn('id="label-request">Message</strong>', html)
-        self.assertNotIn('Shows system and assistant messages returned by the backend.', html)
-        self.assertNotIn('展示 backend 返回的 system / assistant 消息。', html)
-        self.assertIn('.message.system { background: #f8fafc; border: 1px dashed #cbd5e1; font-size: 0.82rem; text-align: center;', html)
-        self.assertIn('.hero-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }', html)
-        self.assertIn('button.ghost { margin-top: 0; background: rgba(255, 255, 255, 0.92);', html)
-        self.assertIn('.approval-panel.active { display: grid; gap: 0.85rem; }', html)
-        self.assertIn('.conversation-action-bar { display: flex; align-items: center; justify-content: space-between;', html)
-        self.assertIn('.conversation-action-bar button { width: auto; min-height: 2.45rem;', html)
-        self.assertIn('.compute-confirm-panel { display: block; margin: 0; }', html)
-        self.assertNotIn('.compute-confirm-panel { display: grid; gap: 0.85rem; border:', html)
-        self.assertNotIn('.compute-confirm-panel.ready { border-color:', html)
-        self.assertIn('.calculation-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }', html)
-        self.assertIn('.task-setup-card { gap: 0.85rem; }', html)
-        self.assertIn('#config-title { margin: 0; }', html)
-        self.assertIn('const existingAssistantContents = new Set(', html)
-        self.assertIn('formatRequestSource', html)
-        self.assertIn('formatLlmCacheScope', html)
-        self.assertIn('formatDefaultEntry', html)
-        self.assertIn('function langText(enText)', html)
-        self.assertIn('function labelForRole(role)', html)
-        self.assertIn('function isParsedUserRequestMessage(item)', html)
-        self.assertIn('function setSelectValue(selectId, value)', html)
-        self.assertIn("xc: method === 'dft' ? document.getElementById('xc').value : null", html)
-        self.assertIn("taskSpec.xc = null;", html)
-        self.assertIn('<select id="density-fitting-auxbasis">', html)
-        self.assertNotIn('id="density-fitting-auxbasis" type="text"', html)
-        self.assertIn('<option value="__off__" selected>No density fitting</option>', html)
-        self.assertIn('<option value="">PySCF auto</option>', html)
-        self.assertIn('<option value="def2-svp-jkfit">def2-svp-jkfit</option>', html)
-        self.assertIn('const AUXBASIS_RECOMMENDATIONS = {', html)
-        self.assertIn('"sto-3g": ["def2-svp-jkfit", "def2-universal-jkfit", "weigend+etb"]', html)
-        self.assertIn('function orderedAuxbasisOptionsForBasis', html)
-        self.assertIn("document.getElementById('basis').addEventListener('change'", html)
-        self.assertIn("density_fitting: {", html)
-        self.assertIn("const densityFittingEnabled = densityFittingAuxbasis !== '__off__';", html)
-        self.assertIn('auxbasis: densityFittingEnabled && densityFittingAuxbasis ? densityFittingAuxbasis : null', html)
-        self.assertIn("apply_to: 'scf'", html)
-        self.assertIn("setSelectValue('basis', taskSpec.basis);", html)
-        self.assertIn("setSelectValue('xc', taskSpec.xc);", html)
-        self.assertIn("select.appendChild(option);", html)
-        self.assertIn('id="approval-panel"', html)
-        self.assertIn('id="approval-assumptions"', html)
-        self.assertIn('几何假设', html)
-        self.assertIn('id="compute-confirm-panel"', html)
-        self.assertIn('id="task-family"', html)
-        self.assertIn('体系', html)
-        self.assertIn('"labelTaskFamily": "System"', html)
-        self.assertIn('id="task-session-select"', html)
-        self.assertIn('id="new-task"', html)
-        self.assertIn('function createTaskSession', html)
-        self.assertIn('function switchTaskSession', html)
-        self.assertIn('function snapshotCurrentTaskSession', html)
-        self.assertIn('function restoreTaskSession', html)
-        self.assertIn('"taskSessionsTitle": "Tasks"', html)
-        self.assertIn('"builderInputLinked": "The model Hamiltonian input generated by the builder is linked to the current task."', html)
-        self.assertNotIn('Calculation Target', html)
-        self.assertIn('id="work-dir"', html)
-        self.assertIn('Work Directory', html)
-        self.assertIn('id="execution-target"', html)
-        self.assertIn('"labelExecutionTarget": "Execution"', html)
-        self.assertIn('id="resource-profile"', html)
-        self.assertIn('"labelResourceProfile": "Resource Profile"', html)
-        self.assertIn('/assets/execution-targets.js', html)
-        self.assertIn('activeRunTarget = selectedExecutionTarget()', html)
-        self.assertIn('execution_target: activeRunTarget', html)
-        self.assertIn('resource_profile: selectedResourceProfile()', html)
-        self.assertIn('id="work-dir-effective"', html)
-        self.assertIn('"effectiveWorkDirLabel": "Using"', html)
-        self.assertIn('"workDirLockedHint": "Locked to the actual run directory"', html)
-        self.assertIn('function updateEffectiveWorkDirLabel()', html)
-        self.assertIn('function setWorkDirLocked(isLocked)', html)
-        self.assertIn('function builderWorkDirValue()', html)
-        self.assertIn('function directoryFromPath(pathValue)', html)
-        self.assertIn("const incomingRunDir = typeof event.data.run_dir === 'string'", html)
-        self.assertIn('setWorkDirLocked(true);', html)
-        self.assertIn("input.locked-input", html)
-        self.assertIn('id="model-hamiltonian-section"', html)
-        self.assertIn('id="open-model-builder"', html)
-        self.assertIn('id="model-hamiltonian-input-file" type="hidden"', html)
-        self.assertNotIn('Builder 输出 / Agent 输入文件', html)
-        self.assertNotIn('Builder Output / Agent Input File', html)
-        self.assertNotIn('id="model-hamiltonian-path-help"', html)
-        self.assertNotIn('id="model-hamiltonian-path-preview"', html)
-        self.assertNotIn('Current Run Directory', html)
-        self.assertNotIn('当前运行目录', html)
-        self.assertIn('id="model-hamiltonian-structure-preview"', html)
-        self.assertIn('model-structure-preview', html)
-        self.assertIn('id="molecular-structure-preview" class="molecule-preview"', html)
-        self.assertIn('function parseMolecularAtomString(atomText)', html)
-        self.assertIn('function renderMolecularStructurePreview(targetOrId, atomText, options = {})', html)
-        self.assertIn('function updateMolecularStructurePreview()', html)
-        self.assertIn("document.getElementById('atom').addEventListener('input', () => {", html)
-        self.assertIn('clearMolecularStructureValidation();', html)
-        self.assertIn('updateMolecularStructurePreview();', html)
-        self.assertIn('class="model-toolbar"', html)
-        self.assertIn('class="model-preview-section"', html)
-        self.assertIn('model-structure-svg', html)
-        self.assertNotIn('<div class="detail-panel">\n            <div class="section-header">\n              <h4 id="model-hamiltonian-preview-title">', html)
-        self.assertIn('id="preview-model-hamiltonian"', html)
-        self.assertIn('/api/model-hamiltonian-preview', html)
-        self.assertIn('function previewModelHamiltonianStructure()', html)
-        self.assertIn('function renderModelHamiltonianStructurePreview(preview)', html)
-        self.assertNotIn('formatModelHamiltonianStructurePreview', html)
-        self.assertNotIn('function updateModelHamiltonianPathPreview()', html)
-        self.assertNotIn('function modelHamiltonianInputPath()', html)
-        self.assertNotIn('model_hamiltonian_ui/generated/pyscf_model_hamiltonian_input.py', html)
-        self.assertNotIn('/Downloads/pyscf_model_hamiltonian_input.py', html)
-        self.assertIn('/model-hamiltonian-builder/', html)
-        self.assertIn('DEFAULT_WORK_DIR', html)
-        self.assertIn('function makeRunId()', html)
-        self.assertIn('function beginTaskExecutionRun()', html)
-        self.assertIn('const { runId, workDir } = beginTaskExecutionRun();', html)
-        self.assertIn('work_dir: workDir', html)
-        self.assertIn("calculationRole === 'active_space_probe'", html)
-        self.assertIn("langText('Probe method', '探测方法')", html)
-        self.assertIn('function handleBuilderMessage(event)', html)
-        self.assertIn("pyscf-agent:model-hamiltonian-input-saved", html)
-        self.assertIn("window.addEventListener('message', handleBuilderMessage);", html)
-        self.assertNotIn('work_dir: effectiveWorkDir()', html)
-        self.assertIn('run_id: runId', html)
-        self.assertIn("target: 'agent'", html)
-        self.assertIn("event.data.target && event.data.target !== 'agent'", html)
-        self.assertIn('function openModelHamiltonianBuilder()', html)
-        self.assertIn("window.name = 'pyscf-agent-web-ui';", html)
-        self.assertIn("'pyscf-agent-model-builder'", html)
-        self.assertNotIn("window.open(`/model-hamiltonian-builder/?${params.toString()}`, '_blank', 'noopener');", html)
-        self.assertIn('id="advanced-parameters"', html)
-        self.assertIn('id="charge" type="number" step="1" value="0"', html)
-        self.assertIn('id="spin" type="number" step="1" min="0" value="0"', html)
-        self.assertIn('id="restricted"', html)
-        self.assertIn('<option value="auto" selected>Auto</option>', html)
-        self.assertIn("charge: integerInputValue('charge', 0)", html)
-        self.assertIn("spin: integerInputValue('spin', 0)", html)
-        self.assertIn("payload.restricted = restricted === 'true';", html)
-        self.assertIn("document.getElementById('restricted').value = taskSpec.restricted ? 'true' : 'false';", html)
-        self.assertIn('id="model-solver"', html)
-        model_solver_start = html.index('id="model-solver"')
-        model_solver_end = html.index('</select>', model_solver_start)
-        model_solver_html = html[model_solver_start:model_solver_end]
-        self.assertIn('<option value="mp2">MP2</option>', model_solver_html)
-        self.assertIn('<option value="ccsd">CCSD</option>', model_solver_html)
-        self.assertIn('<option value="ccsd_t">CCSD(T)</option>', model_solver_html)
-        self.assertNotIn('<option value="cisd">CISD</option>', model_solver_html)
-        self.assertIn('<option value="fci" selected>Full CI</option>', model_solver_html)
-        self.assertIn('function syncTaskFamilyControls()', html)
-        self.assertIn('function collectModelHamiltonianFormData()', html)
-        self.assertIn('function selectedOutputValues()', html)
-        self.assertIn('const DEFAULT_MOLECULAR_OUTPUTS = ["energy", "homo_lumo", "dipole"];', html)
-        self.assertIn('return DEFAULT_MOLECULAR_OUTPUTS.slice();', html)
-        self.assertIn("task_type: 'model_hamiltonian'", html)
-        self.assertIn("model_hamiltonian_input_file: document.getElementById('model-hamiltonian-input-file').value.trim()", html)
-        self.assertIn("outputs: selectedOutputValues()", html)
-        self.assertIn('id="molecular-output-group"', html)
-        self.assertIn('id="model-output-group"', html)
-        molecular_group_start = html.index('id="molecular-output-group"')
-        molecular_group_end = html.index('</div>', molecular_group_start)
-        molecular_group_html = html[molecular_group_start:molecular_group_end]
-        self.assertNotIn('value="energy"', molecular_group_html)
-        self.assertNotIn('value="homo_lumo"', molecular_group_html)
-        self.assertNotIn('value="dipole"', molecular_group_html)
-        model_group_start = html.index('id="model-output-group"')
-        model_group_end = html.index('</div>', model_group_start)
-        model_group_html = html[model_group_start:model_group_end]
-        self.assertNotIn('value="energy"', model_group_html)
-        self.assertIn('.output-group[data-output-family="model_hamiltonian"] > .checkbox-item:first-child { grid-column: 1 / -1; }', html)
-        self.assertIn('<input type="checkbox" name="outputs" value="strong_correlation_diagnostics"', html)
-        self.assertNotIn('<input type="checkbox" name="outputs" value="spin_correlation"', html)
-        self.assertNotIn('<input type="checkbox" name="outputs" value="charge_correlation"', html)
-        self.assertNotIn('<input type="checkbox" name="outputs" value="double_occupancy"', html)
-        self.assertNotIn('<input type="checkbox" name="outputs" value="density"', html)
-        self.assertNotIn('<input type="checkbox" name="outputs" value="gap"', html)
-        self.assertNotIn('"spin_correlation": "Spin correlation"', html)
-        self.assertNotIn('"charge_correlation": "Charge correlation"', html)
-        self.assertNotIn('"density": "Density vector"', html)
-        self.assertNotIn('"density": "密度向量"', html)
-        self.assertIn('"strong_correlation_diagnostics": "Strong correlation diagnostics"', html)
-        self.assertIn('id="strong-correlation-diagnostics-panel" class="detail-panel hidden"', html)
-        self.assertNotIn('layout-wide-panel', html)
-        self.assertIn('.result-table { width: 100%; border-collapse: collapse; table-layout: fixed; border-top: 2px solid #0f172a; border-bottom: 2px solid #0f172a;', html)
-        self.assertIn('.result-table.compact tbody th { width: 22%; }', html)
-        self.assertIn('.result-table.diagnostic-table tbody th:first-child { width: 34%; }', html)
-        self.assertIn('.result-table.diagnostic-table tbody td:nth-child(2) { width: 66%; }', html)
-        self.assertIn('.result-notes { margin: 0; padding-left: 1.25rem; color: #334155; }', html)
-        self.assertIn('.result-note-sections { display: grid; gap: 0.8rem; }', html)
-        self.assertIn('function formatDiagnosticValue(value)', html)
-        self.assertIn('function appendDiagnosticRows(rows, label, value)', html)
-        self.assertIn('function hasDiagnosticValue(item)', html)
-        self.assertIn('function shouldShowDiagnosticTableRow(item)', html)
-        self.assertIn("new Set(['mean_field_homo_lumo_gap', 'frontier_orbital_degeneracy', 'max_double_excitation_amplitude'])", html)
-        self.assertIn('function shouldShowDiagnosticAnalysisNote(item)', html)
-        self.assertIn("new Set(['reference_correlation_energy', 'solver_convergence'])", html)
-        self.assertIn('function sanitizeDiagnosticSummary(text)', html)
-        self.assertIn('function renderTableWithSections(id, headers, rows, sections, emptyText, className = \'\')', html)
-        self.assertIn('function renderStrongCorrelationDiagnostics(results)', html)
-        self.assertIn('id="active-space-audit-panel" class="detail-panel hidden"', html)
-        self.assertIn('function renderActiveSpaceAudit(results)', html)
-        self.assertIn("renderActiveSpaceAudit(payload.structured_results);", html)
-        self.assertIn('id="approval-active-space-review" class="active-space-approval-review hidden"', html)
-        self.assertIn('class="active-space-review-grid"', html)
-        self.assertIn('class="active-space-orbital-table"', html)
-        self.assertIn('id="approval-draft-details" class="approval-draft-details" open', html)
-        self.assertIn('id="approval-draft-summary" class="hidden"', html)
-        self.assertIn('function activeSpaceApprovalReview(activeSpace, contract)', html)
-        self.assertIn('function renderActiveSpaceApprovalReview(review)', html)
-        self.assertIn('function buildActiveSpaceApprovalFromResult(payload)', html)
-        self.assertIn("payload.approval.type === 'active_space'", html)
-        self.assertIn('explicitApproval.active_space_contract', html)
-        self.assertIn("item.code === 'active_space_not_approved'", html)
-        self.assertIn("approval.next_approval.type === 'active_space'", html)
-        self.assertIn("source = 'blocked_active_space_contract'", html)
-        self.assertIn("pendingApproval.target_method || 'casscf'", html)
-        self.assertIn('pendingApproval.target_solver', html)
-        self.assertIn("target_solver: targetsCas ? activeSpaceSolver : null", html)
-        self.assertIn('if (targetsCas)', html)
-        self.assertIn("fetch('/api/active-space-probe'", html)
-        self.assertNotIn('taskSpec.method = \'mp2\';', html)
-        self.assertIn("[langText('Target solver', '目标求解器')", html)
-        self.assertIn('function resultsSolverName(results)', html)
-        self.assertIn("langText('Solver', '求解器')", html)
-        self.assertIn('approvalActiveSpaceDirectSystemMessage', html)
-        self.assertIn('approvalActiveSpacePreparedSource', html)
-        self.assertIn('approvalActiveSpaceDirectSource', html)
-        self.assertIn('active_space_review: activeSpaceApprovalReview(activeSpace, activeSpaceDraft)', html)
-        self.assertIn('function approvePendingActiveSpace()', html)
-        self.assertIn('taskSpec.runtime = { ...pendingApproval.runtime_contract };', html)
-        self.assertIn('runtime_contract: runtimeContract', html)
-        self.assertIn('probe_reference_status: probeReferenceStatus', html)
-        self.assertIn("langText('Initial reference converged', '初始参考态收敛')", html)
-        self.assertIn('function approvePendingApproval()', html)
-        self.assertIn('function cancelPendingApproval()', html)
-        self.assertIn('function isSpinResolvedOrbitalIndices(value)', html)
-        self.assertIn('function activeOrbitalIndicesToText(value)', html)
-        self.assertIn('function normalizeApprovalOrbitalIndices(value)', html)
-        self.assertIn('unrestricted: alpha:4,5; beta:4,5', html)
-        self.assertIn('alpha:4,5; beta:4,5', html)
-        self.assertIn('function casRestrictedValueForActiveSpace(contract)', html)
-        self.assertNotIn("if (selectedReference === 'false')", html)
-        self.assertNotIn("document.getElementById('active-space-probe-strategy')", html)
-        self.assertIn('target_solver_options: targetSolverOptions', html)
-        self.assertIn("document.getElementById('restricted').value = taskSpec.restricted ? 'true' : 'false';", html)
-        self.assertIn("renderApprovalPanel(buildTaskApprovalFromResult(payload));", html)
-        self.assertIn('function buildCorrelatedSubspaceApprovalFromResult(payload)', html)
-        self.assertIn('function approvePendingCorrelatedSubspace()', html)
-        self.assertIn("applyPendingApprovalLifecycle('approve', 'correlated_subspace')", html)
-        self.assertIn('id="periodic-correlation-treatment"', html)
-        self.assertIn('<option value="hf_dmft">Hartree-Fock plus DMFT</option>', html)
-        self.assertIn('<option value="gw">Periodic G0W0</option>', html)
-        self.assertIn('<option value="gw_dmft">GW plus DMFT</option>', html)
-        self.assertIn('id="periodic-dmft-nbath" type="number" min="2"', html)
-        self.assertIn("Math.max(2, integerInputValue('periodic-dmft-nbath', 4))", html)
-        self.assertIn("const referenceLabel = isGwDmft ? 'DFT reference converged' : 'HF reference converged';", html)
-        self.assertIn("appendRow(`${isGwDmft ? 'GW+DMFT' : 'HF+DMFT'} converged`", html)
-        self.assertIn("appendRow('GW status'", html)
-        self.assertIn("'DMFT total energy'", html)
-        self.assertNotIn('taskSpec.restricted = true;', html)
-        self.assertIn('"approvalActiveSpaceTitle": "Active Space To Review"', html)
-        self.assertIn('"approvalActiveSpaceSystemMessage": "Automatic active-space selection generated a candidate. Review the structured proposal below."', html)
-        self.assertIn('"approvalActiveSpaceJsonEditor": "Advanced JSON Edit"', html)
-        self.assertNotIn('function activeSpaceApprovalEvidence(activeSpace)', html)
-        self.assertNotIn('id="approve-active-space-from-audit"', html)
-        self.assertNotIn('id="edit-active-space-from-audit"', html)
-        self.assertNotIn('id="run-casscf-from-audit"', html)
-        self.assertNotIn('function runCasscfFromApprovedActiveSpace()', html)
-        self.assertNotIn('active-space-audit-actions', html)
-        self.assertNotIn("${langText('orbitals', '轨道')}=", html)
-        self.assertNotIn("${langText('mode', '模式')}=", html)
-        self.assertIn("t('modelHamiltonianPrepared')", html)
-        self.assertNotIn('Reads a local PySCF input file generated by the builder UI.', html)
-        self.assertNotIn('暂不支持 Holstein-Hubbard', html)
-        self.assertNotIn('id="model-hamiltonian-hint"', html)
-        self.assertIn('待确认结构草案', html)
-        self.assertIn('确认计算', html)
-        self.assertIn('<div class="conversation-request">', html)
-        self.assertIn('.conversation-request { display: grid; gap: 0.45rem; margin-top: 0.9rem; }', html)
-        self.assertNotIn('.conversation-request { display: grid; gap: 0.45rem; margin-top: 0.9rem; padding-top: 0.9rem; border-top:', html)
-        self.assertLess(html.index('<div id="conversation" class="conversation">'), html.index('<div id="approval-panel" class="approval-panel">'))
-        self.assertLess(html.index('<div id="approval-panel" class="approval-panel">'), html.index('<div class="conversation-request">'))
-        self.assertLess(html.index('<div class="conversation-request">'), html.index('<div class="conversation-action-bar">'))
-        self.assertLess(html.index('<div class="conversation-action-bar">'), html.index('<div class="conversation-actions">'))
-        self.assertLess(html.index('<div class="conversation-actions">'), html.index('<div id="compute-confirm-panel" class="compute-confirm-panel">'))
-        self.assertLess(html.index('<div id="compute-confirm-panel" class="compute-confirm-panel">'), html.index('<div class="conversation-secondary-actions">'))
-        self.assertIn('id="active-space-section" class="active-space-details"', html)
-        self.assertIn('<summary id="active-space-section-title">Active Space</summary>', html)
-        self.assertIn('id="active-space-summary" class="active-space-summary"', html)
-        self.assertIn('class="active-space-top-row"', html)
-        self.assertIn('id="screen-active-space" type="button" class="secondary"', html)
-        self.assertIn('"activeSpaceScreenButton": "Auto Select"', html)
-        self.assertNotIn('id="active-space-probe-strategy"', html)
-        self.assertNotIn('labelActiveSpaceProbeStrategy', html)
-        self.assertNotIn('active_space_probe_strategy_options', html)
-        self.assertNotIn('Screen Active Space', html)
-        self.assertIn('id="active-space-contract-title"', html)
-        self.assertIn('"labelNcas": "Active Orbital Count"', html)
-        self.assertNotIn('"labelNcas": "Active Orbitals"', html)
-        self.assertIn('id="post-cas-controls" class="post-cas-controls"', html)
-        self.assertNotIn('id="active-space-manual-editor"', html)
-        self.assertNotIn('id="post-cas-section" class="inline-settings"', html)
-        self.assertIn('id="active-space-solver"', html)
-        self.assertIn('<option value="block2_dmrg">block2 DMRG</option>', html)
-        self.assertIn('id="model-root-control"', html)
-        self.assertIn('id="model-nroots" type="number" min="1" step="1" value="1"', html)
-        self.assertIn('function syncModelSolverControls()', html)
-        self.assertIn("solverName === 'fci' || solverName === 'block2_dmrg'", html)
-        self.assertIn('solver = { name: solverName, options: { nroots } };', html)
-        self.assertIn("nroots > 1 && !outputs.includes('excited_states')", html)
-        self.assertIn("output !== 'excited_states'", html)
-        self.assertIn('excitedStatesOutput.disabled = !supportsRoots;', html)
-        self.assertIn('if (!supportsRoots) excitedStatesOutput.checked = false;', html)
-        self.assertIn('id="model-dmet-controls" class="form-section stack hidden"', html)
-        self.assertIn('id="model-dmet-execution-mode"', html)
-        self.assertIn('<option value="">Automatic</option>', html)
-        self.assertIn('<option value="translational">Translational symmetry</option>', html)
-        self.assertIn('<option value="finite_graph">Finite graph</option>', html)
-        self.assertIn('<option value="primitive_cell">Primitive cell</option>', html)
-        self.assertNotIn('Auto (symmetry-aware)', html)
-        self.assertNotIn('Auto (Unrestricted)', html)
-        self.assertIn('id="model-dmet-reference-density"', html)
-        self.assertIn('<option value="pm" selected>0 (Paramagnetic)</option>', html)
-        self.assertIn('<option value="af">Antiferromagnetic</option>', html)
-        self.assertIn('<option value="fm">Ferromagnetic</option>', html)
-        self.assertNotIn('Initializes only the UHF spin-density seed. The auxiliary DMET correlation potential always starts from zero.', html)
-        self.assertIn('<select id="model-dmet-interacting-bath">', html)
-        self.assertIn('if (executionMode) options.execution_mode = executionMode;', html)
-        self.assertIn('const loadedFragmentMode = modelDmetFragmentMode(modelDmetSavedOptions);', html)
-        self.assertNotIn('execution_mode: executionMode,', html)
-        self.assertNotIn('fragment_definition: fragmentMode,', html)
-        self.assertIn('id="model-dmet-spin-sector" class="dmet-spin-sector"', html)
-        self.assertIn('id="model-dmet-validation" class="field-validation"', html)
-        self.assertIn('function renderDmetSpinSector()', html)
-        self.assertIn('function validateDmetModelControls()', html)
-        self.assertIn("['libDMET Sz', sector.libdmet_sz]", html)
-        self.assertIn("['physical Sz', sector.physical_sz]", html)
-        self.assertIn('solver: document.getElementById(\'model-solver\').value === \'dmet\'', html)
-        self.assertIn('const dmetFormError = await validateDmetModelControls();', html)
-        self.assertIn("name: 'dmet'", html)
-        self.assertIn('options: collectDmetSolverOptions()', html)
-        self.assertIn('density_tolerance:', html)
-        self.assertIn('<strong>1RDM Tolerance</strong>', html)
-        self.assertIn("'DMET convergence criteria'", html)
-        self.assertIn("'Final DMET changes'", html)
-        self.assertIn('<option value="block2_dmrg">block2 DMRG</option>', html)
-        self.assertIn('id="model-dmet-block2-preset"', html)
-        self.assertIn('id="model-dmet-block2-ordering"', html)
-        self.assertIn("copyFormContract(modelDmetSavedOptions.impurity_solver_options)", html)
-        self.assertIn("appendRow('DMRG impurity convergence'", html)
-        self.assertIn("'DMRG final discarded weight'", html)
-        self.assertIn("appendRow('DMRG MPS continuations'", html)
-        self.assertIn("modelNroots: document.getElementById('model-nroots').value", html)
-        self.assertIn("document.getElementById('model-nroots').value = form.modelNroots || '1';", html)
-        self.assertIn('id="state-energies-panel" class="detail-panel hidden"', html)
-        self.assertIn('function renderTargetedStateEnergies(results)', html)
-        self.assertIn('id="state-target-controls" class="active-space-details hidden"', html)
-        self.assertIn('id="state-target-nroots" type="number" step="1" min="1" value="1"', html)
-        self.assertIn('id="state-average-weights" type="text"', html)
-        self.assertIn("method === 'casscf' && stateTargetNroots > 1", html)
-        self.assertIn('target_solver_options: targetsCas ? stateTargetOptions : {}', html)
-        self.assertIn('activeSpaceContract.target_solver_options || {}', html)
-        self.assertIn("['Number of roots', casscf.nroots]", html)
-        self.assertIn("['State-average weights', isStateAveraged && Array.isArray(dmrg.state_average_weights)", html)
-        self.assertIn('id="localization-scope"', html)
-        self.assertIn('<option value="active_space">block2 active space</option>', html)
-        self.assertIn('"localizationScopeActiveSpace": "block2 active space"', html)
-        self.assertIn('id="orbital-ordering"', html)
-        self.assertIn('<option value="fiedler">Fiedler</option>', html)
-        self.assertIn('id="manual-orbital-order"', html)
-        self.assertIn('localization_scope: localizationScope', html)
-        self.assertIn('orbital_ordering: orbitalOrdering', html)
-        self.assertIn("orbital_order: orbitalOrdering === 'manual' ? orbitalOrder : []", html)
-        self.assertIn('function syncOrbitalProcessingControls()', html)
-        self.assertIn("const targetMethod = pendingApproval.target_method || 'casscf';", html)
-        self.assertIn('id="block2-analysis-panel"', html)
-        self.assertIn('id="block2-state-section" class="block2-state-section hidden"', html)
-        self.assertIn('renderBlock2Analysis', html)
-        self.assertIn("['Planned bond-dimension cap', bondPlan.exact_bond_dimension_cap]", html)
-        self.assertIn('bondPlan.effective_bond_dimensions.join', html)
-        self.assertIn('casResult.orbital_provenance', html)
-        self.assertIn("['Final active orbitals', provenance.output_basis ? block2OrbitalBasisLabel(provenance.output_basis) : null]", html)
-        self.assertIn("['Executed permutation', isIdentityPermutation(permutation) ? null : compactOrbitalPermutation(permutation)]", html)
-        self.assertIn('Unavailable because the block2 NPDM interface failed', html)
-        self.assertNotIn('Matrix is stored in the block2 array artifact', html)
-        self.assertIn('id="block2-entanglement-grid" class="block2-analysis-grid hidden"', html)
-        self.assertIn('id="block2-entanglement-note" class="block2-entanglement-note hidden"', html)
-        self.assertIn("['Root', 'Total energy (a.u.)', 'Excitation energy (a.u.)']", html)
-        self.assertIn("setBlock2SectionVisibility('block2-entropy-section', showEntropy);", html)
-        self.assertIn("setBlock2SectionVisibility('block2-state-section', showStateEnergies);", html)
-        self.assertIn("entanglementGrid.classList.toggle('single-column', visibleEntanglementSections === 1);", html)
-        self.assertIn('.block2-analysis-grid.single-column { grid-template-columns: minmax(0, 42rem); }', html)
-        self.assertIn('.block2-bar-fill { display: block;', html)
-        self.assertIn('Entanglement diagnostics were not requested for this run.', html)
-        self.assertIn('.result-table.block2-state-table', html)
-        self.assertIn('id="sc-nevpt2-enabled" type="checkbox"', html)
-        self.assertIn('id="sc-nevpt2-root" type="number" step="1" min="0" max="0" value="0"', html)
-        self.assertIn('root: 0,', html)
-        self.assertNotIn("root: integerInputValue('sc-nevpt2-root', 0)", html)
-        self.assertIn('function syncPostCasControls()', html)
-        self.assertIn("const supportedReference = (method === 'casci' || method === 'casscf') && !unrestricted && activeSpaceSolver !== 'block2_dmrg';", html)
-        self.assertIn('unrestricted CAS is not supported', html)
-        self.assertIn("document.getElementById('restricted').addEventListener('change', syncPostCasControls);", html)
-        self.assertIn('post_cas: {', html)
-        self.assertIn('sc_nevpt2: {', html)
-        self.assertIn('await executePreparedRequest(JSON.stringify(prepared.probe_request));', html)
-        self.assertNotIn("taskSpec.post_cas = { sc_nevpt2: { enabled: false, root: 0, density_fit: true } };", html)
-        self.assertIn('payload.structured_results.post_cas_results.sc_nevpt2', html)
-        self.assertIn("appendRow('SC-NEVPT2 correction'", html)
-        self.assertIn("langText('Final energy', '最终能量')", html)
-        self.assertIn('function screenActiveSpace()', html)
-        self.assertIn('.active-space-details { border: 0; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0;', html)
-        self.assertIn('.active-space-details summary::after { content: "+";', html)
-        self.assertNotIn('id="label-outputs"', html)
-        self.assertNotIn('#label-outputs', html)
-        self.assertNotIn('Analysis Outputs', html)
-        self.assertIn('.output-group[data-output-family="model_hamiltonian"] > .checkbox-item:first-child { grid-column: 1 / -1; }', html)
-        self.assertIn('result-table-block', html)
-        self.assertIn('.result-notes { margin: 0; padding-left: 1.25rem; color: #334155; }', html)
-        self.assertIn('renderTableWithNotes(\'summary\', [langText(\'Item\', \'项目\'), langText(\'Value\', \'数值\')], rows, notes, t(\'summaryEmpty\'), \'compact\');', html)
-        self.assertIn('"diagnosticDataAnalysisTitle": "Data Analysis"', html)
-        self.assertIn('"diagnosticLevelTitle": "Correlation Level"', html)
-        self.assertIn('"diagnosticMethodTitle": "Method Recommendation"', html)
-        self.assertIn('"activeSpaceAuditTitle": "Active Space Audit"', html)
-        self.assertIn("renderTableWithSections('strong-correlation-diagnostics', ['Item', 'Value'], rows, [", html)
-        self.assertIn("langText('Correlation evidence', '电子关联证据')", html)
-        self.assertIn("langText('Solver stress', '求解器风险')", html)
-        self.assertIn("langText('State and parameter context', '态与参数特征')", html)
-        self.assertIn('活性轨道数', html)
-        self.assertIn('活性电子数', html)
-        self.assertNotIn('活性轨道数 (ncas)', html)
-        self.assertNotIn('活性电子数 (nelecas)', html)
-        self.assertNotIn('id="continue-editing"', html)
-        self.assertIn('准备请求', html)
-        self.assertIn('Prepare Request', html)
-        self.assertIn('PySCF 计算助手', html)
-        self.assertIn('将自然语言整理为可审查的 PySCF 请求，并通过预定义 workflow 执行计算。', html)
-        self.assertIn('id="study-agent-link"', html)
-        self.assertIn('href="/computational-study/"', html)
-        self.assertIn('"openStudyAgent": "Planner Agent"', html)
-        self.assertIn('font-size: 0.92rem', html)
-        self.assertIn("document.getElementById('study-agent-link').textContent = t('openStudyAgent');", html)
-        self.assertIn('function invalidatePendingExecution()', html)
-        self.assertIn('prepared.execution_request_text || prepared.request_text', html)
-        self.assertNotIn('await executePreparedRequest(prepared.request_text);', html)
-        self.assertIn('approval.probe_request', html)
-        self.assertIn('approvedProbeRequest', html)
-        self.assertIn('id="confirm-compute" type="button" disabled', html)
-        self.assertNotIn('id="compute-confirm-hint"', html)
-        self.assertNotIn('The request is ready. Review the structure and parameters, then start the PySCF calculation.', html)
-        self.assertNotIn('Prepare the request first. Calculation will be enabled when ready.', html)
-        self.assertIn('Analyze Results', html)
-        self.assertIn('未配置 LLM，无法分析结果', html)
-        self.assertNotIn("window.localStorage.setItem('pyscf-agent-ui-language', currentLanguage);", html)
-        self.assertNotIn('if (LANGUAGE_SWITCH_ENABLED)', html)
-        self.assertNotIn("languageToggle.addEventListener('click'", html)
-        self.assertIn("window.localStorage.removeItem('pyscf-agent-ui-language');", html)
-        self.assertIn('Analyze Results', html)
-        self.assertIn('llmResultAnalysisAvailable', html)
-        self.assertIn('canAnalyzeCurrentResult', html)
-        self.assertIn('approvePendingStructure', html)
-        self.assertIn("document.getElementById('approve-structure').addEventListener('click', approvePendingApproval);", html)
-        self.assertIn('const approval = pendingApproval;', html)
-        self.assertIn('approval.can_run_immediately', html)
-        self.assertIn('>Auto Select</button>', html)
-        self.assertIn('>AVAS AO/fragment targets</strong>', html)
-        self.assertIn('placeholder="e.g. Fe 3d or atom:0,1"', html)
-        self.assertIn('cancelPendingStructure', html)
-        self.assertIn("document.getElementById('cancel-structure').addEventListener('click', cancelPendingApproval);", html)
-        self.assertIn('confirmCompute', html)
-        self.assertNotIn('function continueEditing()', html)
-        self.assertIn('analyzeCurrentResult', html)
-        self.assertIn('/api/analyze-result', html)
-        self.assertIn('approved_structured_request', html)
-        self.assertIn("item.kind === 'intent' || item.content === '已解析用户请求'", html)
-        self.assertIn("item.content === 'Parsed user request'", html)
-        self.assertIn('"runStarted": "The task has started running."', html)
-        self.assertIn('"statusCalculating": "Calculating"', html)
-        self.assertIn('"runCancelled": "The calculation was stopped by the user."', html)
-        self.assertIn("postCalculationLifecycle('/api/run-submit'", html)
-        self.assertIn("postCalculationLifecycle('/api/run-status'", html)
-        self.assertIn("postCalculationLifecycle('/api/run-collect'", html)
-        self.assertIn("postCalculationLifecycle('/api/run-cancel'", html)
-        self.assertIn("clearButton.textContent = isStopping ? t('stopping') : t('stop');", html)
-        self.assertIn("updateActiveTaskSessionStatus('cancelled');", html)
-        self.assertNotIn("fetch('/api/run',", html)
-        self.assertIn('"runCompleted": "The task completed successfully."', html)
-        self.assertIn('"runEnded": "The task has finished."', html)
-        self.assertIn('"analyzeEmptyResult": "Analysis finished, but the returned content was empty."', html)
-        self.assertIn('"summaryDefaultsLabel": "Defaults"', html)
-        self.assertIn('"summaryPrecisionLabel": "Precision Note"', html)
-        self.assertNotIn('function buildRequestSummary(', html)
-        self.assertNotIn('请求来源：${', html)
-        self.assertNotIn('LLM 状态：${', html)
-        self.assertNotIn('已提取字段：${', html)
-        self.assertIn("blocks.push(`[raw_stderr]\\n${payload.raw_stderr}`);", html)
-        self.assertIn("t('noStderrAnalysis')", html)
-        self.assertIn('renderTableWithNotes(\'summary\', [langText(\'Item\', \'项目\'), langText(\'Value\', \'数值\')], rows, notes, t(\'summaryEmpty\'), \'compact\');', html)
-        self.assertIn("renderTableWithSections('strong-correlation-diagnostics', ['Item', 'Value'], rows, [", html)
-
-    def test_periodic_task_controls_and_structured_request_are_rendered(self):
-        html = assistant_ui_source(web_ui.build_index_html())
-
-        self.assertIn('<option value="periodic" data-label-key="taskFamilyPeriodic">', html)
-        self.assertIn('id="periodic-section"', html)
-        self.assertIn('id="periodic-file" type="file"', html)
-        self.assertNotIn('id="periodic-file" type="file" accept=', html)
-        self.assertIn('id="periodic-structure-text"', html)
-        self.assertIn('id="periodic-basis"', html)
-        self.assertIn('<option value="gth-szv-molopt-sr" selected>GTH-SZV-MOLOPT-SR</option>', html)
-        self.assertIn('id="periodic-pseudo"', html)
-        self.assertIn('<option value="gth-pade">GTH-PADE (H-Rn)</option>', html)
-        self.assertIn('<option value="gth-pbe" selected>GTH-PBE (H-Rn)</option>', html)
-        self.assertIn('id="periodic-method"', html)
-        self.assertIn('id="periodic-xc"', html)
-        self.assertIn('id="periodic-kmesh-x"', html)
-        self.assertIn('id="periodic-kmesh-y"', html)
-        self.assertIn('id="periodic-kmesh-z"', html)
-        self.assertIn('id="periodic-kpoint-scheme"', html)
-        self.assertIn('id="periodic-band-path-mode"', html)
-        self.assertIn('<option value="auto" selected data-label-key="periodicBandPathModeAuto">', html)
-        self.assertIn('<option value="seekpath" data-label-key="periodicBandPathModeSeekpath">', html)
-        self.assertIn('id="periodic-band-path"', html)
-        self.assertIn('id="periodic-band-special-points"', html)
-        self.assertIn('id="periodic-band-path-npoints"', html)
-        self.assertIn('id="periodic-band-path-reference-distance"', html)
-        self.assertIn('id="periodic-band-path-symprec"', html)
-        self.assertIn('<option value="gamma_centered" selected>Gamma-centered</option>', html)
-        self.assertIn('id="periodic-numerics-section" class="active-space-details"', html)
-        self.assertIn('id="periodic-precision"', html)
-        self.assertIn('id="periodic-ke-cutoff"', html)
-        self.assertIn('id="periodic-fft-mesh-x"', html)
-        self.assertIn('id="periodic-density-fitting"', html)
-        self.assertIn('<option value="fft" selected>FFTDF</option>', html)
-        self.assertIn('id="periodic-df-auxbasis"', html)
-        self.assertIn('id="periodic-exxdiv"', html)
-        self.assertIn('<option value="ewald" selected>Ewald</option>', html)
-        self.assertIn('id="periodic-smearing"', html)
-        self.assertIn('id="periodic-smearing-sigma"', html)
-        self.assertIn('id="periodic-smearing-fix-spin"', html)
-        self.assertIn('id="periodic-kpoint-shift-x"', html)
-        self.assertIn('function renderPeriodicStructurePreview(preview)', html)
-        self.assertIn('function previewPeriodicStructure()', html)
-        self.assertIn("fetch('/api/periodic-structure-preview'", html)
-        self.assertIn('function collectPeriodicFormData()', html)
-        self.assertIn('function validatePeriodicFormControls()', html)
-        self.assertIn('function syncPeriodicNumericalControls()', html)
-        self.assertIn('function syncPeriodicBandPathControls(seedFromPreview = false)', html)
-        self.assertIn('function parsePeriodicBandSpecialPoints(value)', html)
-        self.assertIn("task_type: 'periodic'", html)
-        self.assertIn("density_fitting_method: densityFittingMethod", html)
-        self.assertIn("smearing_method: smearingMethod", html)
-        self.assertIn("kpoint_scheme: document.getElementById('periodic-kpoint-scheme').value", html)
-        self.assertIn('band_path_mode: bandPathMode', html)
-        self.assertIn(
-            "band_path: bandPathMode === 'custom' || bandPathMode === 'explicit' ? bandPath : null",
-            html,
+    def run_js(self, body):
+        source = '\n'.join(
+            [
+                self.source,
+                '(async () => {',
+                body,
+                '})().catch(e => {console.error(e); process.exitCode = 1;});',
+            ]
         )
-        self.assertIn("band_path_special_points: bandPathMode === 'explicit' ? explicitSpecialPoints : {}", html)
-        self.assertIn("band_path_npoints: integerInputValue('periodic-band-path-npoints', 80)", html)
-        self.assertIn("band_path_reference_distance: numericInputValue('periodic-band-path-reference-distance', 0.025)", html)
-        self.assertIn("band_path_symprec: numericInputValue('periodic-band-path-symprec', 1e-5)", html)
-        self.assertIn("const seekpathMode = mode === 'seekpath'", html)
-        self.assertIn("preview.seekpath_preview", html)
-        self.assertIn("seekpath_symprec: numericInputValue('periodic-band-path-symprec', 1e-5)", html)
-        self.assertIn('seekpathPreview.explicit_point_count', html)
-        self.assertIn('value="band_structure"', html)
-        self.assertIn('High-symmetry band structure', html)
-        self.assertIn('outputs: selectedOutputValues()', html)
-        self.assertIn("if (task_spec.task_type === 'periodic')", html)
-        self.assertIn("renderComputeConfirmPanel(t('computeReady'), preparedRequestText);", html)
-        self.assertIn("langText('Energy per cell', '每晶胞总能')", html)
-        self.assertIn("langText('Mean-field band gap', '平均场带隙')", html)
-        self.assertIn("taskType === 'periodic' ? payload.structured_results.band_gap", html)
-        self.assertIn("langText('Direct band gap', '直接带隙')", html)
-        self.assertIn("langText('Fermi level', '费米能级')", html)
-        self.assertIn('pyscf_get_fermi_smearing_chemical_potential', html)
+        result = subprocess.run(
+            ['node', '--input-type=commonjs', '-'],
+            input=source,
+            text=True,
+            capture_output=True,
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_molecular_form_keeps_method_specific_options(self):
+        self.run_js("""
+            let task = collectFormData();
+            assert.deepEqual([task.charge, task.spin], [0, 0]);
+            assert.deepEqual(task.density_fitting, {enabled: false, auxbasis: null, apply_to: 'scf'});
+            field('method').value = 'dft';
+            field('density-fitting-auxbasis').value = '';
+            task = collectFormData();
+            assert.equal(task.xc, field('xc').value);
+            assert.deepEqual(task.density_fitting, {enabled: true, auxbasis: null, apply_to: 'scf'});
+            field('method').value = 'casscf';
+            field('density-fitting-auxbasis').value = 'def2-svp-jkfit';
+            field('state-target-nroots').value = '2';
+            task = collectFormData();
+            assert.equal(task.xc, null);
+            assert.equal(task.density_fitting.auxbasis, 'def2-svp-jkfit');
+            assert.deepEqual(task.active_space.target_solver_options, {nroots: 2, state_average_weights: [0.5, 0.5]});
+            assert.ok(task.outputs.includes('excited_states'));
+        """)
+
+    def test_periodic_band_path_defaults_and_explicit_points(self):
+        self.run_js(r"""
+            field('task-family').value = 'periodic';
+            const task = collectFormData();
+            const cell = task.periodic;
+            assert.deepEqual([cell.basis, cell.pseudo], ['gth-szv-molopt-sr', 'gth-pbe']);
+            assert.deepEqual([cell.kpoint_scheme, cell.density_fitting_method, cell.exxdiv], ['gamma_centered', 'fft', 'ewald']);
+            assert.deepEqual([cell.band_path_mode, cell.band_path_npoints, cell.band_path_symprec], ['auto', 80, 1e-5]);
+            assert.deepEqual(task.outputs, ['energy', 'band_gap', 'fermi_energy']);
+            outputs['periodic-output-group'].find(o => o.value === 'band_structure').checked = true;
+            assert.ok(collectFormData().outputs.includes('band_structure'));
+            field('periodic-band-path-mode').value = 'explicit';
+            field('periodic-band-path').value = 'GX';
+            field('periodic-band-special-points').value = 'G: 0 0 0\nX: 0.5 0 0';
+            const explicit = collectFormData().periodic;
+            assert.equal(explicit.band_path, 'GX');
+            assert.deepEqual(explicit.band_path_special_points, {G: [0, 0, 0], X: [0.5, 0, 0]});
+            field('periodic-band-path-mode').value = 'seekpath';
+            const automatic = collectFormData().periodic;
+            assert.equal(automatic.band_path, null);
+            assert.deepEqual(automatic.band_path_special_points, {});
+            assert.equal(automatic.band_path_reference_distance, 0.025);
+        """)
+
+    def test_multiroot_summary_distinguishes_reference_and_casscf_convergence(self):
+        self.run_js("""
+            renderDefaultsAndRetries = renderDiagnostics = renderAttempts = noop;
+            const tables = {};
+            renderTableWithNotes = (id, headers, rows) => {tables[id] = {headers, rows};};
+            renderSummary({
+              execution_status: 'completed',
+              task_spec: {task_type: 'molecular', method: {name: 'casscf'}},
+              structured_results: {converged: false, reference_converged: true, energy_unit: 'Ha',
+                requested_root_count: 2, state_energies: [-1.25, -1], excitation_energies: [0, 0.25]},
+            });
+            const summary = Object.fromEntries(tables.summary.rows);
+            assert.equal(summary['Initial reference converged'], 'yes');
+            assert.equal(summary['CASSCF converged'], 'no');
+            const {headers, rows} = tables['state-energies'];
+            assert.deepEqual(headers, ['Root', 'Total energy (Ha)', 'Excitation energy (Ha)']);
+            assert.deepEqual(rows.map(([root, energy, gap]) => [root, Number(energy), Number(gap)]),
+                             [['0 (ground)', -1.25, 0], ['1', -1, 0.25]]);
+        """)
+
+    def test_empty_structure_blocks_preparation_and_clears_previous_confirmation(self):
+        self.run_js("""
+            field('request').value = field('atom').value = '';
+            renderComputeConfirmPanel('Ready', 'previous request');
+            await runAgent();
+            assert.deepEqual(lastPreparedPayload.missing_fields, ['atom']);
+            assert.equal(lastPreparedPayload.status, 'needs_clarification');
+            assert.ok(field('atom-validation').textContent);
+            assert.equal(field('confirm-compute').disabled, true);
+            await confirmCompute();
+            assert.deepEqual(requests, []);
+        """)
+
+    def test_each_family_requires_explicit_confirmation_before_submission(self):
+        self.run_js("""
+            field('request').value = '';
+            field('atom').value = 'He 0 0 0';
+            field('model-hamiltonian-input-file').value = 'model.json';
+            field('periodic-structure-text').value = 'unit cell';
+            applyTaskSpecToForm = noop;
+            validatePeriodicFormControls = () => '';
+            previewPeriodicStructure = async () => true;
+            responses['/api/prepare'] = {status: 'ready', execution_request_text: JSON.stringify(collectFormData())};
+            const submitted = [];
+            executePreparedRequest = async text => submitted.push(JSON.parse(text).task_type);
+            for (const family of ['molecular', 'model_hamiltonian', 'periodic']) {
+              field('task-family').value = family;
+              await runAgent();
+              assert.deepEqual(submitted, []);
+              assert.equal(field('confirm-compute').disabled, false);
+              await confirmCompute();
+              assert.deepEqual(submitted.splice(0), [family]);
+            }
+            assert.deepEqual(requests.map(r => r.path), ['/api/prepare']);
+        """)
+
+    def test_model_edit_updates_the_reviewed_request_and_preview(self):
+        self.run_js("""
+            field('task-family').value = 'model_hamiltonian';
+            field('model-hamiltonian-input-file').value = 'original.json';
+            field('request').value = 'Change hopping to 2';
+            currentTaskLifecycle = {revision: 1};
+            const updated = {...collectFormData(), model_hamiltonian_input_file: 'updated.json'};
+            responses['/api/model-hamiltonian-edit'] = {status: 'ready', structured_request: updated,
+                                                       lifecycle: {revision: 2}};
+            let preview;
+            applyTaskSpecToForm = task => field('model-hamiltonian-input-file').value = task.model_hamiltonian_input_file;
+            previewModelHamiltonianStructure = async () => {preview = field('model-hamiltonian-input-file').value;};
+            await runAgent();
+            assert.equal(requests.length, 1);
+            assert.equal(requests[0].body.lifecycle.revision, 1);
+            assert.equal(requests[0].body.request, 'Change hopping to 2');
+            assert.equal(currentTaskLifecycle.revision, 2);
+            assert.equal(preview, 'updated.json');
+            assert.deepEqual(JSON.parse(pendingExecutionRequest), updated);
+        """)
+
+    def test_active_space_approval_waits_for_the_review_response(self):
+        self.run_js("""
+            pendingApproval = {type: 'active_space', target_solver: 'block2_dmrg'};
+            field('approval-atom').value = JSON.stringify({ncas: 2, nelecas: 2, orbital_indices: [0, 1]});
+            setSelectValue = (id, value) => {field(id).value = value;};
+            writeActiveSpaceContractToForm = syncMethodControls = updateActiveSpaceSummary = clearApprovalPanel = noop;
+            responses['/api/task-review-action'] = {lifecycle: {stage: 'ready'}};
+            const approval = approvePendingActiveSpace();
+            assert.equal(field('confirm-compute').disabled, true);
+            await approval;
+            assert.equal(requests[0].body.review_type, 'active_space');
+            assert.equal(currentTaskLifecycle.stage, 'ready');
+            assert.equal(field('confirm-compute').disabled, false);
+            const task = JSON.parse(pendingExecutionRequest);
+            assert.equal(task.active_space.approved, true);
+            assert.equal(task.solver.name, 'block2_dmrg');
+        """)
+
+    def test_concurrent_stop_clicks_send_one_cancellation_for_the_active_run(self):
+        self.run_js("""
+            setCalculationControls = noop;
+            calculationInProgress = true;
+            activeRunHandle = {run_id: 'r1'};
+            activeRunTarget = 'local';
+            responses['/api/run-cancel'] = {status: {state: 'cancelled'}};
+            assert.deepEqual(await Promise.all([stopActiveCalculation(), stopActiveCalculation()]), [true, true]);
+            assert.equal(requests.length, 1);
+            assert.deepEqual(requests[0].body.handle, activeRunHandle);
+            assert.equal(requests[0].body.execution_target, 'local');
+            assert.equal(activeRunLastState, 'cancelled');
+        """)
+
+    def test_status_refresh_recovers_interrupted_polling_and_collects_once(self):
+        self.run_js("""
+            beginTaskExecutionRun = () => ({runId: 'r1', workDir: 'runs'});
+            invalidateResultAnalysis = setCalculationControls = updateRunDirectoryFromHandle = noop;
+            applyCollectedRunPayload = payload => {lastExecutionPayload = payload;};
+            const handle = {run_id: 'r1'};
+            responses['/api/run-submit'] = {handle};
+            // No status response on the first poll. The handle must survive the interruption.
+            assert.equal(await executePreparedRequest('prepared'), false);
+            assert.deepEqual(requests.map(r => r.path), ['/api/run-submit', '/api/run-status']);
+            assert.equal(requests[0].body.resource_profile, 'small');
+            assert.deepEqual(activeRunHandle, handle);
+            assert.equal(field('refresh-status').disabled, false);
+            responses['/api/run-status'] = {status: {state: 'completed', report_available: true}};
+            responses['/api/run-collect'] = {run_id: 'r1'};
+            assert.ok(await refreshActiveRunStatus());
+            assert.ok(await refreshActiveRunStatus());
+            const collected = requests.filter(r => r.path === '/api/run-collect');
+            assert.equal(collected.length, 1);
+            assert.deepEqual(collected[0].body.handle, handle);
+            assert.equal(collected[0].body.prepared_request, 'prepared');
+            assert.equal(collected[0].body.execution_target, 'local');
+        """)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -488,6 +488,33 @@ class StudyReviewActionTests(unittest.TestCase):
         )
         self.assertTrue(require_plan_cost_approval(StudyPlan.from_dict(approved['plan']))['can_execute'])
 
+    def test_spin_mismatch_offers_recorded_total_spin_retry(self):
+        workflow = build_report_workflow({
+            'system_type': 'molecular', 'status': 'completed_with_issues',
+            'comparison_table': [{
+                'case_id': 'case-0001', 'status': 'unconverged', 'solver': 'fci', 'method': 'casscf',
+                'cas_spin_state': 'mismatch', 'cas_spin_square': 2.0, 'cas_target_total_spin': 0.0,
+            }],
+        })
+        action_ids = [action['id'] for action in workflow['allowed_actions']]
+        self.assertEqual(action_ids[0], 'retry_total_spin')
+        self.assertNotIn('expand_active_space', action_ids)
+        plan = recovery_plan(molecular_case(approved=True))
+        before = copy.deepcopy(plan)
+        result = apply_study_review_action('retry_total_spin', plan=plan, case_ids=['case-0001'],
+                                           plan_kind='static')
+        self.assertTrue(result['can_run'])
+        request = result['plan']['cases'][0]['request']
+        self.assertEqual(request['solver'], {'name': 'fci', 'options': {'total_spin': 0.0}})
+        self.assertEqual(plan, before)
+
+    def test_total_spin_retry_rejects_non_cas_cases(self):
+        case = molecular_case(approved=True)
+        case['request']['method'] = 'ccsd'
+        with self.assertRaisesRegex(StudyReviewActionError, 'total-spin retry needs'):
+            apply_study_review_action('retry_total_spin', plan=recovery_plan(case),
+                                      case_ids=['case-0001'], plan_kind='static')
+
 
 if __name__ == '__main__':
     unittest.main()

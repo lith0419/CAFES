@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from computational_study_agent.application import StudyApplicationService
 from pyscf_agent.application import CalculationApplicationService
@@ -69,6 +70,9 @@ class MCPStudyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(resource.contents[0].text), prepared['plan'])
         status = await self.call('get_study_status', study_id=study_id)
         self.assertEqual(status['status'], 'prepared')
+        listed = await self.call('list_studies')
+        self.assertEqual(listed['studies'], [{'study_id': study_id, 'name': STUDY_SPEC['name'],
+                                             'mode': 'static', 'status': 'prepared'}])
         self.assertEqual(status['task_status_counts'], {'not_executed': 2})
         self.assertEqual(self.executor.submit_count, 0)
         submission = await self.call('submit_study', study_id=study_id)
@@ -83,11 +87,43 @@ class MCPStudyTests(unittest.IsolatedAsyncioTestCase):
                                    case_ids=[prepared['plan']['cases'][0]['case_id']], plan_kind='static')
         self.assertTrue(reviewed['saved'])
         self.assertEqual(reviewed['case_ids'], [prepared['plan']['cases'][0]['case_id']])
+        self.assertEqual(reviewed['retry_action']['execution_case_ids'], reviewed['case_ids'])
+        self.assertNotIn('plan', reviewed['retry_action'])
+        pending = (await self.call('get_study_status', study_id=study_id))['pending_review']
+        self.assertEqual(pending['kind'], 'retry_cases')
+        self.assertEqual(pending['action_id'], reviewed['retry_action']['action_id'])
         self.assertEqual(self.executor.submit_count, 1)
         await self.call('submit_study', study_id=study_id)
         report = (await self.call('collect_study', study_id=study_id, include_report=True))['report']
         self.assertEqual([case['attempt_count'] for case in report['cases']], [2, 1])
         self.assertEqual(report['cases'][1], collected['report']['cases'][1])
+        self.assertEqual(self.executor.submit_count, 2)
+
+    @with_client
+    async def test_retry_requires_current_revision_and_approval_of_this_preview(self):
+        from tests.computational_study_agent.test_retry_collection import plan_for_service
+
+        plan = plan_for_service(2)
+        self.service.run_study(plan, work_dir=str(self.root))
+        context = await self.call('get_retry_context', study_id=plan.study_id)
+        path = self.root / plan.study_id / 'study-plan.json'
+        saved = json.loads(path.read_text())
+        saved['resource_policy']['determinant_review_threshold'] = 1
+        path.write_text(json.dumps(saved))
+        selection = {'case_ids': ['case-0001'], 'case_overrides': {'case-0001': {'runtime.max_cycle': 100}}}
+        stale = await self.client.call_tool('prepare_retry', {**context, **selection})
+        self.assertTrue(stale.is_error)
+        context = await self.call('get_retry_context', study_id=plan.study_id)
+        preview = await self.call('prepare_retry', **context, **selection)
+        self.assertTrue(preview['cost_estimate']['approval_required'])
+        self.assertEqual(preview['execution_case_ids'], selection['case_ids'])
+        args = {'study_id': plan.study_id, 'action_id': preview['action_id']}
+        blocked = await self.client.call_tool('start_retry', args)
+        self.assertTrue(blocked.is_error)
+        self.assertIn('CostApprovalRequired', str(blocked.content))
+        self.assertEqual(self.executor.submit_count, 1)
+        self.assertTrue((await self.call('start_retry', **args, approve_cost=True))['started'])
+        self.assertFalse((await self.call('start_retry', **args, approve_cost=True))['started'])
         self.assertEqual(self.executor.submit_count, 2)
 
     @with_client
@@ -110,10 +146,41 @@ class MCPStudyTests(unittest.IsolatedAsyncioTestCase):
         tools = (await self.client.list_tools()).tools
         submission = next(tool for tool in tools if tool.name == 'submit_study')
         self.assertNotIn('prepared_plan', submission.input_schema['properties'])
-        for tool in ('submit_study', 'get_study_status', 'collect_study'):
+        for tool in ('submit_study', 'get_study_status', 'collect_study', 'cancel_study'):
             result = await self.client.call_tool(tool, {'study_id': '../elsewhere'})
             self.assertTrue(result.is_error)
         self.assertEqual(self.executor.submit_count, 0)
+
+    @with_client
+    async def test_cancel_study_checks_target_and_preserves_finished_invocations(self):
+        prepared = await self.call('prepare_study', study_spec=STUDY_SPEC)
+        study_id = prepared['study_id']
+        remote = await self.client.call_tool('cancel_study', {'study_id': study_id})
+        self.assertTrue(remote.is_error)
+        self.assertIn('local Studies only', str(remote.content))
+        self.service._task_executor = Mock()
+        self.service._task_executor.describe.return_value = {'executor_id': 'local-process'}
+        (self.root / 'alias').symlink_to(self.root / study_id, target_is_directory=True)
+        alias = await self.client.call_tool('cancel_study', {'study_id': 'alias'})
+        self.assertTrue(alias.is_error)
+        self.assertEqual((await self.call('cancel_study', study_id=study_id))['status'], 'not_running')
+        path = self.root / study_id / 'study-invocation.json'
+        invocation = {'study_id': study_id, 'request': {'mode': 'static'}, 'execution_config': {},
+                      'started_at': 'current', 'finished_at': 'done', 'error': None}
+        path.write_text(json.dumps(invocation))
+        stale = await self.client.call_tool('cancel_study', {'study_id': study_id, 'expected_started_at': 'previous'})
+        self.assertTrue(stale.is_error)
+        self.assertEqual((await self.call('cancel_study', study_id=study_id))['status'], 'not_running')
+        self.assertEqual(json.loads(path.read_text()), invocation)
+        invocation['finished_at'] = None
+        path.write_text(json.dumps(invocation))
+        stopped = await self.call('cancel_study', study_id=study_id, expected_started_at='current')
+        self.assertTrue(stopped['cancelled'])
+        self.assertEqual(stopped['report_uri'], prepared['report_uri'])
+        saved = path.read_bytes()
+        self.assertTrue((await self.call('cancel_study', study_id=study_id))['cancelled'])
+        self.assertEqual(path.read_bytes(), saved)
+        self.service._task_executor.cancel.assert_not_called()
 
     @with_client
     async def test_analysis_reuses_agent_diagnostics_and_never_submits(self):
@@ -127,6 +194,8 @@ class MCPStudyTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('result_analysis', result)
         saved = self.service.load_report(prepared['study_id'], work_dir=str(self.root))
         self.assertEqual(saved['scan_path_diagnostics'], result['scan_path_diagnostics'])
+        summary = (await self.call('collect_study', study_id=prepared['study_id']))['summary']
+        self.assertEqual(summary['scan_path_diagnostics']['status'], result['scan_path_diagnostics']['status'])
         self.assertEqual(self.executor.submit_count, before)
 
     @with_client
@@ -165,6 +234,8 @@ class MCPStudyNumericalTests(unittest.IsolatedAsyncioTestCase):
                 submitted = await self.call(client, 'submit_study', study_id=study_id)
                 self.assertTrue(submitted['started'])
             async with Client(self.parameters(root)) as client:
+                listed = await self.call(client, 'list_studies')
+                self.assertEqual([s['study_id'] for s in listed['studies']], [study_id])
                 completed = await self.collect_when_ready(client, study_id)
                 self.assertEqual(completed['status'], 'succeeded')
                 self.assertEqual(len(list(Path(root).rglob('job-state.json'))), 2)
@@ -176,7 +247,7 @@ class MCPStudyNumericalTests(unittest.IsolatedAsyncioTestCase):
                                           action_id='increase_recovery_max_cycle',
                                           case_ids=[completed['cases'][0]['case_id']], plan_kind='static')
             async with Client(self.parameters(root)) as client:
-                await self.call(client, 'submit_study', study_id=study_id)
+                await self.call(client, 'start_retry', study_id=study_id, action_id=review['retry_action']['action_id'])
                 final = await self.collect_when_ready(client, study_id)
                 self.assertEqual(final['status'], 'succeeded')
                 self.assertNotIn('pending_review', final)

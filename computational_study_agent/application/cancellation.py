@@ -27,8 +27,10 @@ def _coordinator_pid(directory):
             args = shlex.split(fields[1])
             module = args.index('-m')
             study = args.index('--study-directory')
-            if (args[module + 1] == 'computational_study_agent.application.background'
-                    and Path(args[study + 1]).resolve() == directory):
+            # ps may print an unquoted Study directory containing spaces.
+            end = args.index('--lock-fd', study + 1) if '--lock-fd' in args else len(args)
+            if (args[module + 1:study] == ['computational_study_agent.application.background']
+                    and ' '.join(args[study + 1:end]) == str(directory)):
                 matches.append(int(fields[0]))
         except (ValueError, IndexError):
             continue
@@ -37,18 +39,92 @@ def _coordinator_pid(directory):
     return matches[0]
 
 
-def stop_study(self, study_id, *, work_dir=None):
-    directory = self._study_directory(study_id, work_dir)
+def _target(directory, study_id, expected_started_at):
     invocation = read_json(directory / INVOCATION_FILENAME)
-    if (invocation['execution_config'].get('execution_target', 'local') != 'local'
-            or self._task_executor is None
-            or self._task_executor.describe().get('executor_id') != 'local-process'):
+    if invocation.get('study_id') != study_id or directory.name != study_id:
+        raise ValueError('Saved invocation belongs to a different Study')
+    if not isinstance(invocation.get('execution_config'), dict) or not isinstance(invocation.get('request'), dict):
+        raise ValueError('Invalid saved Study invocation')
+    if invocation['execution_config'].get('execution_target', 'local') != 'local':
         raise ValueError('Stop Calculation currently supports local Studies only.')
-    started_at = invocation.get('started_at')
-    if study_is_locked(directory):
+    if not invocation.get('started_at') or (
+            expected_started_at is not None and invocation['started_at'] != expected_started_at):
+        raise ValueError('Study invocation changed; refresh and try again.')
+    return invocation
+
+
+def _inactive_result(study_id, invocation):
+    cancelled = bool(invocation.get('cancelled'))
+    code = (invocation.get('error') or {}).get('code')
+    unfinished = not invocation.get('finished_at') or code in (
+        'StudyExecutionInterrupted', 'StudyCancellationIncomplete'
+    )
+    if invocation and not cancelled and unfinished:
+        return None
+    return {'study_id': study_id, 'status': 'cancelled' if cancelled else 'not_running',
+            'cancelled': cancelled, 'jobs': [], 'errors': [],
+            'message': 'Study already cancelled.' if cancelled else 'No Study calculation is running.'}
+
+
+def _cancel_action(directory, request):
+    """The coordinator cannot finish its action ledger after SIGTERM."""
+    from .retries import cancel_retry
+
+    if request.get('mode') == 'retry':
+        cancel_retry(directory, request['action_id'])
+    elif request.get('mode') == 'dmet_continuation':
+        from . import dmet_continuation
+        record = dmet_continuation._read(directory, request['action_id'])
+        if record['study_id'] != directory.name or record['action_id'] != request['action_id']:
+            raise ValueError('DMET continuation belongs to a different Study or invocation')
+        if record['status'] in ('submitted', 'running'):
+            for step in record['steps']:
+                if step['status'] == 'running':
+                    step['status'] = cancel_retry(directory, step['retry_action_id'],
+                                                  continuation_case_id=step['case_id'])
+            record['status'] = 'cancelled'
+            dmet_continuation._write(directory, record)
+
+
+def _worker_handles(directory, errors):
+    """Keep stopping identifiable workers even if another receipt is incomplete."""
+    handles = {}
+    # A worker can start before the coordinator has persisted its receipt.
+    for path in [*discover_receipts(directory), *directory.rglob('job-state.json')]:
+        try:
+            if path.is_symlink():
+                raise ValueError('Refusing a linked execution record')
+            if path.name == 'job-state.json':
+                jobs = [JobHandle.from_dict(read_json(path)['handle'])]
+            else:
+                receipt = load_receipt(path)
+                if not receipt or not isinstance(receipt.get('jobs', {}), dict):
+                    raise ValueError('Missing or invalid execution receipt')
+                jobs = jobs_from_receipt(receipt).values()
+            for handle in jobs:
+                handles[(handle.work_dir, handle.run_id)] = handle
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            errors.append({'record': str(path.relative_to(directory)), 'message': str(exc)})
+    return handles.values()
+
+
+def stop_study(self, study_id, *, work_dir=None, expected_started_at=None):
+    directory = self._study_directory(study_id, work_dir)
+    if self._task_executor is None or self._task_executor.describe().get('executor_id') != 'local-process':
+        raise ValueError('Stop Calculation currently supports local Studies only.')
+    if not (directory / INVOCATION_FILENAME).is_file() and expected_started_at is None:
+        return _inactive_result(study_id, {})
+    invocation = _target(directory, study_id, expected_started_at)
+    if idle := _inactive_result(study_id, invocation):
+        return idle
+    started_at = invocation['started_at']
+    if not invocation.get('finished_at') and study_is_locked(directory):
         pid = _coordinator_pid(directory)
         if pid == os.getpid():
             raise ValueError('Cannot stop the serving process.')
+        # A replacement coordinator may have acquired the lock during PID lookup.
+        if idle := _inactive_result(study_id, _target(directory, study_id, started_at)):
+            return idle
         try:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -57,37 +133,36 @@ def stop_study(self, study_id, *, work_dir=None):
     # The coordinator must release it before we enumerate workers, so no next
     # refinement batch or sequential case can be created after cancellation.
     with study_lock(directory, reentrant=False, create=False, wait_seconds=5):
-        invocation = read_json(directory / INVOCATION_FILENAME)
-        if invocation.get('started_at') != started_at:
-            raise ValueError('The Study restarted during cancellation; refresh and try again.')
-        handles = {}
-        for path in discover_receipts(directory):
-            for handle in jobs_from_receipt(load_receipt(path)).values():
-                handles[(handle.work_dir, handle.run_id)] = handle
-        # Cover the startup window before the coordinator persists its receipt.
-        for path in directory.rglob('job-state.json'):
-            state = read_json(path)
-            if state.get('handle'):
-                handle = JobHandle.from_dict(state['handle'])
-                handles[(handle.work_dir, handle.run_id)] = handle
+        invocation = _target(directory, study_id, started_at)
+        if idle := _inactive_result(study_id, invocation):
+            return idle
         results, errors = [], []
-        for handle in handles.values():
+        active_workers = False
+        for handle in _worker_handles(directory, errors):
             try:
                 if handle.executor_id != 'local-process':
                     raise ValueError('Refusing a nonlocal worker in a local Study')
                 (Path(handle.work_dir).resolve() / handle.run_id).resolve().relative_to(directory)
                 status = self._task_executor.status(handle)
                 if not status.terminal:
+                    active_workers = True
                     status = self._task_executor.cancel(handle)
                 results.append(status.to_dict())
                 if not status.terminal:
                     errors.append({'run_id': handle.run_id, 'message': 'Cancellation has not completed.'})
             except Exception as exc:
                 errors.append({'run_id': handle.run_id, 'message': str(exc)})
+        if not errors and not active_workers and (invocation.get('error') or {}).get('code') == 'StudyExecutionInterrupted':
+            return _inactive_result(study_id, {})
+        if not errors:
+            try:
+                _cancel_action(directory, invocation['request'])
+            except (ValueError, OSError, KeyError, TypeError) as exc:
+                errors.append({'action_id': invocation['request'].get('action_id'), 'message': str(exc)})
         invocation.update(finished_at=_now(), stop_requested_at=_now(),
                           cancelled=not errors, cancellation_errors=errors)
         invocation['error'] = ({'code': 'StudyCancellationIncomplete',
-                                'message': 'Some workers could not be confirmed stopped.'} if errors else None)
+                                'message': 'Some workers or actions could not be confirmed stopped.'} if errors else None)
         _write(directory, invocation)
         # Reconcile terminal workers into the ordinary saved results without
         # advancing refinement or retrying any case.
@@ -99,5 +174,5 @@ def stop_study(self, study_id, *, work_dir=None):
                 _write(directory, invocation)
         return {'study_id': study_id, 'status': 'stop_incomplete' if errors else 'cancelled',
                 'cancelled': not errors, 'jobs': results, 'errors': errors,
-                'message': ('Some workers could not be confirmed stopped. Retry Stop Calculation.'
+                'message': ('Some workers or actions could not be confirmed stopped. Retry Stop Calculation.'
                             if errors else 'Calculation stopped. Existing results and logs are preserved.')}

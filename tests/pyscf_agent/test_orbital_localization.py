@@ -4,6 +4,7 @@ import unittest
 import numpy as np
 from pyscf import ao2mo, fci, gto, scf
 
+from pyscf_agent.providers import close_temporary_scf_checkpoint
 from pyscf_agent.backend.correlation.cas_execution import _active_orbital_provenance
 from pyscf_agent.backend.correlation.orbital_localization import localize_orbital_block
 from pyscf_agent.contracts import (
@@ -17,6 +18,7 @@ class OrbitalLocalizationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.mol = gto.M(atom=[('H', (0, 0, i * 1.1)) for i in range(6)], basis='sto-3g', verbose=0)
         cls.mf = scf.RHF(cls.mol).run(conv_tol=1e-12)
+        cls.addClassCleanup(close_temporary_scf_checkpoint, cls.mf)
         assert cls.mf.converged
         cls.overlap = cls.mf.get_ovlp()
 

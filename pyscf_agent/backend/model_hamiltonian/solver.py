@@ -882,22 +882,35 @@ def generate_model_hamiltonian_input_script(
     spec_json = json.dumps(normalized_spec, ensure_ascii=False, indent=2)
     return f'''from __future__ import annotations
 
+from contextlib import redirect_stdout
 import json
+import sys
+
+from pyscf_agent.backend.artifacts import get_run_dir
+from pyscf_agent.backend.execution import prepare_script_run, export_script_result, solver_scratch_directory
 from pyscf_agent.backend.model_hamiltonian.solver import run_model_hamiltonian_solver
+from pyscf_agent.contracts import task_spec_from_dict
 
 model_spec = json.loads({spec_json!r})
 outputs = {normalized_outputs!r}
 solver_options = {options!r}
-result = run_model_hamiltonian_solver(
-    model_spec,
-    solver_name={normalized_solver!r},
-    outputs=outputs,
-    solver_options=solver_options,
-    runtime={asdict(runtime)!r},
-    embedding_provider={embedding_provider!r},
-)
-result.pop('_transient_dmrg_arrays', None)
-result.pop('_transient_dmet_arrays', None)
-result.pop('_transient_provider_logs', None)
-print(json.dumps(result, indent=2))
+task_spec = task_spec_from_dict({{
+    'task_type': 'model_hamiltonian',
+    'model_hamiltonian': {{'spec': model_spec}},
+    'solver': {{'name': {normalized_solver!r}, 'options': solver_options}},
+}})
+# PySCF binds its default output stream when the runtime check imports it.
+with redirect_stdout(sys.stderr):
+    state = prepare_script_run()
+    result = run_model_hamiltonian_solver(
+        model_spec,
+        solver_name={normalized_solver!r},
+        outputs=outputs,
+        solver_options=solver_options,
+        scratch_directory=solver_scratch_directory(get_run_dir(state), task_spec.solver.name),
+        runtime={asdict(runtime)!r},
+        embedding_provider={embedding_provider!r},
+    )
+    result = export_script_result(state, task_spec, result)
+print(json.dumps(result, indent=2, allow_nan=False))
 '''

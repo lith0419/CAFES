@@ -32,7 +32,6 @@ def _build_structure_approval(
     request_text: Optional[str],
     missing_fields: List[str],
     clarification_questions: List[str],
-    locale: str,
 ) -> Optional[Dict[str, Any]]:
     candidate_atom = _normalize_string(structured_request.get('atom'))
     if not candidate_atom:
@@ -60,9 +59,9 @@ def _build_structure_approval(
         'type': 'structure',
         'field': 'atom',
         'source': structure_source,
-        'system_message': t(locale, 'prepare_approval_system_message'),
-        'confirm_label': t(locale, 'prepare_confirm_label'),
-        'cancel_label': t(locale, 'prepare_cancel_label'),
+        'system_message': t('prepare_approval_system_message'),
+        'confirm_label': t('prepare_confirm_label'),
+        'cancel_label': t('prepare_cancel_label'),
         'draft_value': candidate_atom,
         'structured_request': copy.deepcopy(structured_request),
         'safe_structured_request': _compact_request_payload(safe_structured_request),

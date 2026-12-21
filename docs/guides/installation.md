@@ -37,7 +37,7 @@ From a wheel or a source checkout (no Git checkout is needed for the
 configuration commands):
 
 ```bash
-python -m pip install dist/pyscf_agent-0.3.0-py3-none-any.whl   # or: python -m pip install .
+python -m pip install dist/pyscf_agent-0.3.1rc1-py3-none-any.whl   # or: python -m pip install .
 pyscf-agent-configure check
 pyscf-agent-configure verify-install
 ```
@@ -59,7 +59,7 @@ python3.12 -m venv ~/.venvs/pyscf-agent
 source ~/.venvs/pyscf-agent/bin/activate
 python -m pip install --no-deps \
   -r distribution/offline/requirements-linux-x86_64-py312.lock
-python -m pip install --no-deps dist/pyscf_agent-0.3.0-py3-none-any.whl
+python -m pip install --no-deps dist/pyscf_agent-0.3.1rc1-py3-none-any.whl
 python -m pip check
 ```
 

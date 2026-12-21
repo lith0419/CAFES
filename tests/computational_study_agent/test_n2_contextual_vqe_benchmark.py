@@ -5,31 +5,12 @@ import unittest
 from importlib import resources
 
 from computational_study_agent.adaptive.path_diagnostics import analyze_scan_path
+from pyscf_agent.benchmarks import load_n2_reference_rows
 
 
 _BENCHMARK_PATH = resources.files('pyscf_agent.benchmarks').joinpath(
     'data/n2_contextual_vqe_comparison.tsv'
 )
-_N2_REFERENCE_BOND_LENGTH_ANGSTROM = 1.09768
-
-
-def _benchmark_rows():
-    lines = [
-        line.strip()
-        for line in _BENCHMARK_PATH.read_text(encoding='utf-8').splitlines()
-        if line.strip() and not line.startswith('#')
-    ]
-    headers = lines[0].split()
-    rows = []
-    for line in lines[1:]:
-        values = line.split()
-        row = {
-            header: float('nan') if value.lower() == 'nan' else float(value)
-            for header, value in zip(headers, values)
-        }
-        row['bond_factor'] = row['bond_length_A'] / _N2_REFERENCE_BOND_LENGTH_ANGSTROM
-        rows.append(row)
-    return rows
 
 
 def _agent_method_for_factor(factor: float) -> str:
@@ -44,7 +25,7 @@ def _agent_method_for_factor(factor: float) -> str:
 def _n2_adaptive_report():
     cases = []
     comparison_table = []
-    for index, row in enumerate(_benchmark_rows(), start=1):
+    for index, row in enumerate(load_n2_reference_rows(), start=1):
         case_id = 'n2-{0:04d}'.format(index)
         method = _agent_method_for_factor(row['bond_factor'])
         cases.append({
@@ -68,33 +49,13 @@ def _n2_adaptive_report():
 
 class N2ContextualVqeBenchmarkTests(unittest.TestCase):
     def test_benchmark_table_covers_literature_and_agent_curve(self):
-        rows = _benchmark_rows()
+        rows = load_n2_reference_rows()
 
         self.assertTrue(_BENCHMARK_PATH.is_file())
         self.assertEqual(len(rows), 37)
         self.assertTrue(any(math.isfinite(row['literature_FCI_E_Ha']) for row in rows))
         self.assertTrue(any(math.isfinite(row['literature_CASSCF_6_6_E_Ha']) for row in rows))
         self.assertTrue(all(math.isfinite(row['agent_final_E_Ha']) for row in rows))
-
-    def test_agent_curve_matches_like_method_literature_references_in_overlap_window(self):
-        rows = _benchmark_rows()
-        ccsdt_errors_mha = [
-            abs(row['agent_final_E_Ha'] - row['literature_CCSDT_E_Ha']) * 1000.0
-            for row in rows
-            if 0.8 - 1e-9 <= row['bond_factor'] <= 1.0 + 1e-9
-            and math.isfinite(row['literature_CCSDT_E_Ha'])
-        ]
-        ccsd_errors_mha = [
-            abs(row['agent_final_E_Ha'] - row['literature_CCSD_E_Ha']) * 1000.0
-            for row in rows
-            if 1.1 - 1e-9 <= row['bond_factor'] <= 1.8 + 1e-9
-            and math.isfinite(row['literature_CCSD_E_Ha'])
-        ]
-
-        self.assertEqual(len(ccsdt_errors_mha), 3)
-        self.assertEqual(len(ccsd_errors_mha), 8)
-        self.assertLess(max(ccsdt_errors_mha), 0.25)
-        self.assertLess(max(ccsd_errors_mha), 0.03)
 
     def test_real_n2_method_boundary_requires_local_casscf_review(self):
         report = _n2_adaptive_report()

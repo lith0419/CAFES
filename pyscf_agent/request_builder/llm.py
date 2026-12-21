@@ -29,7 +29,7 @@ from .constants import (
     _STRUCTURED_OUTPUT_SUPPORT,
 )
 from .utils import _normalize_string
-from ..pyscf_i18n import normalize_locale, t
+from ..pyscf_i18n import require_english
 
 
 def llm_request_builder_is_configured() -> bool:
@@ -184,10 +184,6 @@ def _llm_timeout() -> float:
         return 30.0
 
 
-def _system_prompt(locale: str) -> str:
-    return SYSTEM_PROMPT
-
-
 def _llm_capability_payload() -> Dict[str, Any]:
     registry = default_registry()
     requestable_outputs = [
@@ -264,7 +260,7 @@ def _llm_response_json_schema() -> Dict[str, Any]:
     return schema
 
 
-def _build_llm_payload(messages, task_spec_seed, *, structured_output: bool, locale: str):
+def _build_llm_payload(messages, task_spec_seed, *, structured_output: bool):
     capability_payload = _llm_capability_payload()
     payload = {
         'model': os.getenv(LLM_MODEL_ENV),
@@ -272,7 +268,7 @@ def _build_llm_payload(messages, task_spec_seed, *, structured_output: bool, loc
         'messages': [
             {
                 'role': 'system',
-                'content': _system_prompt(locale),
+                'content': SYSTEM_PROMPT,
             },
             {
                 'role': 'user',
@@ -311,60 +307,7 @@ def _llm_endpoint(base_url: str) -> str:
     return normalized + '/chat/completions'
 
 
-def _execution_feedback_prompt(locale: str) -> str:
-    if normalize_locale(locale) == 'en':
-        return '''
-You are reviewing the result of a PySCF agent run for the user.
-Reply in English, concise and actionable.
-
-Rules:
-- Only reply when the user should change the next prompt or structured request.
-- If the task succeeded and no user action is needed, return an empty response.
-- If the task failed, was blocked, unconverged, or missed key information, say what to change in the next prompt.
-- If an ActiveSpaceAudit candidate requires approval, tell the user to review the Active Space approval panel instead of asking them to manually set approved=true in chat.
-- For an unavailable periodic basis or pseudopotential, recommend only replacements explicitly listed by the backend as verified compatible for all structure elements. Never infer alternatives from basis-set names or size.
-- Distinguish requested low-energy FCI or DMRG roots from a complete many-body spectrum. Do not call a calculation incomplete when all requested roots were returned.
-- `state_energies` and `excitation_energies` are result fields; the corresponding requestable output is `excited_states`.
-- `dmrg_spin_square` is a derived postprocessing metric; the requestable numerical output is `symmetry_analysis`.
-- Treat task_spec.solver as the executed solver. Do not report a conflicting solver copied from nested Model Hamiltonian input metadata.
-- For a DMET model task, `block2_dmrg` is a valid nested `solver.options.impurity_solver`; keep the top-level solver as `dmet` and do not advise moving the impurity solver to the top level.
-- Keep active-space probes separate from the approved CAS calculation. A probe's SCF status is evidence for ActiveSpaceAudit and is not the final CAS task status.
-- For CASSCF, `reference_converged=false` describes only the initial mean-field orbital guess when `reference_status.affects_task_status=false`. If CASSCF/DMRG and all targeted roots converged, treat the task as succeeded and mention the reference issue only as a limitation; do not ask for a rerun merely to clear that flag.
-- Ground your advice in the execution result provided. Do not invent chemistry facts.
-- Keep the answer within 3 short sentences.
-'''.strip()
-    return EXECUTION_FEEDBACK_PROMPT
-
-
-def _result_analysis_prompt(locale: str) -> str:
-    if normalize_locale(locale) == 'en':
-        prompt = '''
-You are writing a formal result analysis for a PySCF agent run.
-Reply in English, professional, concise, and grounded in the provided execution result.
-When the payload contains `wiki_evidence`, use it only to interpret the results and to propose next steps; take every number and observation from the execution result, and name the wiki rule a recommendation follows.
-
-Output requirements:
-- Use the following section titles exactly once when applicable:
-    1. Calculation Overview
-    2. Key Results
-    3. Interpretation
-    4. Reliability and Limitations
-    5. Next Steps
-- Use complete sentences, not chatty dialogue.
-- If the task failed or was blocked, clearly state what prevented a valid chemistry conclusion.
-- For an unavailable periodic basis or pseudopotential, mention only replacements explicitly listed by the backend as verified compatible for all structure elements. If none are listed, do not invent one.
-- Do not invent chemistry facts not supported by the execution result.
-- Respect the relevant output contracts in the user payload; registered result fields and artifact kinds are generated outputs.
-- Distinguish requested low-energy FCI or DMRG roots from a complete many-body spectrum, and do not call a completed target-root calculation incomplete.
-- Refer to requestable capabilities rather than generated result fields. In particular, use `excited_states` and `symmetry_analysis`, not `state_energies`, `excitation_energies`, or `dmrg_spin_square`.
-- Keep active-space probe results separate from the approved CAS calculation. For CASSCF, an unconverged initial mean-field orbital guess is a limitation rather than a failed final result when `reference_status.affects_task_status=false` and the CASSCF/DMRG solver converged.
-- Keep the full answer within 8 short paragraphs or bullet-like lines.
-'''.strip()
-        return prompt
-    return RESULT_ANALYSIS_PROMPT
-
-
-def _result_context(request_text: str, execution_report: Dict[str, Any], locale: str) -> Dict[str, Any]:
+def _result_context(request_text: str, execution_report: Dict[str, Any]) -> Dict[str, Any]:
     """Project available results once, with only the contracts they actually use."""
     try:
         request = json.loads(request_text)
@@ -399,7 +342,7 @@ def _result_context(request_text: str, execution_report: Dict[str, Any], locale:
         'prepared_request': request,
         'execution_report': compact,
         'registered_output_contracts': selected,
-        'response_language': t(locale, 'response_language'),
+        'response_language': 'English',
     }
 
 
@@ -437,7 +380,7 @@ def _should_retry_without_structured_output(exc: Exception) -> bool:
             and any(reason in message for reason in ('unsupported', 'not supported', 'does not support')))
 
 
-def _call_llm(messages, task_spec_seed, *, locale: str = 'en', http_post: Optional[HttpPost] = None) -> Dict[str, Any]:
+def _call_llm(messages, task_spec_seed, *, http_post: Optional[HttpPost] = None) -> Dict[str, Any]:
     base_url = os.getenv(LLM_BASE_URL_ENV)
     model = os.getenv(LLM_MODEL_ENV)
     if not base_url or not model:
@@ -450,7 +393,7 @@ def _call_llm(messages, task_spec_seed, *, locale: str = 'en', http_post: Option
     prefer_structured_output = _structured_output_support_status(config_key) != 'unsupported'
     if prefer_structured_output:
         try:
-            response = post(endpoint, _build_llm_payload(messages, task_spec_seed, structured_output=True, locale=locale), headers, _llm_timeout())
+            response = post(endpoint, _build_llm_payload(messages, task_spec_seed, structured_output=True), headers, _llm_timeout())
             if config_key is not None and _extract_structured_payload(response) is not None:
                 _STRUCTURED_OUTPUT_SUPPORT[config_key] = True
         except Exception as exc:
@@ -458,9 +401,9 @@ def _call_llm(messages, task_spec_seed, *, locale: str = 'en', http_post: Option
                 raise
             if config_key is not None:
                 _STRUCTURED_OUTPUT_SUPPORT[config_key] = False
-            response = post(endpoint, _build_llm_payload(messages, task_spec_seed, structured_output=False, locale=locale), headers, _llm_timeout())
+            response = post(endpoint, _build_llm_payload(messages, task_spec_seed, structured_output=False), headers, _llm_timeout())
     else:
-        response = post(endpoint, _build_llm_payload(messages, task_spec_seed, structured_output=False, locale=locale), headers, _llm_timeout())
+        response = post(endpoint, _build_llm_payload(messages, task_spec_seed, structured_output=False), headers, _llm_timeout())
     return _parse_llm_response(response)
 
 
@@ -573,7 +516,6 @@ _PERIODIC_RESOURCE_UNAVAILABLE_RE = re.compile(
 
 def _deterministic_periodic_resource_feedback(
     execution_report: Dict[str, Any],
-    locale: str,
 ) -> Optional[Dict[str, str]]:
     messages = [
         message
@@ -601,42 +543,23 @@ def _deterministic_periodic_resource_feedback(
             replacement_text = message[replacement_start + len(replacement_marker):].split('.', 1)[0]
             replacements = [item.strip() for item in replacement_text.split(',') if item.strip()]
 
-        if normalize_locale(locale) == 'en':
-            resource_label = 'basis set' if kind == 'basis' else 'pseudopotential'
-            field_name = 'periodic.basis' if kind == 'basis' else 'periodic.pseudo'
-            if replacements:
-                choices = ' or '.join('`{0}`'.format(item) for item in replacements)
-                feedback_parts.append(
-                    'The periodic {0} `{1}` is unavailable for {2}; change `{3}` to {4}. '
-                    'These replacements were verified against the installed PySCF data for every element in the structure.'.format(
-                        resource_label, requested, elements, field_name, choices
-                    )
+        resource_label = 'basis set' if kind == 'basis' else 'pseudopotential'
+        field_name = 'periodic.basis' if kind == 'basis' else 'periodic.pseudo'
+        if replacements:
+            choices = ' or '.join('`{0}`'.format(item) for item in replacements)
+            feedback_parts.append(
+                'The periodic {0} `{1}` is unavailable for {2}; change `{3}` to {4}. '
+                'These replacements were verified against the installed PySCF data for every element in the structure.'.format(
+                    resource_label, requested, elements, field_name, choices
                 )
-            else:
-                feedback_parts.append(
-                    'The periodic {0} `{1}` is unavailable for {2}, and no registered replacement covers the complete structure. '
-                    'Provide a custom PySCF {0} or extend the capability registry.'.format(
-                        resource_label, requested, elements
-                    )
-                )
+            )
         else:
-            resource_label = '周期基组' if kind == 'basis' else '周期赝势'
-            field_name = 'periodic.basis' if kind == 'basis' else 'periodic.pseudo'
-            if replacements:
-                choices = ' 或 '.join('`{0}`'.format(item) for item in replacements)
-                feedback_parts.append(
-                    '当前{0} `{1}` 对 {2} 不可用；请将 `{3}` 改为 {4}。'
-                    '这些替代项均已用本机 PySCF 数据对结构中的全部元素验证。'.format(
-                        resource_label, requested, elements, field_name, choices
-                    )
+            feedback_parts.append(
+                'The periodic {0} `{1}` is unavailable for {2}, and no registered replacement covers the complete structure. '
+                'Provide a custom PySCF {0} or extend the capability registry.'.format(
+                    resource_label, requested, elements
                 )
-            else:
-                feedback_parts.append(
-                    '当前{0} `{1}` 对 {2} 不可用，并且已注册选项中没有覆盖完整结构的替代项；'
-                    '请提供自定义 PySCF {0}或扩展 capability registry。'.format(
-                        resource_label, requested, elements
-                    )
-                )
+            )
     if not feedback_parts:
         return None
     return {
@@ -721,12 +644,12 @@ def build_execution_feedback(
     locale: str = 'en',
     http_post: Optional[HttpPost] = None,
 ) -> Optional[Dict[str, str]]:
+    require_english(locale)
     normalized_request = _normalize_string(request_text)
     if not normalized_request or not isinstance(execution_report, dict):
         return None
 
-    locale = normalize_locale(locale)
-    deterministic_feedback = _deterministic_periodic_resource_feedback(execution_report, locale)
+    deterministic_feedback = _deterministic_periodic_resource_feedback(execution_report)
     if deterministic_feedback is not None:
         return deterministic_feedback
     deterministic_feedback = _deterministic_missing_output_feedback(execution_report)
@@ -747,12 +670,12 @@ def build_execution_feedback(
         'messages': [
             {
                 'role': 'system',
-                'content': _execution_feedback_prompt(locale),
+                'content': EXECUTION_FEEDBACK_PROMPT,
             },
             {
                 'role': 'user',
                 'content': json.dumps({
-                    **_result_context(normalized_request, execution_report, locale),
+                    **_result_context(normalized_request, execution_report),
                     'registered_embedding_impurity_solvers': _llm_capability_payload().get(
                         'supported_embedding_impurity_solvers', []
                     ),
@@ -782,6 +705,7 @@ def build_result_analysis(
     locale: str = 'en',
     http_post: Optional[HttpPost] = None,
 ) -> Optional[str]:
+    require_english(locale)
     if not llm_request_builder_is_configured():
         return None
 
@@ -794,17 +718,16 @@ def build_result_analysis(
     if not base_url or not model:
         return None
 
-    locale = normalize_locale(locale)
     payload = {
         'model': model,
         'messages': [
             {
                 'role': 'system',
-                'content': _result_analysis_prompt(locale),
+                'content': RESULT_ANALYSIS_PROMPT,
             },
             {
                 'role': 'user',
-                'content': json.dumps(_result_context(normalized_request, execution_report, locale), ensure_ascii=False),
+                'content': json.dumps(_result_context(normalized_request, execution_report), ensure_ascii=False),
             },
         ],
     }

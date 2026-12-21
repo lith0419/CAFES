@@ -5,6 +5,8 @@ import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from ..study_state import checkpoint_artifact
+
 
 DMRG_STATE_TRACKING_SCHEMA = 'pyscf-agent.dmrg-state-tracking.v1'
 
@@ -39,21 +41,15 @@ def _status(case_record: Dict[str, Any]) -> str:
 
 
 def _artifact_path(case_record: Dict[str, Any], kind: str) -> Optional[Path]:
-    task_report = _task_report(case_record)
-    for artifact in task_report.get('artifacts') or ():
-        if not isinstance(artifact, dict) or artifact.get('kind') != kind:
-            continue
-        raw_path = artifact.get('path')
-        if not isinstance(raw_path, str) or not raw_path.strip():
-            continue
-        path = Path(raw_path).expanduser()
-        if not path.is_absolute():
-            work_dir = task_report.get('work_dir')
-            if isinstance(work_dir, str) and work_dir.strip():
-                path = Path(work_dir).expanduser() / path
-        if path.is_file():
-            return path.resolve()
-    return None
+    artifact = checkpoint_artifact(case_record, kind)
+    if not artifact:
+        return None
+    path = Path(artifact['path']).expanduser()
+    if not path.is_absolute():
+        work_dir = _task_report(case_record).get('work_dir')
+        if isinstance(work_dir, str) and work_dir.strip():
+            path = Path(work_dir).expanduser() / path
+    return path.resolve() if path.is_file() else None
 
 
 def _root_rdms(case_record: Dict[str, Any]) -> Optional[List[Any]]:

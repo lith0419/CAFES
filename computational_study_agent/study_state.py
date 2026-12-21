@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pyscf_agent.schema_contracts import TASK_REPORT_SCHEMA
 
+import copy
 import json
 import hashlib
 import threading
@@ -12,6 +13,19 @@ from typing import Any, Dict
 
 
 REPORT_LOCK = threading.RLock()
+
+
+def checkpoint_artifact(checkpoint: Dict[str, Any], kind: str) -> Dict[str, Any] | None:
+    """Retries append artifacts in execution order. Never fall back to stale evidence."""
+    report = checkpoint.get('task_report') if isinstance(checkpoint, dict) else None
+    artifacts = report.get('artifacts') if isinstance(report, dict) else None
+    if not isinstance(artifacts, list):
+        return None
+    for artifact in reversed(artifacts):
+        if isinstance(artifact, dict) and artifact.get('kind') == kind:
+            path = artifact.get('path')
+            return copy.deepcopy(artifact) if isinstance(path, str) and path.strip() else None
+    return None
 
 
 def case_index(records: Any, label: str) -> Dict[str, Dict[str, Any]]:

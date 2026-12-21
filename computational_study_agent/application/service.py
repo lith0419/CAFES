@@ -290,6 +290,8 @@ class StudyApplicationService:
 
     list_studies = saved_studies.list_studies
 
+    list_studies_page = saved_studies.list_studies_page
+
     _list_studies_in_root = saved_studies._list_studies_in_root
 
     _start_saved_study = saved_studies._start_saved_study

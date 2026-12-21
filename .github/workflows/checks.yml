@@ -10,6 +10,13 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - python: '3.10'
+            extras: dev
+          - python: '3.12'
+            extras: dev,mcp
     timeout-minutes: 20
     env:
       OPENBLAS_NUM_THREADS: '1'
@@ -19,12 +26,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
           cache: pip
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: python -m pip install -e '.[dev]'
+      - run: node agent_knowledge/curate_wiki.js --check
+      - run: python -m pip install -e '.[${{ matrix.extras }}]' 'build>=1.2,<2' 'setuptools>=77' wheel
+      - run: python -m pyscf_agent.configure check
+      - run: python -m pyscf_agent.configure verify-install
       - run: python -m ruff check .
+        if: matrix.python == '3.12'
       - run: python -m mypy
+        if: matrix.python == '3.12'
       - run: python -m unittest discover -s tests -t . -p 'test*.py'
+        if: matrix.python == '3.12'

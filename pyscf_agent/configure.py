@@ -43,14 +43,17 @@ PIP_PACKAGES = (
     'langgraph>=0.6.11,<1.0',
 )
 REQUIRED_IMPORTS = (
-    ('PySCF', 'pyscf', 'pyscf'),
-    ('h5py', 'h5py', 'h5py'),
-    ('spglib', 'spglib', 'spglib'),
-    ('Pillow', 'PIL', 'Pillow'),
-    ('ASE', 'ase', 'ase'),
-    ('SeeK-path', 'seekpath', 'seekpath'),
-    ('Matplotlib', 'matplotlib', 'matplotlib'),
-    ('LangGraph', 'langgraph', 'langgraph'),
+    ('NumPy', 'numpy'),
+    ('SciPy', 'scipy'),
+    ('PySCF', 'pyscf'),
+    ('h5py', 'h5py'),
+    ('spglib', 'spglib'),
+    ('Pillow', 'PIL'),
+    ('ASE', 'ase'),
+    ('SeeK-path', 'seekpath'),
+    ('Matplotlib', 'matplotlib'),
+    ('LangGraph', 'langgraph'),
+    ('pyscf-agent', 'pyscf_agent'),
 )
 SLURM_COMMANDS = ('sbatch', 'srun', 'squeue', 'sacct', 'scancel')
 SSH_COMMANDS = ('ssh',)
@@ -99,11 +102,76 @@ def missing_conda_packages() -> Tuple[str, ...]:
     return tuple(missing)
 
 
-def _distribution_version(distribution: str) -> str:
+def _project_metadata() -> Tuple[Optional[str], Sequence[str]]:
+    """Use the active source tree's constraints, or the wheel's core metadata."""
+    if SOURCE_ROOT is None:
+        return None, importlib.metadata.requires('pyscf-agent') or []
+
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        try:
+            import tomli as tomllib
+        except ImportError:
+            # Python 3.10 source checkouts may have only pip's bundled reader.
+            from pip._vendor import tomli as tomllib
+    with (SOURCE_ROOT / 'pyproject.toml').open('rb') as stream:
+        project = tomllib.load(stream)['project']
+    return project['version'], project.get('dependencies', [])
+
+
+def _version_checks() -> List[EnvironmentCheck]:
     try:
-        return importlib.metadata.version(distribution)
+        source_version, dependencies = _project_metadata()
+    except (ImportError, OSError) as exc:
+        return [EnvironmentCheck('missing', 'Project metadata', str(exc))]
+    except (KeyError, ValueError) as exc:
+        return [EnvironmentCheck('invalid', 'Project metadata', str(exc))]
+    checks = [EnvironmentCheck(
+        'ok', 'Project metadata',
+        str(SOURCE_ROOT / 'pyproject.toml') if SOURCE_ROOT else 'installed distribution metadata',
+    )]
+    # Leave installation and the import diagnostics usable in a bare environment.
+    try:
+        from packaging.requirements import Requirement
+        from packaging.version import Version
+    except ImportError as exc:
+        return checks + [EnvironmentCheck('missing', 'Version checks', str(exc))]
+
+    try:
+        installed = importlib.metadata.version('pyscf-agent')
+        detail = f'installed {installed}'
+        status = 'ok'
+        if source_version is not None:
+            detail += f', source {source_version}'
+            if Version(installed) != Version(source_version):
+                status = 'mismatch'
+                detail += '. Reinstall this checkout to refresh the metadata.'
+        checks.append(EnvironmentCheck(status, 'pyscf-agent version', detail))
     except importlib.metadata.PackageNotFoundError:
-        return 'unknown version'
+        checks.append(EnvironmentCheck('missing', 'pyscf-agent version', 'No installed distribution metadata'))
+    except ValueError as exc:
+        checks.append(EnvironmentCheck('invalid', 'pyscf-agent version', str(exc)))
+
+    for declaration in dependencies:
+        label = declaration
+        try:
+            requirement = Requirement(declaration)
+            if requirement.marker and not requirement.marker.evaluate({'extra': ''}):
+                continue
+            label = f'{requirement.name} version'
+            installed = importlib.metadata.version(requirement.name)
+            compatible = Version(installed) in requirement.specifier
+            checks.append(EnvironmentCheck(
+                'ok' if compatible else 'incompatible',
+                label,
+                f'installed {installed}, required {requirement.specifier or "any"}',
+            ))
+        except importlib.metadata.PackageNotFoundError:
+            checks.append(EnvironmentCheck('missing', label, f'No installed metadata for {declaration}'))
+        except ValueError as exc:
+            checks.append(EnvironmentCheck('invalid', label, str(exc)))
+    return checks
 
 
 def check_environment(
@@ -133,57 +201,17 @@ def check_environment(
         ),
         required=False,
     ))
-    metadata_path = SOURCE_ROOT / 'pyproject.toml' if SOURCE_ROOT else None
-    try:
-        installed_metadata = importlib.metadata.metadata('pyscf-agent')
-    except importlib.metadata.PackageNotFoundError:
-        installed_metadata = None
-    metadata_available = bool(metadata_path and metadata_path.is_file()) or installed_metadata is not None
-    metadata_detail = (
-        str(metadata_path)
-        if metadata_path and metadata_path.is_file()
-        else 'installed distribution metadata'
-    )
-    checks.append(EnvironmentCheck(
-        status='ok' if metadata_available else 'missing',
-        name='Project metadata',
-        detail=metadata_detail,
-    ))
-
-    for display_name, module_name, distribution in REQUIRED_IMPORTS:
+    for display_name, module_name in REQUIRED_IMPORTS:
         try:
-            importlib.import_module(module_name)
+            module = importlib.import_module(module_name)
         except Exception as exc:
-            checks.append(EnvironmentCheck(
-                status='missing',
-                name=display_name,
-                detail='{0}: {1}'.format(type(exc).__name__, exc),
-            ))
+            checks.append(EnvironmentCheck('missing', display_name, f'{type(exc).__name__}: {exc}'))
         else:
-            checks.append(EnvironmentCheck(
-                status='ok',
-                name=display_name,
-                detail=_distribution_version(distribution),
-            ))
-
-    try:
-        installed_version = importlib.metadata.version('pyscf-agent')
-        agent_module = importlib.import_module('pyscf_agent')
-    except Exception as exc:
-        checks.append(EnvironmentCheck(
-            status='missing',
-            name='pyscf-agent',
-            detail='{0}: {1}'.format(type(exc).__name__, exc),
-        ))
-    else:
-        checks.append(EnvironmentCheck(
-            status='ok',
-            name='pyscf-agent',
-            detail='{0} at {1}'.format(
-                installed_version,
-                getattr(agent_module, '__file__', 'unknown location'),
-            ),
-        ))
+            detail = f'import {module_name}'
+            if module_name == 'pyscf_agent':
+                detail += f' from {module.__file__}'
+            checks.append(EnvironmentCheck('ok', display_name, detail))
+    checks.extend(_version_checks())
 
     normalized_role = str(role or 'local').strip().lower()
     if normalized_role not in INSTALL_ROLES:

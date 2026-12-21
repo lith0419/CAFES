@@ -301,8 +301,7 @@ function adaptiveNextStepMessage(payload) {
   }
   const approvalRows = systemType === 'molecular' ? activeSpaceApprovalRows(payload) : [];
   const requiresActiveSpaceApproval = approvalRows.length > 0;
-  const rows = adaptiveRefinedRows(payload);
-  const unresolvedRows = rows.filter((row) => row && row.status && row.status !== 'succeeded');
+  const unresolvedRows = adaptiveUnresolvedRows(payload);
   const recoveryCount = Array.isArray(adaptive.recovery_decisions) ? adaptive.recovery_decisions.length : 0;
   if (systemType === 'molecular' && requiresActiveSpaceApproval) {
     const pathRefinementRows = approvalRows.filter((row) => row.plan_kind === 'path_refinement');
@@ -351,7 +350,29 @@ function adaptiveRefinedRows(payload) {
 }
 
 function adaptiveUnresolvedRows(payload) {
-  return adaptiveRefinedRows(payload).filter((row) => row && row.status && row.status !== 'succeeded');
+  return adaptiveRefinedRows(payload).filter((row) => row && (
+    (row.status && String(row.status).trim().toLowerCase() !== 'succeeded')
+    || row.publication_eligible === false
+  ));
+}
+
+function requiresQualityReview(row) {
+  return String(row.status || '').trim().toLowerCase() === 'succeeded' && row.publication_eligible === false;
+}
+
+function qualityReviewReason(task) {
+  const gate = (task.gate_decisions || []).slice().reverse().find((entry) => entry?.gate_id === 'task.execution_quality');
+  const failures = (gate?.checks || [])
+    .filter((check) => check && check.required !== false && ['failed', 'invalid'].includes(check.status))
+    .map((check) => {
+      const details = [];
+      if (check.observed != null) details.push(`observed ${check.observed}`);
+      if (check.expected != null) details.push(`expected ${check.expected}`);
+      if (check.limit != null) details.push(`${check.operator || 'limit'} ${check.limit}`);
+      const evidence = details.length ? ` (${details.join(', ')})` : '';
+      return [check.id + evidence, check.message].filter(Boolean).join(' — ');
+    });
+  return failures.join(' | ') || gate?.summary || 'The task report does not identify the failed quality check.';
 }
 
 function adaptiveRecoveryDecisionMap(report) {
@@ -369,35 +390,41 @@ function adaptiveUnresolvedSuggestion(row, decision = {}, actions = []) {
   if (!row) {
     return '';
   }
-  const proposal = actions.find((item) => item.description
-    && (!Array.isArray(item.case_ids) || item.case_ids.includes(row.case_id)));
+  const rowActions = actions.filter((item) => !Array.isArray(item.case_ids) || item.case_ids.includes(row.case_id));
+  const proposal = rowActions.find((item) => item.description);
   if (proposal) {
     return proposal.description;
   }
   const action = row.recovery_action || decision.recovery_action || '';
   const maxCycle = row.recovery_max_cycle || (decision.recovery_runtime && decision.recovery_runtime.max_cycle);
   const method = String(row.method || row.solver || decision.recovery_method || decision.recovery_solver || '').toLowerCase();
-  const statusText = String(row.status || '').toLowerCase();
+  const statusText = String(row.status || '').trim().toLowerCase();
+  if (requiresQualityReview(row)) {
+    return 'Review the task quality checks before including this result in a comparison or plot.';
+  }
+  const retrySpin = row.cas_spin_recovery_action === 'retry_total_spin'
+    || rowActions.some((item) => item.id === 'retry_total_spin');
+  if (row.cas_spin_state === 'mismatch' || (statusText === 'unconverged' && retrySpin)) {
+    if (row.cas_spin_recovery_summary) return row.cas_spin_recovery_summary;
+    if (retrySpin) return 'The CAS spin differs from the requested state. Retry with solver.options.total_spin set to the target S.';
+    return 'Check the requested total spin and the measured spin of each CAS root.';
+  }
   if (statusText === 'failed') {
     return row.dmrg_recovery_summary || 'Execution stopped with an error. Inspect the task error and provider log before choosing recovery; increasing iterations does not address an execution exception.';
   }
   if (statusText === 'unconverged' && method === 'dmet') {
     return 'Review the DMET energy, density-change, and density-fit residuals. Increase solver.options.max_iterations for more outer iterations; this does not change impurity SCF or FCI settings or guarantee convergence.';
   }
+  if (statusText === 'unconverged' && ['casscf', 'casci'].includes(method)) {
+    const benchmark = rowActions.some((item) => item.id === 'try_fci_recovery')
+      ? ' For a small basis, consider the available FCI benchmark.' : '';
+    return 'Review the CAS orbitals, electron count and convergence history before retrying.' + benchmark;
+  }
   const nextStep = row.next_step || decision.next_step || '';
-  const staleApprovalStep = (
-    nextStep
-    && statusText === 'unconverged'
-    && ['casscf', 'casci'].includes(method)
-    && nextStep.toLowerCase().includes('approve')
-  );
-  if (nextStep && !staleApprovalStep) {
+  if (nextStep) {
     return nextStep;
   }
   if (statusText === 'unconverged') {
-    if (['casscf', 'casci'].includes(method)) {
-      return 'The approved CASSCF/CASCI recovery did not finish; expand the active space, review CAS orbitals/electron count, increase CAS max_cycle, or use FCI as a tiny-basis benchmark when affordable.';
-    }
     if (action === 'increase_max_cycle') {
       return `The max_cycle recovery${maxCycle ? ` (${maxCycle})` : ''} still did not converge. Inspect the convergence history and scientific diagnostics before changing the method.`;
     }
@@ -424,7 +451,7 @@ function reviewPlanTableGuidance(gate, report) {
     return lines.join('\n');
   }
   if (gate.kind === 'active_space_approval') {
-    const rows = activeSpaceApprovalRows(report);
+    const rows = filterRowsForCaseIds(activeSpaceApprovalRows(report, gate.plan_kind), gate.case_ids);
     lines.push(`Plan Review focus: ${rows.length} CASSCF/CASCI active-space candidate${rows.length === 1 ? '' : 's'} need approval.`);
     rows.slice(0, 8).forEach((row) => {
       lines.push(`${row.case_id || row.title}: ${row.detail || 'Review ActiveSpaceAudit'}; option=Approve Active Space, or edit CAS indices/electron count before rerun.`);
@@ -445,9 +472,13 @@ function reviewPlanTableGuidance(gate, report) {
       const method = row.method || row.solver || decision.recovery_method || decision.recovery_solver || '';
       const maxCycle = row.recovery_max_cycle || (decision.recovery_runtime && decision.recovery_runtime.max_cycle) || '';
       const task = (cases.find((item) => item.case_id === row.case_id) || {}).task_report || {};
+      if (requiresQualityReview(row)) {
+        lines.push(`${row.case_id || row.label || 'case'} requires quality review. ${qualityReviewReason(task)}`);
+        return;
+      }
       const errors = [...(task.errors || []), ...(task.validation_errors || [])];
       const reason = errors.map((error) => error.message).filter(Boolean).join(' | ')
-        || row.recovery_reason || decision.recovery_reason || 'Inspect the task report for convergence details.';
+        || row.recovery_reason || decision.recovery_reason || 'Inspect the task report for convergence details';
       const next = adaptiveUnresolvedSuggestion(row, decision, gate.actions || []);
       const options = (gate.actions || [])
         .filter((item) => !['show_case_guidance', 'acknowledge'].includes(item.id)
@@ -461,7 +492,11 @@ function reviewPlanTableGuidance(gate, report) {
     if (approvalRows.length) {
       lines.push(`Detected ${approvalRows.length} approvable ActiveSpaceAudit candidate${approvalRows.length === 1 ? '' : 's'}; use Approve Active Space, then Run Plan.`);
     }
-    lines.push('After applying one option, rerun only the affected refined/recovery plan when possible; do not trust plots until these cases succeed or are deliberately excluded.');
+    if (rows.length && rows.every(requiresQualityReview)) {
+      lines.push('Review the failed checks before using these results. These cases are excluded from plots.');
+    } else {
+      lines.push('After applying one option, rerun only the affected refined/recovery plan when possible; do not trust plots until these cases succeed or are deliberately excluded.');
+    }
     return lines.join('\n');
   }
   return gate.hint || 'Plan Review is focused. Inspect the table and rerun after applying the suggested fix.';

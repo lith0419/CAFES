@@ -59,14 +59,52 @@ class StudyCancellationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'local'):self.stop()
             kill.assert_not_called()
         self.executor.cancel.assert_not_called()
+
+    def test_restarted_coordinator_is_never_signalled(self):
+        def replacement(directory):
+            self.inv['started_at'] = 'restart'
+            self.save_inv()
+            return 123456
+
+        with (patch.object(cancellation, 'study_is_locked', return_value=True),
+              patch.object(cancellation, '_coordinator_pid', side_effect=replacement),
+              patch.object(cancellation.os, 'kill') as kill):
+            with self.assertRaisesRegex(ValueError, 'invocation changed'):
+                self.stop()
+            kill.assert_not_called()
+        self.executor.cancel.assert_not_called()
+
+    def test_retry_is_closed_only_after_all_workers_stop(self):
+        action_id = 'f' * 32
+        self.inv['request'] = {'mode': 'retry', 'action_id': action_id}
+        self.save_inv()
+        action = self.directory / 'retry-actions' / (action_id + '.json')
+        action.parent.mkdir()
+        action.write_text(json.dumps({'action_id': action_id, 'status': 'running',
+                                      'action': {'study_id': self.inv['study_id']}}))
+        report = self.directory / 'study-report.json'
+        report.write_text(json.dumps({'pending_review': {'action_id': action_id}, 'summary': 'saved'}))
+        self.executor.cancel.side_effect = RuntimeError('still running')
+        self.assertFalse(self.stop()['cancelled'])
+        self.assertEqual(json.loads(action.read_text())['status'], 'running')
+        self.executor.cancel.side_effect = None
+        self.assertTrue(self.stop()['cancelled'])
+        self.assertEqual(json.loads(action.read_text())['status'], 'cancelled')
+        saved = json.loads(report.read_text())
+        self.assertEqual(saved['summary'], 'saved')
+        self.assertNotIn('pending_review', saved)
+
     def test_worker_outside_study_is_not_cancelled(self):
         self.handle['work_dir']=str(self.root/'other')
         (self.directory/'cases'/'one'/'job-state.json').write_text(json.dumps({'handle':self.handle}))
         result=self.stop();self.assertFalse(result['cancelled']);self.assertTrue(result['errors'])
         self.executor.cancel.assert_not_called()
     def test_unconfirmed_termination_is_reported(self):
+        (self.directory / 'execution-receipt.json').write_text('{')
         self.executor.cancel.side_effect=RuntimeError('still running')
         result=self.stop();self.assertEqual(result['status'],'stop_incomplete')
+        self.executor.cancel.assert_called_once()
+        self.assertEqual(len(result['errors']), 2)
         self.assertFalse(inspect_invocation(self.directory)['cancelled'])
     def test_pid_matching_rejects_other_study_and_shell_wrapper(self):
         with patch.object(cancellation.subprocess,'check_output',return_value='1 python -m computational_study_agent.application.background --study-directory /other\n2 zsh -c echo hi\n'):

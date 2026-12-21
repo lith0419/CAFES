@@ -164,6 +164,52 @@ def _apply_single_electron_exact_limit(
     return True
 
 
+def _check_runtime_integrity() -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    from .runtime_integrity import runtime_integrity_report  # pylint: disable=import-outside-toplevel
+
+    runtime_integrity = runtime_integrity_report()
+    if runtime_integrity['status'] != 'modified':
+        return runtime_integrity, None
+    replaced = ', '.join(
+        '{0} ({1})'.format(item['entry_point'], item.get('defined_in') or 'unknown file')
+        for item in runtime_integrity['pyscf_entry_point_replacements']
+    )
+    return runtime_integrity, _make_error(
+        'execution',
+        'pyscf_runtime_modified',
+        'PySCF entry points were replaced at run time: {0}. The TaskSpec would not reproduce this '
+        'calculation; declare the setting in the TaskSpec (for a spin target, '
+        'solver.options.total_spin) and remove the start-up hook.'.format(replaced),
+        details={'runtime_integrity': runtime_integrity},
+    )
+
+
+def prepare_script_run() -> Dict[str, Any]:
+    """Check the runtime before replay and allocate a fresh run for its artifacts."""
+    from .state import default_state
+
+    integrity, error = _check_runtime_integrity()
+    if error is not None:
+        raise RuntimeError(error['message'])
+    state = default_state('', channel='generated-script')
+    state['runtime_integrity'] = integrity
+    return state
+
+
+def export_script_result(state: Dict[str, Any], task_spec: TaskSpec, result: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep the flat script output while saving numerical evidence as in the runner."""
+    from ..serialization import sanitize_result_json
+
+    result['runtime_integrity'] = state['runtime_integrity']
+    full = write_result_artifacts(state, task_spec, result)
+    if state['warnings']:
+        full.setdefault('warnings', []).extend(state['warnings'])
+    full['artifacts'] = state['artifacts']
+    full['run_id'] = state['run_id']
+    full['work_dir'] = state['work_dir']
+    return sanitize_result_json(full)[0]
+
+
 def generate_input_script(task_spec: TaskSpec) -> str:
     if task_spec.task_type == 'model_hamiltonian':
         return generate_model_hamiltonian_input_script(
@@ -187,27 +233,30 @@ def generate_input_script(task_spec: TaskSpec) -> str:
     ):
         return '''from __future__ import annotations
 
+from contextlib import redirect_stdout
 import json
+import sys
 
 from pyscf_agent.serialization import json_default
 from pyscf_agent.backend.state import default_state
 from pyscf_agent.backend.workflow import run_workflow_sequential
 
 request = json.dumps(TASK_SPEC_JSON)
-state = run_workflow_sequential(default_state(request, channel='generated-script'))
+with redirect_stdout(sys.stderr):
+    state = run_workflow_sequential(default_state(request, channel='generated-script'))
 print(json.dumps(state['task_report'], indent=2, sort_keys=True, default=json_default, allow_nan=False))
 '''.replace('TASK_SPEC_JSON', repr(task_payload))
     return '''from __future__ import annotations
 
-from pyscf_agent.backend.execution import _run_pyscf_task
+from pyscf_agent.backend.artifacts import get_run_dir
+from pyscf_agent.backend.execution import _run_pyscf_task, prepare_script_run, export_script_result
 from pyscf_agent.contracts import task_spec_from_dict
 from pyscf_agent.backend.script_helpers import _format_script_output
 
 task_spec = task_spec_from_dict(TASK_SPEC_JSON)
-result = _run_pyscf_task(task_spec)
-result.pop('_transient_one_particle_state', None)
-result.pop('_transient_module_context', None)
-result.pop('_transient_molecular_md_arrays', None)
+state = prepare_script_run()
+result = _run_pyscf_task(task_spec, execution_directory=get_run_dir(state))
+result = export_script_result(state, task_spec, result)
 print(_format_script_output(result))
 '''.replace('TASK_SPEC_JSON', repr(task_payload))
 
@@ -289,16 +338,20 @@ NUMERICAL_MODULES_BY_TASK_TYPE = {
 }
 
 
+def solver_scratch_directory(execution_directory: Any, solver_name: str) -> Optional[str]:
+    if execution_directory is None:
+        return None
+    solver_id = str(solver_name or 'pyscf').strip().lower().replace('_', '-')
+    return str(Path(execution_directory) / 'solver-{0}'.format(solver_id))
+
+
 def _run_pyscf_task(
     task_spec: TaskSpec,
     *,
     deferred_modules: Tuple[str, ...] = (),
     execution_directory: Any = None,
 ) -> Dict[str, Any]:
-    solver_scratch = None
-    if execution_directory is not None:
-        solver_id = str(task_spec.solver.name or 'pyscf').strip().lower().replace('_', '-')
-        solver_scratch = str(Path(execution_directory) / 'solver-{0}'.format(solver_id))
+    solver_scratch = solver_scratch_directory(execution_directory, task_spec.solver.name)
     if task_spec.task_type == 'model_hamiltonian':
         return run_model_hamiltonian_solver(
             task_spec.model_hamiltonian.spec,
@@ -500,6 +553,7 @@ def _run_pyscf_task(
             'state_average_weights',
             'orbital_optimization_mode',
             'state_sector',
+            'spin_state',
         ):
             if cas_result.get(field) is not None:
                 state_results[field] = copy.deepcopy(cas_result[field])
@@ -517,6 +571,10 @@ def _run_pyscf_task(
             reference_converged=bool(mf.converged),
             solver_converged=result['solver_converged'],
         )
+        spin_state = result.get('spin_state')
+        if isinstance(spin_state, dict) and spin_state.get('status') == 'mismatch':
+            # A converged root of the wrong total spin is not the requested state.
+            result['converged'] = False
     deferred = set(deferred_modules)
     orbital_requested = (
         task_spec.orbital_processing.enabled
@@ -666,6 +724,45 @@ def _dmrg_convergence_details(results: Dict[str, Any]) -> Dict[str, Any]:
     return copy.deepcopy(convergence) if isinstance(convergence, dict) else {}
 
 
+def _spin_state_mismatch_error(spin_state: Dict[str, Any]) -> Dict[str, Any]:
+    target = float(spin_state.get('target_total_spin') or 0.0)
+    roots = spin_state.get('root_spin_square') or []
+    mismatched = spin_state.get('mismatched_roots') or []
+    measured = ', '.join(
+        'root {0}: {1:.6g}'.format(index, roots[index]) for index in mismatched if index < len(roots)
+    )
+    penalty = spin_state.get('spin_penalty')
+    if penalty:
+        summary = (
+            'The total-spin penalty did not separate S={0:g}; increase solver.options.spin_penalty_shift '
+            'or start from converged orbitals of a neighbouring point.'.format(target)
+        )
+        recommended_action = 'show_case_guidance'
+    else:
+        summary = (
+            'Retry with solver.options.total_spin={0:g} so the FCI solver targets S={0:g} '
+            'with PySCF fix_spin_.'.format(target)
+        )
+        recommended_action = 'retry_total_spin'
+    return _make_error(
+        'execution',
+        'spin_state_mismatch',
+        'CAS root has <S^2> different from the requested S={0:g} (S(S+1)={1:.6g}; {2}).'.format(
+            target, float(spin_state.get('target_spin_square') or 0.0), measured or 'no root values',
+        ),
+        details={
+            'spin_state': copy.deepcopy(spin_state),
+            'recovery_recommendation': {
+                'failure_class': 'spin_state_mismatch',
+                'recommended_action': recommended_action,
+                'summary': summary,
+                'automatic_retry_safe': False,
+                'solver_options_patch': {} if penalty else {'total_spin': target},
+            },
+        },
+    )
+
+
 def _unconverged_execution_error(task_spec: TaskSpec, results: Dict[str, Any]) -> Dict[str, Any]:
     if (
         results.get('reference_converged') is False
@@ -677,6 +774,14 @@ def _unconverged_execution_error(task_spec: TaskSpec, results: Dict[str, Any]) -
             'The mean-field reference did not converge.',
             details={'reference_converged': False},
         )
+
+    spin_state = results.get('spin_state')
+    if (
+        isinstance(spin_state, dict)
+        and spin_state.get('status') == 'mismatch'
+        and results.get('solver_converged') is not False
+    ):
+        return _spin_state_mismatch_error(spin_state)
 
     solver_name = str(task_spec.solver.name or '').strip().lower().replace('-', '_')
     if solver_name in ('block2', 'dmrg'):
@@ -766,6 +871,19 @@ def runner(state: Dict[str, Any]) -> Dict[str, Any]:
         'job': task_spec.job.name,
         'solver': task_spec.solver.name,
     })
+    runtime_integrity, error = _check_runtime_integrity()
+    if error is not None:
+        state['execution_status'] = 'failed'
+        state['lifecycle'] = transition_lifecycle(
+            state['lifecycle'],
+            'execution_failed',
+            details={'reason': 'pyscf_runtime_modified'},
+        )
+        _append_errors_to_state(state, [error])
+        state['raw_stderr'] = error['message']
+        _append_attempt(state, status=state['execution_status'], stage='execution', errors=[error])
+        append_log(state, 'error', 'workflow.execution_failed', {'error': error['message']})
+        return state
     try:
         deferred_modules = _compiled_numerical_modules(state, task_spec.task_type)
         results = _run_pyscf_task(
@@ -863,6 +981,7 @@ def runner(state: Dict[str, Any]) -> Dict[str, Any]:
         })
         return state
 
+    results['runtime_integrity'] = runtime_integrity
     module_context = results.pop('_transient_module_context', None)
     discard_runtime_context(state.pop('module_context_ref', None))
     if isinstance(module_context, dict) and module_context:
@@ -987,17 +1106,31 @@ def result_extractor(state: Dict[str, Any]) -> Dict[str, Any]:
     return state
 
 
+def _sc_nevpt2_summary(results: Dict[str, Any]) -> str:
+    post_cas = results.get('post_cas_results')
+    correction = post_cas.get('sc_nevpt2') if isinstance(post_cas, dict) else None
+    if not isinstance(correction, dict):
+        return ''
+    if correction.get('status') == 'skipped':
+        reason = correction.get('reason') or correction.get('reason_code')
+        return 'SC-NEVPT2 skipped' + ('. ' + str(reason).rstrip('.') if reason else '')
+    if correction.get('correction_energy') is None or correction.get('total_energy') is None:
+        return ''
+    return 'SC-NEVPT2 correction={0}; total_energy={1}'.format(
+        correction['correction_energy'], correction['total_energy'],
+    )
+
+
 def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
     state = copy.deepcopy(state)
-    locale = state.get('locale', 'en')
     status = state.get('execution_status')
     results = state.get('structured_results') or {}
 
     if status == 'blocked':
         if state.get('validation_errors'):
-            state['analysis_summary'] = t(locale, 'summary_blocked_prefix', details=join_items(locale, state['validation_errors']))
+            state['analysis_summary'] = t('summary_blocked_prefix', details=join_items(state['validation_errors']))
         else:
-            state['analysis_summary'] = t(locale, 'summary_blocked_invalid')
+            state['analysis_summary'] = t('summary_blocked_invalid')
         append_message(state, role='assistant', kind='summary', content=state['analysis_summary'])
         append_log(state, 'warning', 'workflow.summary_created', {
             'status': status,
@@ -1005,14 +1138,13 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
         return state
 
     if status == 'failed':
-        error_message = _latest_error_message(state, stage='execution') or state.get('raw_stderr') or t(locale, 'summary_failed_unknown')
-        state['analysis_summary'] = t(locale, 'summary_failed', message=error_message)
+        error_message = _latest_error_message(state, stage='execution') or state.get('raw_stderr') or t('summary_failed_unknown')
+        state['analysis_summary'] = t('summary_failed', message=error_message)
         latest_error = state.get('errors', [])[-1] if state.get('errors') else {}
         details = latest_error.get('details') if isinstance(latest_error, dict) else None
         recovery = details.get('recovery_recommendation') if isinstance(details, dict) else None
         if isinstance(recovery, dict) and recovery.get('summary'):
             state['analysis_summary'] = join_items(
-                locale,
                 [state['analysis_summary'], str(recovery['summary'])],
             )
         append_message(state, role='assistant', kind='summary', content=state['analysis_summary'])
@@ -1039,7 +1171,7 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
                 ),
                 '{0} reference completed={1}.'.format(
                     reference_label,
-                    yes_no(locale, bool(results.get('reference_converged'))),
+                    yes_no(bool(results.get('reference_converged'))),
                 ),
             ]
             if results.get('reference_energy') is not None:
@@ -1084,7 +1216,9 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
             })
             return state
         latest_error = state.get('errors', [])[-1] if state.get('errors') else {}
-        if latest_error.get('code') == 'solver_unconverged':
+        if latest_error.get('code') == 'spin_state_mismatch':
+            pieces = [(latest_error.get('message') or 'CAS total-spin mismatch').rstrip('.')]
+        elif latest_error.get('code') == 'solver_unconverged':
             cas_result = results.get('cas_result') if isinstance(results.get('cas_result'), dict) else {}
             solver_label = (
                 cas_result.get('solver')
@@ -1092,23 +1226,28 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
                 or results.get('method')
                 or 'solver'
             )
-            pieces = [t(locale, 'summary_solver_unconverged_intro', solver=str(solver_label).upper())]
+            pieces = [t('summary_solver_unconverged_intro', solver=str(solver_label).upper())]
         else:
-            pieces = [t(locale, 'summary_unconverged_intro')]
+            pieces = [t('summary_unconverged_intro')]
         if results.get('energy') is not None:
-            pieces.append(t(locale, 'summary_current_energy', value=results['energy']))
+            pieces.append(t('summary_current_energy', value=results['energy']))
+        correction_summary = _sc_nevpt2_summary(results)
+        if correction_summary:
+            pieces.append(correction_summary)
         if results.get('homo') is not None and results.get('lumo') is not None:
-            pieces.append(t(locale, 'summary_homo_lumo_gap', homo=results['homo'], lumo=results['lumo'], gap=results['gap']))
+            pieces.append(t('summary_homo_lumo_gap', homo=results['homo'], lumo=results['lumo'], gap=results['gap']))
         if results.get('dipole') is not None:
             dipole = ', '.join('{0:.6f}'.format(value) for value in results['dipole'])
-            pieces.append(t(locale, 'summary_dipole', value=dipole))
-        recovery = results.get('recovery_recommendation')
+            pieces.append(t('summary_dipole', value=dipole))
+        recovery = (latest_error.get('details') or {}).get('recovery_recommendation')
+        if not isinstance(recovery, dict):
+            recovery = results.get('recovery_recommendation')
         if not isinstance(recovery, dict):
             dmrg_result = results.get('dmrg_result') if isinstance(results.get('dmrg_result'), dict) else {}
             recovery = dmrg_result.get('recovery_recommendation')
         if isinstance(recovery, dict) and recovery.get('summary'):
             pieces.append(str(recovery['summary']))
-        state['analysis_summary'] = join_items(locale, pieces)
+        state['analysis_summary'] = join_items(pieces)
         append_message(state, role='assistant', kind='summary', content=state['analysis_summary'], metadata={
             'structured_results': copy.deepcopy(results),
             'warning': 'unconverged',
@@ -1119,7 +1258,7 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
         return state
 
     if status != 'succeeded':
-        state['analysis_summary'] = t(locale, 'summary_unknown_status', status=status)
+        state['analysis_summary'] = t('summary_unknown_status', status=status)
         append_message(state, role='assistant', kind='summary', content=state['analysis_summary'])
         append_log(state, 'warning', 'workflow.summary_created', {
             'status': status,
@@ -1219,7 +1358,7 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
             pieces.append('kmesh={0}'.format(tuple(results['kmesh'])))
         if is_periodic_dmet:
             pieces.append('DMET_converged={0}'.format(
-                yes_no(locale, bool(periodic_dmet.get('converged')))
+                yes_no(bool(periodic_dmet.get('converged')))
             ))
             if results.get('reference_energy') is not None:
                 pieces.append('HF_reference_energy={0} Ha/cell'.format(results['reference_energy']))
@@ -1230,7 +1369,7 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
         elif is_dmft:
             reference_label = 'DFT_GW' if dmft_method == 'gw_dmft' else 'HF'
             pieces.append('{0}_reference_completed={1}'.format(reference_label,
-                yes_no(locale, bool(results.get('reference_converged')))
+                yes_no(bool(results.get('reference_converged')))
             ))
             if results.get('reference_energy') is not None:
                 pieces.append('{0}_mean_field_energy={1} {2}'.format(
@@ -1239,7 +1378,7 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
                     results.get('energy_unit') or 'Ha/cell',
                 ))
             pieces.append('DMFT_converged={0}'.format(
-                yes_no(locale, bool(dmft_result.get('converged')))
+                yes_no(bool(dmft_result.get('converged')))
             ))
             if dmft_result.get('impurity_solver'):
                 pieces.append('impurity_solver={0}'.format(dmft_result['impurity_solver']))
@@ -1318,13 +1457,13 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
             ):
                 reference_note = ' (initial-guess warning only)'
             pieces.append('initial_reference_converged={0}{1}'.format(
-                yes_no(locale, results['reference_converged']),
+                yes_no(results['reference_converged']),
                 reference_note,
             ))
     elif results.get('converged') is not None:
-        pieces.append(t(locale, 'summary_scf_converged', value=yes_no(locale, results['converged'])))
+        pieces.append(t('summary_scf_converged', value=yes_no(results['converged'])))
     if results.get('energy') is not None:
-        pieces.append(t(locale, 'summary_total_energy', value=results['energy']))
+        pieces.append(t('summary_total_energy', value=results['energy']))
     if results.get('reference_energy') is not None:
         pieces.append('reference_energy={0}'.format(results['reference_energy']))
     if results.get('cas_result'):
@@ -1333,14 +1472,10 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
             cas_result.get('ncas'),
             cas_result.get('nelecas'),
         ))
-        pieces.append('CAS converged={0}'.format(yes_no(locale, bool(cas_result.get('converged', True)))))
-        post_cas_results = results.get('post_cas_results') if isinstance(results.get('post_cas_results'), dict) else {}
-        sc_nevpt2 = post_cas_results.get('sc_nevpt2') if isinstance(post_cas_results, dict) else None
-        if isinstance(sc_nevpt2, dict):
-            pieces.append('SC-NEVPT2 correction={0}; total_energy={1}'.format(
-                sc_nevpt2.get('correction_energy'),
-                sc_nevpt2.get('total_energy'),
-            ))
+        pieces.append('CAS converged={0}'.format(yes_no(bool(cas_result.get('converged', True)))))
+        correction_summary = _sc_nevpt2_summary(results)
+        if correction_summary:
+            pieces.append(correction_summary)
     elif results.get('active_space'):
         active_space = results.get('active_space') or {}
         if active_space.get('ncas') is not None:
@@ -1374,11 +1509,11 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(scf_stability, dict) and scf_stability.get('stable') is not None:
         pieces.append('scf_stability={0}'.format('stable' if scf_stability.get('stable') else 'unstable'))
     if results.get('homo') is not None and results.get('lumo') is not None:
-        pieces.append(t(locale, 'summary_homo_lumo_gap', homo=results['homo'], lumo=results['lumo'], gap=results['gap']))
+        pieces.append(t('summary_homo_lumo_gap', homo=results['homo'], lumo=results['lumo'], gap=results['gap']))
     if results.get('dipole') is not None:
         dipole = ', '.join('{0:.6f}'.format(value) for value in results['dipole'])
-        pieces.append(t(locale, 'summary_dipole', value=dipole))
-    state['analysis_summary'] = join_items(locale, pieces) if pieces else t(locale, 'summary_success_default')
+        pieces.append(t('summary_dipole', value=dipole))
+    state['analysis_summary'] = join_items(pieces) if pieces else t('summary_success_default')
     append_message(state, role='assistant', kind='summary', content=state['analysis_summary'], metadata={
         'structured_results': copy.deepcopy(results),
     })
@@ -1390,7 +1525,6 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
 
 def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
     state = copy.deepcopy(state)
-    locale = state.get('locale', 'en')
     if state['execution_status'] not in ('failed', 'unconverged'):
         return state
     if state['retry_count'] >= state.get('max_retries', 0):
@@ -1407,6 +1541,11 @@ def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
         for item in state.get('errors', [])
         if isinstance(item, dict) and item.get('stage') == 'execution'
     }
+    if 'spin_state_mismatch' in execution_error_codes:
+        # More iterations cannot change the spin target of a converged root.
+        append_log(state, 'info', 'workflow.retry_skipped', {'reason': 'spin_state_mismatch'})
+        return state
+
     reference_unconverged = bool(
         task_spec.task_type == 'molecular'
         and _reference_convergence_controls_task(task_spec)
@@ -1524,7 +1663,7 @@ def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
             else None
         ),
     })
-    append_message(state, role='system', kind='retry', content=t(locale, 'retry_message'), metadata={
+    append_message(state, role='system', kind='retry', content=t('retry_message'), metadata={
         'retry_count': state['retry_count'],
         'runtime': copy.deepcopy(state['task_spec']['runtime']),
     })

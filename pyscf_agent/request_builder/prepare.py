@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import asdict
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, Iterator, List, Optional, Sequence
 
 from ..registry.platform import (
     DEFAULT_ANALYSIS,
@@ -14,8 +14,9 @@ from ..registry.platform import (
     normalize_molecular_method,
 )
 from ..registry import default_registry
-from ..contracts import MolecularDynamicsSpec, materialize_block2_state_average_weights
+from ..contracts import BASIS_SET_PATTERN, MolecularDynamicsSpec, materialize_block2_state_average_weights
 from ..backend.active_space_probe import build_molecular_active_space_probe_request
+from ..backend.request_parser import method_choices, parse_user_request
 from .approvals import build_active_space_approval
 from .constants import HttpPost, PreparedRequest, SUPPORTED_REQUEST_FIELDS, LLM_RESPONSE_JSON_SCHEMA
 from ..input_validation import integer, reject_unknown_fields
@@ -36,7 +37,6 @@ from .utils import (
     _json_request_text,
     _normalize_messages,
     _normalize_missing_fields,
-    _normalize_questions,
     _normalize_string,
     _normalize_string_list,
     _precision_expectation,
@@ -44,7 +44,7 @@ from .utils import (
     _request_context_text,
     _seed_from_task_spec,
 )
-from ..pyscf_i18n import join_items, normalize_locale, t
+from ..pyscf_i18n import join_items, require_english, t
 
 
 def _coerce_supported_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -64,6 +64,93 @@ def _coerce_supported_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 def _normalize_method_name(value: Any) -> Optional[str]:
     return normalize_molecular_method(value)
+
+
+def _user_revisions(messages: List[Dict[str, str]]) -> Iterator[str]:
+    """Read explicit corrections like separate turns, newest first."""
+    for message in reversed(messages):
+        if message['role'] == 'user':
+            clauses = re.split(
+                r'\bactually\b|(?:[.,;]\s*|\bthen\s+)(?=(?:switch|change)\s+to\b)',
+                message['content'], flags=re.IGNORECASE,
+            )
+            yield from reversed(clauses)
+
+
+def _requested_method_settings(messages: List[Dict[str, str]]) -> Dict[str, Any]:
+    for text in _user_revisions(messages):
+        preferred, rejected = method_choices(text)
+        parsed = parse_user_request(text)
+        comparison = re.search(r'\b(?:compare|comparison|both)\b', preferred, re.IGNORECASE)
+        separator = r'\b(?:or|versus|vs|and|with|to)\b|,' if comparison else r'\b(?:or|versus|vs)\b'
+        alternatives = re.split(separator, preferred, flags=re.IGNORECASE)
+        if len(alternatives) > 1:
+            candidates = [parse_user_request(part) for part in alternatives]
+            choices = [item for item in candidates if item.get('method')]
+            if len({(item['method'], item.get('restricted')) for item in choices}) > 1:
+                return {'clarify': 'method'}
+            if len({item['xc'] for item in choices if item.get('xc')}) > 1:
+                return {'clarify': 'xc'}
+        # A rejection without a replacement must not reactivate an earlier
+        # choice or the default functional/reference of the same method.
+        if rejected:
+            omitted = parse_user_request(rejected)
+            if omitted.get('xc') and parsed.get('method') in (None, 'dft') and not parsed.get('xc'):
+                return {'clarify': 'xc'}
+            if omitted.get('method') and not parsed.get('method'):
+                return {'clarify': 'method'}
+            if 'restricted' in omitted and parsed.get('method') == 'hf' and 'restricted' not in parsed:
+                return {'clarify': 'method'}
+        if _normalize_string(parsed.get('method')):
+            return parsed
+    return {}
+
+
+def _basis_revision_question(messages: List[Dict[str, str]], basis: Optional[str]) -> Optional[str]:
+    """Check named basis replacements without interpreting the model's own summary."""
+    actual = (basis or '').lower().replace(',', '')
+    for text in _user_revisions(messages):
+        # Parenthetical commas in 6-31G(d,p) do not separate clauses.
+        normalized = BASIS_SET_PATTERN.sub(lambda m: m[1].replace(',', ''), text.lower())
+        preferred, rejected = method_choices(normalized)
+        targets = {
+            match.group(1) for match in BASIS_SET_PATTERN.finditer(preferred)
+            if not preferred.startswith('-', match.end())  # Exclude cc-pVDZ-JKFIT and similar auxiliary bases.
+        }
+        if len(targets) > 1:
+            return 'Which basis set should this calculation use? A Study can compare multiple basis sets.'
+        if (targets and actual not in targets) or (actual and rejected.strip() == actual):
+            return 'Please confirm the requested basis set for this calculation.'
+        if targets:
+            break
+    return None
+
+
+def _required_field_questions(
+    structured_request: Dict[str, Any],
+    requested_method_settings: Dict[str, Any],
+) -> Dict[str, str]:
+    questions = {
+        field: t(question)
+        for field, question in (('atom', 'question_missing_atom'), ('basis', 'question_missing_basis'))
+        if not _normalize_string(structured_request.get(field))
+    }
+    requested_method = _normalize_method_name(requested_method_settings.get('method'))
+    requested_reference = requested_method_settings.get('restricted')
+    requested_xc = _normalize_string(requested_method_settings.get('xc'))
+    method_mismatch = requested_method and _normalize_method_name(structured_request.get('method')) != requested_method
+    reference_mismatch = requested_method == 'hf' and isinstance(requested_reference, bool) and (
+        structured_request.get('restricted') is not requested_reference
+    )
+    if requested_method_settings.get('clarify') == 'xc':
+        questions['xc'] = t('question_missing_xc')
+    elif requested_method_settings.get('clarify') == 'method' or method_mismatch or reference_mismatch:
+        questions['method'] = t('prepare_confirm_method')
+    elif requested_method == 'dft' and requested_xc:
+        actual_xc = _normalize_string(structured_request.get('xc')) or ''
+        if actual_xc.lower() != requested_xc.lower():
+            questions['xc'] = t('question_missing_xc')
+    return questions
 
 
 def _normalize_solver_payload(value: Any) -> Optional[Dict[str, Any]]:
@@ -180,12 +267,12 @@ def _apply_safe_defaults(
     messages: List[Dict[str, str]],
     request_text: Optional[str],
     llm_payload: Dict[str, Any],
-    locale: str,
 ) -> Dict[str, Any]:
     next_structured_request = copy.deepcopy(structured_request)
     applied_defaults: List[Dict[str, Any]] = []
     generated_fields: List[str] = []
     context_text = _request_context_text(messages, request_text, llm_payload, task_spec_seed)
+    requested_method_settings = _requested_method_settings(messages)
     raw_method = _normalize_method_name(llm_payload.get('method'))
     raw_job = _normalize_string(llm_payload.get('job'))
 
@@ -239,11 +326,13 @@ def _apply_safe_defaults(
             'molecular_dynamics_output_default' if is_molecular_dynamics else 'default_analysis_outputs',
         )
 
-    if not next_structured_request.get('method') and not raw_method:
+    if not (next_structured_request.get('method') or raw_method or requested_method_settings):
         next_structured_request['method'] = 'dft' if next_structured_request.get('xc') else 'hf'
         _record_default(applied_defaults, 'method', next_structured_request['method'], 'default_method')
 
-    if next_structured_request.get('method') == 'dft' and not next_structured_request.get('xc'):
+    if next_structured_request.get('method') == 'dft' and not (
+        next_structured_request.get('xc') or requested_method_settings.get('xc') or requested_method_settings.get('clarify')
+    ):
         next_structured_request['xc'] = 'b3lyp'
         _record_default(applied_defaults, 'xc', 'b3lyp', 'default_dft_functional')
 
@@ -292,8 +381,9 @@ def _apply_safe_defaults(
         'applied_defaults': applied_defaults,
         'generated_fields': generated_fields,
         'auto_fields': auto_fields,
-        'precision_note': _precision_expectation(next_structured_request, applied_defaults, generated_fields, locale=locale),
+        'precision_note': _precision_expectation(next_structured_request, applied_defaults, generated_fields),
         'context_text': context_text,
+        'requested_method_settings': requested_method_settings,
     }
 
 
@@ -307,16 +397,16 @@ def _merge_request_summary(task_spec_seed: Dict[str, Any], llm_payload: Dict[str
     return request_text
 
 
-def _build_consistency_feedback(task_spec_seed: Dict[str, Any], llm_payload: Dict[str, Any], *, locale: str) -> Dict[str, List[str]]:
+def _build_consistency_feedback(task_spec_seed: Dict[str, Any], llm_payload: Dict[str, Any]) -> Dict[str, List[str]]:
     missing_fields = _normalize_missing_fields(llm_payload.get('missing_fields'))
-    clarification_questions = _normalize_questions(llm_payload.get('clarification_questions'), locale=locale)
+    clarification_questions = _normalize_string_list(llm_payload.get('clarification_questions'))
 
     raw_method = _normalize_method_name(llm_payload.get('method'))
     if raw_method and raw_method not in SUPPORTED_METHODS:
         _append_unique(missing_fields, 'method')
         _append_unique(
             clarification_questions,
-            t(locale, 'prepare_supported_method'),
+            t('prepare_supported_method'),
         )
 
     raw_job = _normalize_string(llm_payload.get('job'))
@@ -324,7 +414,7 @@ def _build_consistency_feedback(task_spec_seed: Dict[str, Any], llm_payload: Dic
         _append_unique(missing_fields, 'job')
         _append_unique(
             clarification_questions,
-            t(locale, 'prepare_supported_job'),
+            t('prepare_supported_job'),
         )
 
     raw_outputs = _normalize_string_list(llm_payload.get('outputs'))
@@ -334,10 +424,9 @@ def _build_consistency_feedback(task_spec_seed: Dict[str, Any], llm_payload: Dic
         _append_unique(
             clarification_questions,
             t(
-                locale,
                 'prepare_supported_outputs',
-                unsupported_outputs=join_items(locale, unsupported_outputs),
-                supported_outputs=join_items(locale, SUPPORTED_ANALYSIS),
+                unsupported_outputs=join_items(unsupported_outputs),
+                supported_outputs=join_items(SUPPORTED_ANALYSIS),
             ),
         )
 
@@ -347,7 +436,7 @@ def _build_consistency_feedback(task_spec_seed: Dict[str, Any], llm_payload: Dic
         _append_unique(missing_fields, 'xc')
         _append_unique(
             clarification_questions,
-            t(locale, 'prepare_missing_xc'),
+            t('prepare_missing_xc'),
         )
 
     density_fitting = llm_payload.get('density_fitting')
@@ -393,7 +482,7 @@ def build_prepared_request(
     locale: str = 'en',
     http_post: Optional[HttpPost] = None,
 ) -> PreparedRequest:
-    locale = normalize_locale(locale)
+    require_english(locale)
     llm_cache_scope = get_llm_cache_scope()
     normalized_messages = _normalize_messages(messages)
     normalized_request = _normalize_string(request)
@@ -407,15 +496,26 @@ def build_prepared_request(
     task_spec_seed = _seed_from_task_spec(task_spec)
     if not normalized_messages:
         if task_spec_seed:
+            required_questions = _required_field_questions(task_spec_seed, {})
+            if required_questions:
+                return {
+                    'status': 'needs_clarification',
+                    'source': 'structured_seed',
+                    'llm_cache_scope': llm_cache_scope,
+                    'request_text': '',
+                    'execution_request_text': '',
+                    'structured_request': task_spec_seed,
+                    'approved_structured_request': task_spec_seed,
+                    'clarification_questions': list(required_questions.values()),
+                    'missing_fields': list(required_questions),
+                    'messages': [_assistant_message('\n'.join(required_questions.values()))],
+                }
             task_spec_seed, probe_request = _prepare_active_space_requests(
                 task_spec_seed,
                 '',
                 contract_from_seed=True,
             )
-            approval = None if probe_request is not None else build_active_space_approval(
-                task_spec_seed,
-                locale=locale,
-            )
+            approval = None if probe_request is not None else build_active_space_approval(task_spec_seed)
             return {
                 'status': 'awaiting_approval' if approval is not None else 'ready',
                 'source': 'structured_seed',
@@ -438,9 +538,9 @@ def build_prepared_request(
             'llm_cache_scope': llm_cache_scope,
             'request_text': '',
             'structured_request': {},
-            'clarification_questions': [t(locale, 'prepare_empty_input')],
+            'clarification_questions': [t('prepare_empty_input')],
             'missing_fields': ['atom', 'basis'],
-            'messages': [_assistant_message(t(locale, 'prepare_empty_input'))],
+            'messages': [_assistant_message(t('prepare_empty_input'))],
         }
 
     if not llm_request_builder_is_configured():
@@ -453,25 +553,33 @@ def build_prepared_request(
             'execution_request_text': '',
             'clarification_questions': [],
             'missing_fields': [],
-            'messages': normalized_messages + [_assistant_message(t(locale, 'prepare_unavailable'))],
+            'messages': normalized_messages + [_assistant_message(t('prepare_unavailable'))],
             'error': 'LLM request builder is not configured; the natural-language request was not applied',
         }
 
-    llm_payload = _call_llm(normalized_messages, task_spec_seed, locale=locale, http_post=http_post)
+    llm_payload = _call_llm(normalized_messages, task_spec_seed, http_post=http_post)
     llm_cache_scope = get_llm_cache_scope()
     structured_request = _merge_structured_request(task_spec_seed, llm_payload, normalized_request, normalized_messages)
-    proposed_changes = _collect_proposed_changes(task_spec_seed, structured_request, locale)
-    default_resolution = _apply_safe_defaults(task_spec_seed, structured_request, normalized_messages, normalized_request, llm_payload, locale)
-    structured_request = default_resolution['structured_request']
-    structured_request, probe_request = _prepare_active_space_requests(
-        structured_request,
-        default_resolution['context_text'],
-        contract_from_seed=_matching_active_space_contract_in_seed(
-            task_spec_seed,
-            structured_request,
-        ),
+    proposed_changes = _collect_proposed_changes(task_spec_seed, structured_request)
+    default_resolution = _apply_safe_defaults(
+        task_spec_seed, structured_request, normalized_messages, normalized_request, llm_payload,
     )
-    consistency_feedback = _build_consistency_feedback(task_spec_seed, llm_payload, locale=locale)
+    structured_request = default_resolution['structured_request']
+    required_questions = _required_field_questions(
+        structured_request, default_resolution['requested_method_settings'],
+    )
+    if 'basis' not in required_questions:
+        question = _basis_revision_question(normalized_messages, _normalize_string(structured_request.get('basis')))
+        if question:
+            required_questions['basis'] = question
+    probe_request = None
+    if not required_questions:
+        structured_request, probe_request = _prepare_active_space_requests(
+            structured_request,
+            default_resolution['context_text'],
+            contract_from_seed=_matching_active_space_contract_in_seed(task_spec_seed, structured_request),
+        )
+    consistency_feedback = _build_consistency_feedback(task_spec_seed, llm_payload)
     clarification_questions = consistency_feedback['clarification_questions']
     missing_fields = consistency_feedback['missing_fields']
     filtered_feedback = _filter_questions_for_auto_fields(
@@ -481,11 +589,15 @@ def build_prepared_request(
     )
     clarification_questions = filtered_feedback['clarification_questions']
     missing_fields = filtered_feedback['missing_fields']
+    fields_with_questions = set(missing_fields) if len(clarification_questions) >= len(missing_fields) else set()
+    for field, question in required_questions.items():
+        _append_unique(missing_fields, field)
+        if field not in fields_with_questions:
+            _append_unique(clarification_questions, question)
     clarification_questions = _rewrite_modification_questions(
         clarification_questions,
         proposed_changes,
         modification_intent=_has_modification_intent(normalized_messages, normalized_request, llm_payload),
-        locale=locale,
     )
     structure_approval = _build_structure_approval(
         task_spec_seed,
@@ -495,12 +607,8 @@ def build_prepared_request(
         normalized_request,
         missing_fields,
         clarification_questions,
-        locale,
     )
-    active_space_approval = None if probe_request is not None else build_active_space_approval(
-        structured_request,
-        locale=locale,
-    )
+    active_space_approval = None if required_questions or probe_request is not None else build_active_space_approval(structured_request)
     if structure_approval is not None and active_space_approval is not None:
         structure_approval['next_approval'] = active_space_approval
     approval = structure_approval or active_space_approval
@@ -529,7 +637,7 @@ def build_prepared_request(
         }
 
     if clarification_questions or missing_fields:
-        assistant_content = '\n'.join(clarification_questions) if clarification_questions else t(locale, 'prepare_needs_more_info')
+        assistant_content = '\n'.join(clarification_questions) if clarification_questions else t('prepare_needs_more_info')
         return {
             'status': 'needs_clarification',
             'source': 'llm',

@@ -102,6 +102,21 @@ class StudyViewTests(unittest.IsolatedAsyncioTestCase):
         cases[0]['task_report']['compact_results'] = {'energy': -4, 'energy_unit': 'eV'}
         self.assertEqual(study_view(saved, {})['rows'][0]['energy_unit'], 'eV')
 
+    def test_completed_run_can_require_review_and_report_a_corrected_energy(self):
+        from pyscf_agent.mcp_server.study_view import study_view
+
+        case = {'case_id': 'point', 'request': {'method': {'name': 'casscf'}}, 'task_report': {'compact_results': {
+            'energy': -1.0, 'final_energy': -1.1, 'final_method': 'casscf+sc_nevpt2'}}}
+        report = {'status': 'succeeded', 'cases': [case], 'workflow': {'gate_status': 'review_required'}}
+        saved = {'study_id': 'scan', 'report': report}
+        self.assertTrue(study_view(saved, {'status': 'results_available'})['review_required'])
+        report['comparison_table'] = [{'case_id': 'point', 'path_review': 'required'}]
+        row = study_view(saved, {})['rows'][0]
+        self.assertEqual((row['method'], row['energy'], row['path_review']), ('casscf+sc_nevpt2', -1.1, 'required'))
+        case['task_report']['compact_results'].pop('final_energy')
+        row = study_view(saved, {})['rows'][0]
+        self.assertEqual((row['method'], row['energy']), ('casscf', -1.0))
+
 
 @unittest.skipUnless(shutil.which('node'), 'Node is required for card bridge tests')
 class StudyCardBridgeTests(unittest.TestCase):

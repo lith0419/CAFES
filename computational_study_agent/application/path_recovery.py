@@ -6,6 +6,7 @@ import copy
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from ..gates.presentation import build_report_workflow
+from ..adaptive.path_diagnostics import ORBITAL_REVIEW_KINDS
 from ..adaptive.refinement import path_window_restart_approval
 from ..schema import StudyPlan
 
@@ -36,6 +37,10 @@ def run_result_path_restarts(
     if path_diagnostics.get('status') != 'review_required' or not isinstance(
         plan, dict
     ):
+        return result
+    anomalies = path_diagnostics.get('anomalies') or []
+    if anomalies and all(item.get('kind') in ORBITAL_REVIEW_KINDS for item in anomalies):
+        result['summary'] = 'Inspect the optimized orbitals before choosing a continuation direction.'
         return result
     try:
         study_plan = StudyPlan.from_dict(plan)

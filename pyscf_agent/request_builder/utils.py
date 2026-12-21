@@ -5,7 +5,6 @@ import json
 from typing import Any, Dict, List, Optional
 
 from .constants import SUPPORTED_REQUEST_FIELDS
-from ..pyscf_i18n import normalize_locale
 
 
 def _normalize_string(value: Any) -> Optional[str]:
@@ -89,62 +88,6 @@ def _append_unique(items: List[str], value: Optional[str]) -> None:
         items.append(normalized)
 
 
-def _localize_question(question: str, locale: str = 'en') -> str:
-    normalized = _normalize_string(question)
-    if not normalized:
-        return ''
-
-    lower_question = normalized.lower()
-    normalized_locale = normalize_locale(locale)
-    localized_patterns = {
-        'zh': (
-            ('please provide atomic coordinates', '请提供分子结构或原子坐标。'),
-            ('please provide the atomic coordinates', '请提供分子结构或原子坐标。'),
-            ('specify unit for coordinates', '请确认坐标单位；默认使用 Angstrom。'),
-            ('charge?', '请确认电荷；默认使用 0。'),
-            ('spin multiplicity?', '请确认自旋；默认使用 0。'),
-            ('default 0 for closed-shell', '请确认自旋；默认使用 0。'),
-            ('use symmetry?', '请确认是否使用对称性；默认关闭。'),
-            ('should symmetry be used?', '请确认是否使用对称性；默认关闭。'),
-            ('restricted/unrestricted?', '请确认是否采用限制性计算；默认按 restricted 处理。'),
-            ('max cycles?', '请确认最大迭代步数；默认使用 50。'),
-            ('convergence tolerance?', '请确认收敛阈值；默认使用 1e-8。'),
-            ('what convergence tolerance should be used?', '请确认收敛阈值；默认使用 1e-8。'),
-            ('verbose level?', '请确认输出级别；默认使用 4。'),
-            ('please specify the basis set', '请指定基组，例如 sto-3g、6-31g 或 cc-pvdz。'),
-            ('please provide the basis set', '请指定基组，例如 sto-3g、6-31g 或 cc-pvdz。'),
-        ),
-        'en': (
-            ('请提供分子结构', 'Please provide the molecular structure or atomic coordinates.'),
-            ('请提供结构', 'Please provide the molecular structure or atomic coordinates.'),
-            ('请给出结构', 'Please provide the molecular structure or atomic coordinates.'),
-            ('请提供坐标', 'Please provide the molecular structure or atomic coordinates.'),
-            ('请给出坐标', 'Please provide the molecular structure or atomic coordinates.'),
-            ('请提供原子坐标', 'Please provide the molecular structure or atomic coordinates.'),
-            ('请确认坐标单位', 'Please confirm the coordinate unit; Angstrom is the default.'),
-            ('请确认电荷', 'Please confirm the charge; 0 is the default.'),
-            ('请确认自旋', 'Please confirm the spin; 0 is the default.'),
-            ('请确认是否使用对称性', 'Please confirm whether symmetry should be used; it is off by default.'),
-            ('请确认是否采用限制性计算', 'Please confirm whether to use a restricted treatment; restricted is the default.'),
-            ('请确认最大迭代步数', 'Please confirm the maximum number of iterations; 50 is the default.'),
-            ('请确认收敛阈值', 'Please confirm the convergence tolerance; 1e-8 is the default.'),
-            ('请确认输出级别', 'Please confirm the verbosity level; 4 is the default.'),
-            ('请指定基组', 'Please specify a basis set, for example sto-3g, 6-31g, or cc-pvdz.'),
-        ),
-    }.get(normalized_locale, ())
-    for pattern, replacement in localized_patterns:
-        if pattern in lower_question:
-            return replacement
-    return normalized
-
-
-def _normalize_questions(questions: Any, locale: str = 'en') -> List[str]:
-    normalized_questions: List[str] = []
-    for question in _normalize_string_list(questions):
-        _append_unique(normalized_questions, _localize_question(question, locale=locale))
-    return normalized_questions
-
-
 def _normalize_missing_fields(fields: Any) -> List[str]:
     normalized_fields: List[str] = []
     for field in _normalize_string_list(fields):
@@ -198,15 +141,14 @@ def _filter_questions_for_auto_fields(
     }
 
 
-def _precision_expectation(structured_request: Dict[str, Any], applied_defaults: List[Dict[str, Any]], generated_fields: List[str], locale: str = 'en') -> str:
-    normalized_locale = normalize_locale(locale)
+def _precision_expectation(structured_request: Dict[str, Any], applied_defaults: List[Dict[str, Any]], generated_fields: List[str]) -> str:
     if 'atom' in generated_fields:
-        return '结构为自动生成草案，只适合初步探索和提示词迭代，不适合直接作为高精度定量结论依据。' if normalized_locale == 'zh' else 'The structure is an auto-generated draft. It is suitable for early exploration and prompt iteration, but not for high-precision quantitative conclusions.'
+        return 'The structure is an auto-generated draft. It is suitable for early exploration and prompt iteration, but not for high-precision quantitative conclusions.'
     if any(item.get('field') == 'basis' and item.get('value') == 'sto-3g' for item in applied_defaults):
-        return '当前结果基于默认的 sto-3g 基组，更适合快速定性筛查；如果需要更可靠的定量结果，建议改用更大的基组并复算。' if normalized_locale == 'zh' else 'The current result uses the default sto-3g basis set, which is better suited to fast qualitative screening. For more reliable quantitative results, use a larger basis set and rerun the calculation.'
+        return 'The current result uses the default sto-3g basis set, which is better suited to fast qualitative screening. For more reliable quantitative results, use a larger basis set and rerun the calculation.'
     if structured_request.get('method') == 'hf':
-        return '当前结果更适合快速基线判断；若需要更高精度，建议结合更高质量基组或 DFT 泛函进一步验证。' if normalized_locale == 'zh' else 'The current result is better suited to a fast baseline check. If you need higher accuracy, validate it with a higher-quality basis set or a DFT functional.'
-    return '当前结果适合常规探索性计算；精度仍受结构、方法和基组选择影响。' if normalized_locale == 'zh' else 'The current result is suitable for routine exploratory calculations, but accuracy still depends on the structure, method, and basis set.'
+        return 'The current result is better suited to a fast baseline check. If you need higher accuracy, validate it with a higher-quality basis set or a DFT functional.'
+    return 'The current result is suitable for routine exploratory calculations, but accuracy still depends on the structure, method, and basis set.'
 
 
 def _assistant_message(content: str) -> Dict[str, str]:

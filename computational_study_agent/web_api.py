@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pyscf_agent.pyscf_i18n import LOCALE_ERROR
 from pyscf_agent.transport.json import api_exception_response, JsonResponse, json_response as _json_response, json_error as _json_error
 
 import json
@@ -36,8 +37,6 @@ MODEL_SOLVER_RECOMMENDATION = (
     'use dmet for supported larger Hubbard embedding studies; '
     'use mp2 only for a quick weak-correlation initial scan.'
 )
-
-
 
 
 
@@ -101,6 +100,8 @@ def _decode_json_request(request_body: bytes) -> Tuple[Optional[Dict[str, Any]],
         return None, _json_error(HTTPStatus.BAD_REQUEST, 'Invalid JSON request: {0}'.format(exc))
     if not isinstance(payload, dict):
         return None, _json_error(HTTPStatus.BAD_REQUEST, 'Request body must be a JSON object')
+    if payload.get('locale', 'en') != 'en':
+        return None, _json_error(HTTPStatus.BAD_REQUEST, LOCALE_ERROR)
     return payload, None
 
 
@@ -336,7 +337,6 @@ def handle_study_run_request(request_body: bytes) -> JsonResponse:
     if error_response is not None:
         return error_response
     assert payload is not None
-    locale = str(payload.get('locale') or 'en')
     work_dir = payload.get('work_dir')
     postprocess = bool(payload.get('postprocess'))
     postprocess_specs = payload.get('postprocess_specs')
@@ -367,7 +367,6 @@ def handle_study_run_request(request_body: bytes) -> JsonResponse:
         report = service.run_study(
             plan_or_spec,
             work_dir=work_dir,
-            locale=locale,
             postprocess=postprocess,
             postprocess_specs=postprocess_specs,
             resume=resume,
@@ -483,7 +482,7 @@ def handle_saved_study_request(request_body: bytes, *, action: str) -> JsonRespo
                 **{k: payload[k] for k in ('case_ids', 'branches', 'mode', 'policy', 'mixing', 'max_iterations') if k in payload})
         elif action == 'dmet-continuation-start':
             result = service.start_dmet_continuation(study_id, payload.get('action_id'), work_dir=work_dir,
-                approve_cost=payload.get('approve_cost') is True, locale=str(payload.get('locale') or 'en'))
+                approve_cost=payload.get('approve_cost') is True)
         elif action == 'retry-prepare':
             retry_action = payload.get('retry_action')
             if not isinstance(retry_action, dict) or retry_action.get('study_id') != study_id:
@@ -491,11 +490,11 @@ def handle_saved_study_request(request_body: bytes, *, action: str) -> JsonRespo
             result = service.prepare_retry(retry_action, work_dir=work_dir)
         elif action == 'retry-start':
             result = service.start_retry(study_id, payload.get('action_id'), work_dir=work_dir,
-                approve_cost=payload.get('approve_cost') is True, locale=str(payload.get('locale') or 'en'))
+                approve_cost=payload.get('approve_cost') is True)
         elif action == 'stop':
             result = service.stop_study(study_id, work_dir=work_dir)
         elif action == 'start':
-            result = service.start_study(study_id, work_dir=work_dir, locale=str(payload.get('locale') or 'en'))
+            result = service.start_study(study_id, work_dir=work_dir)
         else:
             raise ValueError('Unknown saved Study action')
     except FileNotFoundError as exc:
@@ -561,7 +560,6 @@ def handle_study_adaptive_run_request(request_body: bytes) -> JsonResponse:
     if error_response is not None:
         return error_response
     assert payload is not None
-    locale = str(payload.get('locale') or 'en')
     work_dir = payload.get('work_dir')
     resume_study_id = payload.get('resume_study_id')
     requested_study_id = payload.get('requested_study_id')
@@ -579,7 +577,6 @@ def handle_study_adaptive_run_request(request_body: bytes) -> JsonResponse:
             study_spec,
             options=_adaptive_options_from_payload(payload),
             work_dir=work_dir,
-            locale=locale,
             resume_study_id=resume_study_id,
             requested_study_id=requested_study_id,
             resource_profile=_resource_profile_from_payload(payload),
@@ -648,7 +645,6 @@ def handle_study_execution_collect_request(request_body: bytes) -> JsonResponse:
         return _json_error(HTTPStatus.BAD_REQUEST, 'study_id must be a non-empty string')
     mode = str(payload.get('mode') or 'static').strip().lower()
     work_dir = payload.get('work_dir')
-    locale = str(payload.get('locale') or 'en')
     try:
         service = get_study_application_service(payload.get('execution_target'))
         execution = service.inspect_execution(study_id, work_dir=work_dir)
@@ -663,14 +659,13 @@ def handle_study_execution_collect_request(request_body: bytes) -> JsonResponse:
                 'execution': execution,
             })
         if payload.get('saved_study'):
-            report = service.collect_saved_study(study_id, work_dir=work_dir, locale=locale)
+            report = service.collect_saved_study(study_id, work_dir=work_dir)
         elif mode == 'adaptive':
             study_spec = _study_spec_from_payload(payload)
             report = service.collect_adaptive_study(
                 study_spec,
                 options=_adaptive_options_from_payload(payload),
                 work_dir=work_dir,
-                locale=locale,
                 study_id=study_id,
                 resource_profile=_resource_profile_from_payload(payload),
                 lifecycle=payload.get('lifecycle'),
@@ -679,7 +674,6 @@ def handle_study_execution_collect_request(request_body: bytes) -> JsonResponse:
             report = service.collect_study(
                 study_id,
                 work_dir=work_dir,
-                locale=locale,
             ).to_dict()
     except StudyExecutionInterrupted as exc:
         execution = service.inspect_execution(study_id, work_dir=work_dir)
@@ -787,7 +781,6 @@ def handle_study_result_analysis_request(request_body: bytes, *, llm_request_bui
         return error_response
     assert payload is not None
 
-    locale = str(payload.get('locale') or 'en')
     report = payload.get('report')
     if not payload.get('study_id') and not isinstance(report, dict):
         return _json_error(HTTPStatus.BAD_REQUEST, 'report must be an object')
@@ -801,7 +794,7 @@ def handle_study_result_analysis_request(request_body: bytes, *, llm_request_bui
     try:
         if payload.get('study_id'):
             result = service.analyze_study(
-                payload['study_id'], work_dir=payload.get('work_dir'), locale=locale,
+                payload['study_id'], work_dir=payload.get('work_dir'),
                 llm_request_builder=llm_request_builder,
                 resource_profile=_resource_profile_from_payload(payload),
             )
@@ -810,7 +803,6 @@ def handle_study_result_analysis_request(request_body: bytes, *, llm_request_bui
                 report,
                 plan=payload.get('plan'),
                 llm_request_builder=llm_request_builder,
-                locale=locale,
                 path_restart_approval=(
                     payload.get('path_restart_approval')
                     if isinstance(payload.get('path_restart_approval'), dict)
@@ -845,7 +837,6 @@ def handle_study_llm_draft_request(request_body: bytes) -> JsonResponse:
     assert payload is not None
     goal = payload.get('goal')
     seed_spec = payload.get('study_spec') if isinstance(payload.get('study_spec'), dict) else None
-    locale = str(payload.get('locale') or 'en')
     validation_issues = []
     try:
         if payload.get('study_id'):
@@ -855,7 +846,7 @@ def handle_study_llm_draft_request(request_body: bytes) -> JsonResponse:
                 selected_case_ids=payload.get('selected_case_ids'))
             if intent['intent'] in ('retry_cases', 'analyze') or intent.get('needs_input'):
                 return _json_response(HTTPStatus.OK, intent)
-        llm_result = build_study_spec_from_goal_with_evidence(str(goal or ''), seed_spec=seed_spec, locale=locale)
+        llm_result = build_study_spec_from_goal_with_evidence(str(goal or ''), seed_spec=seed_spec)
         adaptive_options = _adaptive_options_from_payload(payload)
         draft_spec = _inherit_seed_model_context(llm_result.get('study_spec') or {}, seed_spec)
         # The planner returns a complete StudySpec. Transport adapters must not

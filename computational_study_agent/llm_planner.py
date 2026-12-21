@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from pyscf_agent.pyscf_i18n import require_english
 from pyscf_agent.request_builder.constants import (
     HttpPost,
     LLM_BASE_URL_ENV,
@@ -107,12 +108,11 @@ STUDY_SPEC_JSON_SCHEMA: Dict[str, Any] = {
 }
 
 
-def _study_system_prompt(locale: str) -> str:
-    return '''
+STUDY_SYSTEM_PROMPT = '''
 You are the computational study planner for PySCF Agent. Convert the user's scientific goal into a constrained StudySpec JSON draft.
 
 Rules:
-- Return only one JSON object.
+- Return only one JSON object. Write all descriptions and summaries in English.
 - Return a complete StudySpec, including name, objective, system_type, base_task, and observables. Do not return a partial update or rely on implicit defaults.
 - When revising an existing scan, include the complete sweep or case_design. When the user asks for a separate predefined lattice-size preflight, its lattice_size_convergence policy supplies the new cases. If the user explicitly requests replacing another scan with one point, represent that point as an explicit nonempty case_design.cases list.
 - Use the retrieved wiki_evidence for scientific planning guidance and documented capability boundaries. Do not treat roadmap items as executable capabilities. The backend validates methods, solvers, parameters, and observables against the runtime registry before a plan can run.
@@ -277,7 +277,6 @@ def _build_payload(
     *,
     seed_spec: Optional[Dict[str, Any]],
     structured_output: bool,
-    locale: str,
     wiki_evidence: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     evidence_text = format_wiki_evidence_for_prompt(wiki_evidence or {})
@@ -285,7 +284,7 @@ def _build_payload(
         'model': os.getenv(LLM_MODEL_ENV),
         'temperature': 0,
         'messages': [
-            {'role': 'system', 'content': _study_system_prompt(locale)},
+            {'role': 'system', 'content': STUDY_SYSTEM_PROMPT},
             {
                 'role': 'user',
                 'content': json.dumps({
@@ -312,7 +311,6 @@ def _build_contract_repair_payload(
     *,
     seed_spec: Optional[Dict[str, Any]],
     structured_output: bool,
-    locale: str,
     wiki_evidence: Dict[str, Any],
     invalid_payload: Any,
     validation_error: Exception,
@@ -323,7 +321,6 @@ def _build_contract_repair_payload(
         goal,
         seed_spec=seed_spec,
         structured_output=structured_output,
-        locale=locale,
         wiki_evidence=wiki_evidence,
     )
     payload['messages'].extend([
@@ -392,6 +389,7 @@ def build_study_spec_from_goal_with_evidence(
     locale: str = 'en',
     http_post: Optional[HttpPost] = None,
 ) -> Dict[str, Any]:
+    require_english(locale)
     if not isinstance(goal, str) or not goal.strip():
         raise ValueError('Study goal is required')
     if not llm_request_builder_is_configured():
@@ -415,7 +413,6 @@ def build_study_spec_from_goal_with_evidence(
                 goal,
                 seed_spec=seed_spec,
                 structured_output=True,
-                locale=locale,
                 wiki_evidence=wiki_evidence,
             ), headers, _llm_timeout())
             if config_key is not None and _extract_structured_payload(response) is not None:
@@ -430,7 +427,6 @@ def build_study_spec_from_goal_with_evidence(
                 goal,
                 seed_spec=seed_spec,
                 structured_output=False,
-                locale=locale,
                 wiki_evidence=wiki_evidence,
             ), headers, _llm_timeout())
     else:
@@ -439,7 +435,6 @@ def build_study_spec_from_goal_with_evidence(
             goal,
             seed_spec=seed_spec,
             structured_output=False,
-            locale=locale,
             wiki_evidence=wiki_evidence,
         ), headers, _llm_timeout())
     payload = None
@@ -461,7 +456,6 @@ def build_study_spec_from_goal_with_evidence(
                 goal,
                 seed_spec=seed_spec,
                 structured_output=structured_output_used,
-                locale=locale,
                 wiki_evidence=wiki_evidence,
                 invalid_payload=invalid_payload,
                 validation_error=exc,

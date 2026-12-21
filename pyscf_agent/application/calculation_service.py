@@ -19,6 +19,7 @@ from ..contracts import TaskSpec, task_spec_from_dict, task_spec_to_dict
 from ..backend.active_space_probe import build_molecular_active_space_probe_request
 from ..backend.module_runtime import validate_compiled_runtime
 from ..backend.gate_runtime import validate_compiled_gates
+from ..pyscf_i18n import require_english
 from ..registry import default_registry
 from ..registry.platform import public_registry_payload
 from ..executors import JobHandle, JobStatus, TaskExecutor
@@ -267,6 +268,7 @@ class CalculationApplicationService:
         resource_profile: Optional[str] = None,
         include_llm_feedback: bool = True,
     ) -> Dict[str, Any]:
+        require_english(locale)
         if not isinstance(request_text, str) or not request_text.strip():
             raise ValueError('request_text must be a non-empty string')
         executor = self._require_task_executor()
@@ -296,6 +298,7 @@ class CalculationApplicationService:
     ) -> JobHandle:
         """Submit one task without coupling clients to an executor implementation."""
 
+        require_english(locale)
         if not isinstance(request_text, str) or not request_text.strip():
             raise ValueError('request_text must be a non-empty string')
         submit_kwargs = {
@@ -338,6 +341,16 @@ class CalculationApplicationService:
             resource_profile=resource_profile,
         )
         return handle, queued_lifecycle
+
+    def list_tasks(self, *, work_dir: str, run_id: Optional[str] = None, limit: int = 20,
+                   offset: int = 0) -> Dict[str, Any]:
+        """Read saved submission evidence from the configured executor only."""
+        from ..executors.inspection import validate_history_query
+        validate_history_query(run_id, limit, offset)
+        history = getattr(self._require_task_executor(), 'list_tasks', None)
+        if not callable(history):
+            raise CalculationFeatureUnavailableError('This executor does not support saved task history')
+        return history(work_dir=work_dir, run_id=run_id, limit=limit, offset=offset)
 
     def job_status(self, handle: Any) -> JobStatus:
         return self._require_task_executor().status(handle)

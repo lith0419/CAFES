@@ -43,9 +43,14 @@ class ScientificBenchmarkTests(unittest.TestCase):
         result = run_benchmark('n2-dissociation-sto3g')
 
         self.assertEqual(result['status'], 'passed')
-        self.assertEqual(result['metrics']['row_count'], 37)
-        self.assertEqual(result['metrics']['path_anomaly_count'], 1)
-        self.assertEqual(result['metrics']['path_review_status'], 'review_required')
+        metrics = result['metrics']
+        self.assertEqual(metrics['row_count'], 37)
+        self.assertEqual(metrics['ccsd_t_overlap_count'], 3)
+        self.assertEqual(metrics['ccsd_overlap_count'], 8)
+        self.assertLess(metrics['ccsd_t_max_error_mHa'], 0.25)
+        self.assertLess(metrics['ccsd_max_error_mHa'], 0.03)
+        self.assertEqual(metrics['path_anomaly_count'], 1)
+        self.assertEqual(metrics['path_review_status'], 'review_required')
 
     def test_hubbard_dimer_matches_analytic_energy_and_double_occupancy(self):
         result = run_benchmark('hubbard-dimer-ed')

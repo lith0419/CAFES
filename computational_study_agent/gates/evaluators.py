@@ -17,6 +17,8 @@ from pyscf_agent.workflow_gates import (
 )
 
 from .actions import gate_action as _action
+from ..adaptive.active_space_contracts import active_space_solver_contract_from_request
+from ..adaptive.path_diagnostics import ORBITAL_REVIEW_KINDS
 
 
 def _decision(
@@ -65,6 +67,8 @@ def _adaptive(report: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _normalize_method(value: Any) -> str:
+    if isinstance(value, dict):
+        value = value.get('name')
     return str(value or '').strip().lower()
 
 
@@ -263,6 +267,41 @@ def _dedupe_actions(actions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return result
 
 
+def _case_spin_evidence(report: Dict[str, Any], case_id: str):
+    case = next((item for item in report.get('cases') or []
+                 if isinstance(item, dict) and str(item.get('case_id')) == case_id), {})
+    row = next((item for item in _comparison_rows(report) if str(item.get('case_id')) == case_id), {})
+    task = case.get('task_report') or {}
+    details = next((error.get('details') or {} for error in reversed(task.get('errors') or [])
+                    if isinstance(error, dict) and error.get('code') == 'spin_state_mismatch'), {})
+    spin_state = details.get('spin_state') or (task.get('structured_results') or {}).get('spin_state') or {}
+    source = spin_state.get('target_source') or row.get('cas_spin_target_source')
+    targeted = bool(spin_state.get('spin_penalty')) or source == 'solver.options.total_spin'
+    for request in (case.get('request'), task.get('task_spec')):
+        if isinstance(request, dict) and active_space_solver_contract_from_request(request)[1].get('total_spin') is not None:
+            targeted = True
+    mismatch = bool(details) or spin_state.get('status') == 'mismatch' or row.get('cas_spin_state') == 'mismatch'
+    unconverged = str(task.get('execution_status') or row.get('status')).strip().lower() == 'unconverged'
+    return targeted, mismatch and unconverged, details.get('recovery_recommendation') or {}, row
+
+
+def total_spin_recovery_action(report: Dict[str, Any], case_id: str) -> Dict[str, Any]:
+    """Only add a spin constraint when the unconverged calculation omitted it."""
+    targeted, mismatch, recommendation, row = _case_spin_evidence(report, case_id)
+    recommended = recommendation.get('recommended_action') or row.get('cas_spin_recovery_action')
+    if mismatch and not targeted and recommended in (None, 'retry_total_spin'):
+        action = _action('retry_total_spin', 'Retry with Total-Spin Target', case_ids=[case_id])
+        action['description'] = 'Review a retry with solver.options.total_spin set to |M_s|.'
+    else:
+        action = _action('show_case_guidance', 'Show Spin Guidance', case_ids=[case_id])
+        action['description'] = 'Review the total-spin target and penalty before retrying this case.'
+    if action['id'] == recommended:
+        action['description'] = (
+            recommendation.get('summary') or row.get('cas_spin_recovery_summary') or action['description']
+        )
+    return action
+
+
 def _unresolved_actions(report: Dict[str, Any], rows: List[Dict[str, Any]], case_ids: List[str]) -> List[Dict[str, Any]]:
     system_type = str(report.get('system_type') or '').strip().lower()
     decisions = _decision_map(report)
@@ -273,6 +312,7 @@ def _unresolved_actions(report: Dict[str, Any], rows: List[Dict[str, Any]], case
         if current_case_id is None or str(row.get('case_id') or '') == current_case_id
     ]
     has_cas_unconverged = False
+    has_cas_spin_mismatch = False
     has_non_cas_unconverged = False
     has_block2_unresolved = False
     has_dmet_unconverged = False
@@ -302,6 +342,8 @@ def _unresolved_actions(report: Dict[str, Any], rows: List[Dict[str, Any]], case
                 has_execution_failed = True
             elif solver == 'dmet':
                 has_dmet_unconverged = True
+            elif method in ('casci', 'casscf') and row.get('cas_spin_state') == 'mismatch':
+                has_cas_spin_mismatch = True
             elif method in ('casci', 'casscf'):
                 has_cas_unconverged = True
             else:
@@ -328,10 +370,12 @@ def _unresolved_actions(report: Dict[str, Any], rows: List[Dict[str, Any]], case
         ))
     if has_block2_unresolved:
         actions.append(_action('show_case_guidance', 'Show DMRG Recovery', case_ids=current_case_ids))
+    if has_cas_spin_mismatch and current_case_id:
+        actions.append(total_spin_recovery_action(report, current_case_id))
     if has_cas_unconverged:
         actions.append(_action('expand_active_space', 'Expand Active Space', case_ids=current_case_ids))
         actions.append(_action('increase_recovery_max_cycle', 'Increase CAS max_cycle', secondary=True, case_ids=current_case_ids))
-        if system_type == 'molecular':
+        if system_type == 'molecular' and current_case_id and not _case_spin_evidence(report, current_case_id)[0]:
             actions.append(_action('try_fci_recovery', 'Try FCI Benchmark', secondary=True, case_ids=current_case_ids))
     if has_non_cas_unconverged and not has_dmet_unconverged:
         if system_type == 'molecular':
@@ -620,13 +664,12 @@ def execution_quality_gate(context: Dict[str, Any], invocation: GateInvocation) 
         and row.get('publication_eligible') is not False
     ]
     adaptive = _adaptive(report)
-    active_plan_kind = (
-        'recovery'
-        if adaptive.get('recovery_plan')
-        else 'refined'
-        if adaptive.get('refined_plan')
-        else 'static'
-    )
+    # A recovery or path plan can cover only a subset of the refined cases.
+    active_plan_kind = next((
+        kind for kind in ('path_refinement', 'entanglement_active_space', 'recovery',
+                          'direct_casscf_review', 'refined')
+        if current_case_id in _case_ids_from_plan(adaptive.get(_ACTIVE_SPACE_PLAN_KEYS[kind]) or {})
+    ), 'refined' if adaptive.get('refined_plan') else 'static')
     return _decision(
         invocation,
         GATE_STATUS_REVIEW_REQUIRED,
@@ -729,11 +772,23 @@ def path_consistency_gate(context: Dict[str, Any], invocation: GateInvocation) -
         return _decision(invocation, GATE_STATUS_PASSED, 'No unresolved cross-case continuity anomaly was detected.')
     anomalies = [item for item in diagnostics.get('anomalies') or [] if isinstance(item, dict)]
     case_ids = []
+    restart_ids = []
     for anomaly in anomalies:
-        for key in ('case_id', 'left_case_id', 'right_case_id'):
-            value = anomaly.get(key)
-            if value is not None and str(value) not in case_ids:
+        targets = anomaly.get('target_case_ids') or [
+            anomaly.get(key) for key in ('case_id', 'left_case_id', 'right_case_id')
+        ]
+        for value in targets:
+            if value and str(value) not in case_ids:
                 case_ids.append(str(value))
+            if value and anomaly.get('kind') not in ORBITAL_REVIEW_KINDS and str(value) not in restart_ids:
+                restart_ids.append(str(value))
+    actions = []
+    if any(item.get('kind') not in ORBITAL_REVIEW_KINDS for item in anomalies):
+        actions.extend((
+            _action('prepare_path_restart', 'Prepare 1RDM Restart', case_ids=restart_ids),
+            _action('promote_path_method', 'Promote Local Method', secondary=True, case_ids=restart_ids),
+        ))
+    actions.append(_action('acknowledge', 'Acknowledge', secondary=bool(actions), case_ids=case_ids))
     return _decision(
         invocation,
         GATE_STATUS_REVIEW_REQUIRED,
@@ -743,11 +798,7 @@ def path_consistency_gate(context: Dict[str, Any], invocation: GateInvocation) -
             'status': 'review_required',
             'message': '{0} path anomaly or anomaly window(s) require review.'.format(len(anomalies)),
         },),
-        actions=(
-            _action('prepare_path_restart', 'Prepare 1RDM Restart', case_ids=case_ids),
-            _action('promote_path_method', 'Promote Local Method', secondary=True, case_ids=case_ids),
-            _action('acknowledge', 'Acknowledge', secondary=True, case_ids=case_ids),
-        ),
+        actions=actions,
         evidence=tuple(copy.deepcopy(anomalies)),
         case_ids=case_ids,
         details={

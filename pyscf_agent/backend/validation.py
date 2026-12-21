@@ -38,21 +38,21 @@ def _normalize_atom_text(atom: Any) -> Any:
     return stripped
 
 
-def _validate_atom_format(atom: Any, locale: str) -> Optional[Dict[str, Any]]:
+def _validate_atom_format(atom: Any) -> Optional[Dict[str, Any]]:
     if atom is None:
         return None
     if isinstance(atom, (list, tuple)):
         return _make_error(
             'validation',
             'invalid_atom_format',
-            t(locale, 'validation_invalid_atom_type'),
+            t('validation_invalid_atom_type'),
             details={'received_type': type(atom).__name__},
         )
     if not isinstance(atom, str) or not atom.strip():
         return _make_error(
             'validation',
             'invalid_atom_format',
-            t(locale, 'validation_invalid_atom_string'),
+            t('validation_invalid_atom_string'),
         )
 
     entries = [entry.strip() for entry in re.split(r';|\n', atom) if entry.strip()]
@@ -60,7 +60,7 @@ def _validate_atom_format(atom: Any, locale: str) -> Optional[Dict[str, Any]]:
         return _make_error(
             'validation',
             'invalid_atom_format',
-            t(locale, 'validation_invalid_atom_empty'),
+            t('validation_invalid_atom_empty'),
         )
 
     for entry in entries:
@@ -69,7 +69,7 @@ def _validate_atom_format(atom: Any, locale: str) -> Optional[Dict[str, Any]]:
             return _make_error(
                 'validation',
                 'invalid_atom_format',
-                t(locale, 'validation_invalid_atom_entry'),
+                t('validation_invalid_atom_entry'),
                 details={'entry': entry},
             )
         try:
@@ -80,47 +80,47 @@ def _validate_atom_format(atom: Any, locale: str) -> Optional[Dict[str, Any]]:
             return _make_error(
                 'validation',
                 'invalid_atom_format',
-                t(locale, 'validation_invalid_atom_numeric'),
+                t('validation_invalid_atom_numeric'),
                 details={'entry': entry},
             )
     return None
 
 
-def _validate_basis_format(basis: Optional[str], locale: str) -> Optional[Dict[str, Any]]:
+def _validate_basis_format(basis: Optional[str]) -> Optional[Dict[str, Any]]:
     if basis is None:
         return None
     if not isinstance(basis, str) or not basis.strip():
         return _make_error(
             'validation',
             'invalid_basis_format',
-            t(locale, 'validation_invalid_basis_format'),
+            t('validation_invalid_basis_format'),
         )
     normalized_basis = basis.strip().lower()
     if not SAFE_TOKEN_PATTERN.fullmatch(normalized_basis):
         return _make_error(
             'validation',
             'invalid_basis_format',
-            t(locale, 'validation_invalid_basis_chars'),
+            t('validation_invalid_basis_chars'),
             details={'basis': basis},
         )
     return None
 
 
-def _validate_xc_format(xc: Optional[str], locale: str) -> Optional[Dict[str, Any]]:
+def _validate_xc_format(xc: Optional[str]) -> Optional[Dict[str, Any]]:
     if xc is None:
         return None
     if not isinstance(xc, str) or not xc.strip():
         return _make_error(
             'validation',
             'invalid_xc_format',
-            t(locale, 'validation_invalid_xc_format'),
+            t('validation_invalid_xc_format'),
         )
     normalized_xc = xc.strip().lower()
     if not SAFE_TOKEN_PATTERN.fullmatch(normalized_xc):
         return _make_error(
             'validation',
             'invalid_xc_format',
-            t(locale, 'validation_invalid_xc_chars'),
+            t('validation_invalid_xc_chars'),
             details={'xc': xc},
         )
     return None
@@ -360,27 +360,27 @@ def _validate_active_orbital_indices(task_spec: TaskSpec) -> List[Dict[str, Any]
     return errors
 
 
-def _validate_runtime(task_spec: TaskSpec, locale: str) -> List[Dict[str, Any]]:
+def _validate_runtime(task_spec: TaskSpec) -> List[Dict[str, Any]]:
     errors = []
     if task_spec.system.spin < 0:
         errors.append(_make_error(
             'validation',
             'invalid_spin',
-            t(locale, 'validation_invalid_spin'),
+            t('validation_invalid_spin'),
             details={'spin': task_spec.system.spin},
         ))
     if task_spec.runtime.max_cycle <= 0:
         errors.append(_make_error(
             'validation',
             'invalid_max_cycle',
-            t(locale, 'validation_invalid_max_cycle'),
+            t('validation_invalid_max_cycle'),
             details={'max_cycle': task_spec.runtime.max_cycle},
         ))
     if task_spec.runtime.conv_tol is not None and task_spec.runtime.conv_tol <= 0:
         errors.append(_make_error(
             'validation',
             'invalid_conv_tol',
-            t(locale, 'validation_invalid_conv_tol'),
+            t('validation_invalid_conv_tol'),
             details={'conv_tol': task_spec.runtime.conv_tol},
         ))
     if task_spec.runtime.conv_tol_grad is not None and task_spec.runtime.conv_tol_grad <= 0:
@@ -408,7 +408,7 @@ def _validate_runtime(task_spec: TaskSpec, locale: str) -> List[Dict[str, Any]]:
         errors.append(_make_error(
             'validation',
             'invalid_verbose',
-            t(locale, 'validation_invalid_verbose'),
+            t('validation_invalid_verbose'),
             details={'verbose': task_spec.runtime.verbose},
         ))
     if task_spec.runtime.scf_algorithm not in ('standard', 'newton'):
@@ -422,7 +422,7 @@ def _validate_runtime(task_spec: TaskSpec, locale: str) -> List[Dict[str, Any]]:
         errors.append(_make_error(
             'validation',
             'restricted_open_shell',
-            t(locale, 'validation_restricted_open_shell'),
+            t('validation_restricted_open_shell'),
             details={
                 'restricted': task_spec.method.restricted,
                 'spin': task_spec.system.spin,
@@ -708,8 +708,24 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
     return errors
 
 
+def _validate_total_spin_scope(task_spec: TaskSpec) -> List[Dict[str, Any]]:
+    if not {'total_spin', 'spin_penalty_shift'}.intersection(task_spec.solver.options):
+        return []
+    solver = str(task_spec.solver.name or 'fci').strip().lower().replace('-', '_')
+    # Molecular CAS defaults to restricted when no reference is specified.
+    if (task_spec.task_type == 'molecular' and task_spec.method.name in ('casci', 'casscf')
+            and task_spec.method.restricted is not False and solver == 'fci'):
+        return []
+    return [_make_error(
+        'validation', 'total_spin_requires_restricted_fci_cas',
+        'Total-spin constraints require restricted molecular CASCI/CASSCF with the FCI active-space solver.',
+        details={'task_type': task_spec.task_type, 'method': task_spec.method.name,
+                 'restricted': task_spec.method.restricted, 'solver': solver},
+    )]
+
+
 def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any]]:
-    errors = []
+    errors = _validate_total_spin_scope(task_spec)
     solver = str(task_spec.solver.name or '').lower().replace('-', '_')
     if solver in ('block2', 'dmrg', 'block2_dmrg'):
         from ..providers.block2.config import normalize_block2_options
@@ -720,6 +736,14 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
     active_space_solver = str(task_spec.solver.name or 'fci').strip().lower().replace('-', '_')
     if active_space_solver in ('dmrg', 'block2'):
         active_space_solver = 'block2_dmrg'
+    solver_options = task_spec.solver.options if isinstance(task_spec.solver.options, dict) else {}
+    spin_target = None
+    if 'total_spin' in solver_options or 'spin_penalty_shift' in solver_options:
+        from .correlation.cas_execution import normalize_total_spin_options
+        try:
+            spin_target = normalize_total_spin_options(solver_options, int(task_spec.system.spin or 0))
+        except (ValueError, OverflowError) as exc:
+            errors.append(_make_error('validation', 'invalid_total_spin', str(exc)))
     if task_spec.solver.options.get('restart_geometry_policy') == 'transport':
         options = task_spec.solver.options
         if (task_spec.task_type != 'molecular' or task_spec.method.name != 'casscf'
@@ -784,7 +808,8 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
             details={'nroots': raw_nroots},
         ))
 
-    if requests_state_roots and nroots_valid and task_spec.method.name in ('casci', 'casscf'):
+    if ((requests_state_roots or spin_target) and nroots_valid
+            and task_spec.method.name in ('casci', 'casscf')):
         ncas_value = task_spec.active_space.ncas
         nelecas_value = task_spec.active_space.nelecas
         if ncas_value and nelecas_value is not None:
@@ -796,29 +821,40 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
             else:
                 nalpha = nbeta = -1
             ncas = int(ncas_value)
-            if 0 <= nbeta <= nalpha <= ncas:
-                root_capacity = (
-                    target_sector_dimension(ncas, nalpha, nbeta, 'su2')
-                    if active_space_solver == 'block2_dmrg'
-                    else math.comb(ncas, nalpha) * math.comb(ncas, nbeta)
+            root_capacity = None
+            if spin_target and active_space_solver == 'fci':
+                # Count multiplets at the requested S, including a single root.
+                # The fixed-Ms determinant basis also contains other spins.
+                electrons = nalpha + nbeta
+                twice_spin = round(2 * spin_target['total_spin'])
+                if nalpha - nbeta != task_spec.system.spin or not (0 <= nalpha <= ncas and 0 <= nbeta <= ncas):
+                    root_capacity = 0
+                else:
+                    root_capacity = target_sector_dimension(
+                        ncas, (electrons + twice_spin) // 2, (electrons - twice_spin) // 2, 'su2',
+                    )
+            elif 0 <= nbeta <= nalpha <= ncas:
+                root_capacity = target_sector_dimension(
+                    ncas, nalpha, nbeta, 'su2' if active_space_solver == 'block2_dmrg' else 'sz',
                 )
-                if requested_nroots > root_capacity:
-                    errors.append(_make_error(
-                        'validation',
-                        (
-                            'block2_nroots_exceeds_spin_sector'
-                            if active_space_solver == 'block2_dmrg'
-                            else 'molecular_nroots_exceeds_spin_sector'
-                        ),
-                        'nroots exceeds the number of states in the requested active-space particle/spin sector.',
-                        details={
-                            'nroots': requested_nroots,
-                            'spin_sector_capacity': root_capacity,
-                            'ncas': ncas,
-                            'nelecas': [nalpha, nbeta],
-                            'solver': active_space_solver,
-                        },
-                    ))
+            if root_capacity is not None and requested_nroots > root_capacity:
+                errors.append(_make_error(
+                    'validation',
+                    (
+                        'block2_nroots_exceeds_spin_sector'
+                        if active_space_solver == 'block2_dmrg'
+                        else 'molecular_nroots_exceeds_spin_sector'
+                    ),
+                    'nroots exceeds the number of states in the requested active-space particle/spin sector.',
+                    details={
+                        'nroots': requested_nroots,
+                        'spin_sector_capacity': root_capacity,
+                        **({'total_spin': spin_target['total_spin']} if spin_target else {}),
+                        'ncas': ncas,
+                        'nelecas': [nalpha, nbeta],
+                        'solver': active_space_solver,
+                    },
+                ))
     raw_weights = task_spec.solver.options.get('state_average_weights')
     if raw_weights is not None:
         if nroots_valid and requested_nroots <= 1:
@@ -1070,6 +1106,14 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
                     details={'avas_ncore': task_spec.active_space.avas_ncore},
                 ))
     if task_spec.post_cas.sc_nevpt2.enabled:
+        if task_spec.method.name == 'casscf' and active_space_solver == 'fci' and requested_nroots > 1:
+            errors.append(_make_error(
+                'validation',
+                'sc_nevpt2_state_average_not_supported',
+                'SC-NEVPT2 cannot use the state-averaged CASSCF solver directly. '
+                'Run state-averaged CASSCF without the correction and use its orbitals in a separate CASCI step.',
+                details={'nroots': requested_nroots},
+            ))
         if task_spec.method.name not in ('casci', 'casscf'):
             errors.append(_make_error(
                 'validation',

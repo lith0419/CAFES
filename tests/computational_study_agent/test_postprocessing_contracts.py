@@ -230,16 +230,17 @@ class PostprocessingContractTests(unittest.TestCase):
 
     def test_actual_orbital_artifacts_keep_their_contract(self):
         context = llm._result_context('{}', {'task_spec': {'task_type': 'molecular'},
-            'artifacts': [{'kind': 'orbital_summary_table', 'path': 'orbitals.tsv'}]}, 'en')
+            'artifacts': [{'kind': 'orbital_summary_table', 'path': 'orbitals.tsv'}]})
         self.assertIn('orbital_processing', context['registered_output_contracts'])
         self.assertNotIn('strong_correlation_diagnostics', context['registered_output_contracts'])
 
-    def test_feedback_content_is_not_filtered_by_language(self):
+    def test_feedback_preserves_provider_message(self):
         with patch.dict(os.environ, {'PYSCF_AGENT_LLM_BASE_URL': 'https://offline.invalid', 'PYSCF_AGENT_LLM_MODEL': 'test'}):
-            for text in ('无需调整。', 'No adjustment is needed.'):
-                result = llm.build_execution_feedback('Run.', {'execution_status': 'failed'},
-                    http_post=lambda *args: {'choices': [{'message': {'content': text}}]})
-                self.assertEqual(result['content'], text)
+            result = llm.build_execution_feedback(
+                'Run.', {'execution_status': 'failed'},
+                http_post=lambda *args: {'choices': [{'message': {'content': 'No adjustment is needed.'}}]},
+            )
+        self.assertEqual(result, {'role': 'assistant', 'content': 'No adjustment is needed.'})
 
     def test_optional_feedback_failure_is_recorded_without_changing_result(self):
         builder = Mock()

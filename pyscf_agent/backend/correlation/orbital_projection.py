@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..orbital_projection import geometry_matches, molecular_basis_signature, project_orbital_blocks
+from ..orbital_projection import (
+    geometry_matches, molecular_basis_signature, project_orbital_blocks, transfer_orbital_coefficients,
+)
 
 
 def project_casscf_active_guess(source, casscf, coefficients, *, frozen_indices=(),
@@ -15,7 +17,7 @@ def project_casscf_active_guess(source, casscf, coefficients, *, frozen_indices=
     unconstrained complement, not a physical subspace to transport. Frozen
     indices name target SCF columns and matching output CASSCF columns.
     """
-    from pyscf import gto, mcscf, scf
+    from pyscf import mcscf
 
     target = casscf.mol
     if molecular_basis_signature(source) != molecular_basis_signature(target):
@@ -48,7 +50,8 @@ def project_casscf_active_guess(source, casscf, coefficients, *, frozen_indices=
     # Supply a full-width array but omit external columns from every mask;
     # project_init_guess replaces them with its target-basis complement.
     initial = reference.copy()
-    initial[:, :ncore + ncas] = scf.addons.project_mo_nr2nr(source, matrix[:, :ncore + ncas], target)
+    transferred, transfer = transfer_orbital_coefficients(source, target, matrix)
+    initial[:, :ncore + ncas] = transferred[:, :ncore + ncas]
     initial[:, frozen] = reference[:, frozen]
     groups = [(name, columns) for name, columns in [
         ('frozen_core', frozen), ('active', active), ('inactive', inactive),
@@ -73,18 +76,18 @@ def project_casscf_active_guess(source, casscf, coefficients, *, frozen_indices=
     frozen_error = float(np.max(np.abs(result[:, frozen] - reference[:, frozen]))) if frozen else 0.
     if not np.isfinite(error) or error > 1e-8 or frozen_error > 1e-8:
         raise ValueError('Target-SCF continuation failed orthonormality or frozen-column preservation.')
-    cross = gto.intor_cross('int1e_ovlp', source, target)
     diagnostics = []
     for name, columns in groups:
-        sv = np.linalg.svd(matrix[:, columns].T @ cross @ result[:, columns], compute_uv=False)
+        sv = np.linalg.svd(transferred[:, columns].T @ overlap @ result[:, columns], compute_uv=False)
         diagnostics.append({'partition': name, 'dimension': len(columns), 'columns': columns,
                             'residual_metric_min_eigenvalue': ranks[name],
                             'minimum_subspace_overlap': float(sv.min()),
-                            'cross_geometry_overlap_singular_values': sv.tolist()})
+                            'transferred_frame_overlap_singular_values': sv.tolist()})
     return result, {
         'schema': 'pyscf-agent.orbital-projection.v1',
         'method': 'target_scf_frozen_core_and_pyscf.mcscf.addons.project_init_guess',
         'continuation_policy': 'target_scf_core', 'same_geometry': geometry_matches(source, target),
+        'geometry_transfer': transfer['geometry'], 'basis_transfer': transfer['basis'],
         'ncore': int(ncore), 'ncas': int(ncas), 'nmo': nao,
         'frozen_orbital_indices': frozen, 'frozen_reference': 'target_scf',
         'target_scf_frozen_max_abs_error': frozen_error,
@@ -151,8 +154,6 @@ def transport_mps_orbitals(source, target, coefficients, *, ncore, ncas,
     or mix inactive/active/external columns afterwards. The caller must preserve
     MPS site order and validate electron, spin, root and weight compatibility.
     """
-    from pyscf import gto
-
     if (isinstance(minimum_active_overlap, (bool, np.bool_))
             or not np.isfinite(minimum_active_overlap)
             or not 0 < minimum_active_overlap <= 1):
@@ -161,13 +162,15 @@ def transport_mps_orbitals(source, target, coefficients, *, ncore, ncas,
         source, target, coefficients, ncore=ncore, ncas=ncas,
         frozen_indices=frozen_indices, active_priority=True,
     )
-    cross = gto.intor_cross('int1e_ovlp', source, target)
-    source_mo = np.asarray(coefficients)
+    # Align against the source orbitals carried into the target AO basis
+    # (coefficients follow the nuclei), the same frame the projection used.
+    source_mo, _ = transfer_orbital_coefficients(source, target, coefficients)
+    s_target = target.intor_symmetric('int1e_ovlp')
     for partition in info['partitions']:
         columns = partition['columns']
         if not columns:
             continue
-        overlap = source_mo[:, columns].T @ cross @ result[:, columns]
+        overlap = source_mo[:, columns].T @ s_target @ result[:, columns]
         left, values, right = np.linalg.svd(overlap)
         if partition['partition'] == 'active' and values.min() < minimum_active_overlap:
             raise ValueError(
@@ -176,10 +179,10 @@ def transport_mps_orbitals(source, target, coefficients, *, ncore, ncas,
                     values.min(), minimum_active_overlap))
         # O = U s V^T; rotating target by V U^T gives a positive overlap.
         result[:, columns] = result[:, columns] @ (right.T @ left.T)
-        aligned = source_mo[:, columns].T @ cross @ result[:, columns]
+        aligned = source_mo[:, columns].T @ s_target @ result[:, columns]
         partition['aligned_orbital_overlaps'] = np.diag(aligned).tolist()
     error = float(np.max(np.abs(
-        result.T @ target.intor_symmetric('int1e_ovlp') @ result - np.eye(result.shape[1]))))
+        result.T @ s_target @ result - np.eye(result.shape[1]))))
     if not np.isfinite(error) or error > 1e-8:
         raise ValueError('Transported MPS orbitals failed target-metric orthonormality.')
     info.update(

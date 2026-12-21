@@ -6,6 +6,7 @@ import os
 from typing import Any, Dict, List, Optional
 
 from ..backend.model_hamiltonian.operations import MODEL_OPERATION_NAMES
+from ..pyscf_i18n import require_english
 from ..registry import default_registry
 from .constants import HttpPost, LLM_BASE_URL_ENV, LLM_MODEL_ENV, _STRUCTURED_OUTPUT_SUPPORT
 from .llm import (
@@ -177,7 +178,7 @@ def build_model_hamiltonian_operations(
     locale: str = 'en',
     http_post: Optional[HttpPost] = None,
 ) -> Dict[str, Any]:
-    del locale  # This contract is intentionally English-only at present.
+    require_english(locale)
     if not isinstance(request, str) or not request.strip():
         raise ValueError('A model Hamiltonian edit request is required')
     if not isinstance(model_spec, dict):

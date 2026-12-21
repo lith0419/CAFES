@@ -62,12 +62,11 @@ class DmetRecoveryTests(unittest.TestCase):
     def test_option_reaches_every_impurity_scf_call_without_changing_other_instances(self):
         for name in ('fci',):
             with self.subTest(solver=name):
-                factory = lambda **_kwargs: SimpleNamespace(scfsolver=SimpleNamespace(HF=mock.Mock()))
+                factory = lambda **_kwargs: SimpleNamespace(scfsolver=SimpleNamespace(HF=mock.Mock()), run=mock.Mock())
                 provider = SimpleNamespace(impurity_solver=SimpleNamespace(FCI=factory, CCSD=factory))
                 config = dict(normalize_dmet_options({'impurity_solver': name, 'impurity_scf_diis': False}), libdmet_sz=0)
-                with mock.patch('pyscf_agent.providers.libdmet.dmet._adapt_unrestricted_solver_for_pyscf', side_effect=lambda solver, _: solver):
-                    changed = _solver(provider, config, None)
-                    default = _solver(provider, dict(config, impurity_scf_diis=True), None)
+                changed = _solver(provider, config, None)
+                default = _solver(provider, dict(config, impurity_scf_diis=True), None)
                 for _ in range(2):
                     changed.scfsolver.HF(MaxIter=200, InitGuess='folded_density')
                 self.assertEqual(changed.scfsolver.HF.func.call_args_list, [
@@ -77,7 +76,7 @@ class DmetRecoveryTests(unittest.TestCase):
                 default.scfsolver.HF.assert_called_once_with(MaxIter=200)
 
     def test_ccsd_configures_its_own_scf_policy_and_honors_diis_option(self):
-        factory = mock.Mock(side_effect=lambda **kwargs: SimpleNamespace())
+        factory = mock.Mock(side_effect=lambda **kwargs: SimpleNamespace(scfsolver=SimpleNamespace(), run=mock.Mock()))
         provider = SimpleNamespace(impurity_solver=SimpleNamespace(CCSD=factory))
         for enabled in (True, False):
             config = dict(normalize_dmet_options({
@@ -86,9 +85,7 @@ class DmetRecoveryTests(unittest.TestCase):
             }), libdmet_sz=0)
             with mock.patch('pyscf_agent.providers.libdmet.dmet.configure_ccsd_impurity_scf',
                             side_effect=lambda solver, **kwargs: solver) as configure:
-                with mock.patch('pyscf_agent.providers.libdmet.dmet._adapt_unrestricted_solver_for_pyscf',
-                                side_effect=lambda solver, _: solver):
-                    solver = _solver(provider, config, None)
+                solver = _solver(provider, config, None)
             configure.assert_called_once_with(solver, use_diis=enabled)
             self.assertFalse(factory.call_args.kwargs['scf_newton'])
             self.assertEqual(factory.call_args.kwargs['beta'], 1000.0)

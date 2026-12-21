@@ -91,7 +91,7 @@ def _format_script_output(result: Dict[str, Any]) -> str:
     if raw_output:
         sections.append(raw_output if raw_output.endswith('\n') else raw_output + '\n')
         sections.append('\n=== Structured Result ===\n')
-    sections.append(json.dumps(structured_result, indent=2))
+    sections.append(json.dumps(structured_result, indent=2, allow_nan=False))
     return ''.join(sections)
 
 

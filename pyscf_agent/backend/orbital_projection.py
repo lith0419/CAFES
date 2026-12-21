@@ -37,6 +37,41 @@ def geometry_matches(source, target):
     )
 
 
+def transfer_orbital_coefficients(source, target, coefficients):
+    """Express source MO coefficients in the target AO basis.
+
+    Atom-centred AOs move with their nuclei. At a changed geometry the MO
+    coefficients therefore follow the nuclei unchanged; projecting the old
+    real-space orbitals onto the displaced basis instead destroys compact
+    core orbitals on moved atoms. A changed AO basis is handled by an
+    overlap projection at the target geometry. Changing the geometry requires
+    the same atoms in the same order. The result is not orthonormal in the
+    target metric; callers orthonormalize it with their own block priority.
+    """
+    from pyscf import scf
+
+    matrix = np.asarray(coefficients, dtype=float)
+    source_symbols = [source.atom_symbol(i) for i in range(source.natm)]
+    target_symbols = [target.atom_symbol(i) for i in range(target.natm)]
+    moved = source
+    geometry = 'unchanged'
+    same_geometry = (source_symbols == target_symbols and np.allclose(
+        source.atom_coords(), target.atom_coords(), atol=1e-12, rtol=0))
+    if not same_geometry:
+        if source_symbols != target_symbols:
+            raise ValueError('Cross-geometry orbital transfer requires the same atoms in the same order.')
+        moved = source.copy()
+        moved.set_geom_(target.atom_coords(), unit='Bohr', symmetry=False)
+        geometry = 'ao_coefficients_follow_nuclei'
+    s_target = target.intor_symmetric('int1e_ovlp')
+    same_basis = (moved.nao_nr() == target.nao_nr() and np.allclose(
+        moved.intor_symmetric('int1e_ovlp'), s_target, atol=1e-10, rtol=0))
+    if same_basis:
+        return matrix.copy(), {'geometry': geometry, 'basis': 'unchanged'}
+    return scf.addons.project_mo_nr2nr(moved, matrix, target), {
+        'geometry': geometry, 'basis': 'pyscf.scf.addons.project_mo_nr2nr'}
+
+
 def _validate_blocks(blocks, nmo):
     groups = []
     names = set()
@@ -59,12 +94,14 @@ def _validate_blocks(blocks, nmo):
 
 def project_orbital_blocks(source, target, coefficients, *, blocks,
                            rank_tolerance=1e-10, orthonormality_tolerance=1e-8):
-    """Project and orthonormalize explicitly partitioned spatial orbital guesses.
+    """Transfer and orthonormalize explicitly partitioned spatial orbital guesses.
 
     ``blocks`` is an ordered sequence of ``(name, column_indices)`` pairs covering
     all supplied columns exactly once; empty blocks are allowed. Later blocks
     are orthogonalized against earlier blocks, then symmetrically within each
     block. No columns are relabelled, discarded, or supplied from a target SCF.
+    See ``transfer_orbital_coefficients`` for how geometry and basis changes
+    are carried; subspace overlaps are measured in that transferred frame.
 
     Rectangular real coefficient matrices and different scalar molecular AO
     bases are supported when all supplied columns remain independent. A partial
@@ -73,8 +110,6 @@ def project_orbital_blocks(source, target, coefficients, *, blocks,
     and acceptance of subspace-overlap diagnostics. This is not a periodic,
     spinor, unrestricted-pair, MPS, or electronic-state transfer interface.
     """
-    from pyscf import gto, scf
-
     matrix = np.asarray(coefficients)
     if (matrix.ndim != 2 or matrix.shape[0] != source.nao_nr()
             or matrix.shape[1] == 0 or np.iscomplexobj(matrix)
@@ -94,8 +129,7 @@ def project_orbital_blocks(source, target, coefficients, *, blocks,
     source_error = float(np.max(np.abs(matrix.T @ s_source @ matrix - np.eye(nmo))))
     if not np.isfinite(source_error) or source_error > orthonormality_tolerance:
         raise ValueError('Source orbitals are not orthonormal in their own AO metric.')
-    projected = scf.addons.project_mo_nr2nr(source, matrix, target)
-    cross = gto.intor_cross('int1e_ovlp', source, target)
+    projected, transfer = transfer_orbital_coefficients(source, target, matrix)
     result = np.empty_like(projected)
     previous = np.empty((target.nao_nr(), 0))
     diagnostics = []
@@ -114,11 +148,11 @@ def project_orbital_blocks(source, target, coefficients, *, blocks,
         block = block @ ((vectors * values**-.5) @ vectors.T)
         result[:, indices] = block
         previous = np.column_stack((previous, block))
-        singular_values = np.linalg.svd(matrix[:, indices].T @ cross @ block, compute_uv=False)
+        singular_values = np.linalg.svd(projected[:, indices].T @ s_target @ block, compute_uv=False)
         diagnostics.append({
             'partition': name, 'columns': indices, 'dimension': len(indices),
             'residual_metric_min_eigenvalue': float(values.min()),
-            'cross_geometry_overlap_singular_values': singular_values.tolist(),
+            'transferred_frame_overlap_singular_values': singular_values.tolist(),
             'minimum_subspace_overlap': float(singular_values.min()),
         })
     error = float(np.max(np.abs(result.T @ s_target @ result - np.eye(nmo))))
@@ -126,7 +160,8 @@ def project_orbital_blocks(source, target, coefficients, *, blocks,
         raise ValueError('Projected orbitals failed target-metric orthonormality.')
     return result, {
         'schema': 'pyscf-agent.orbital-projection.v1',
-        'method': 'pyscf.scf.addons.project_mo_nr2nr',
+        'method': 'transfer_orbital_coefficients',
+        'geometry_transfer': transfer['geometry'], 'basis_transfer': transfer['basis'],
         'orthonormalization': 'partition_ordered_metric_gram_schmidt_lowdin',
         'rank_tolerance': float(rank_tolerance),
         'orthonormality_tolerance': float(orthonormality_tolerance),

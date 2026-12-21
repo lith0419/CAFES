@@ -48,6 +48,17 @@
 - Molecular FCI, CASCI, and CASSCF use the same `nroots` control. The returned
   states belong to one configured particle/spin/symmetry sector and are targeted
   low-energy roots, not a complete molecular spectrum.
+- Restricted FCI-solver CASCI/CASSCF fixes only M_s = `system.spin`/2, so a
+  root of higher total spin can converge (for example the triplet near N2
+  dissociation or in O2 with `spin=0`). Every run records `<S^2>` per root in
+  `spin_state`. A root 0 whose `<S^2>` differs from S(S+1), with
+  S = |`system.spin`|/2, by more than 1e-3 makes the task `unconverged` with
+  `spin_state_mismatch`, and Study review offers `retry_total_spin`.
+- `solver.options.total_spin` (S) applies PySCF `fix_spin_` with
+  `solver.options.spin_penalty_shift` (default 0.2 Ha) and then requires every
+  root to have that S. The target is part of the TaskSpec and the generated
+  input. A PySCF constructor replaced at run time (for example by a
+  `sitecustomize.py` hook) makes the task fail with `pyscf_runtime_modified`.
 - DMRG may increase bond dimension and sweeps within configured limits. A
   registered bond-dimension planning module computes the exact fixed-
   `(Nalpha, Nbeta)` Schmidt-rank cap across every orbital cut and trims an

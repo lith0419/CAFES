@@ -332,14 +332,14 @@ function renderModelHamiltonianStructurePreview(preview) {
     ].join('');
   }).join('');
   const meta = [
-    `${langText('model', '模型')}: ${preview.model || ''}`,
-    `${langText('representation', '表示')}: ${preview.representation || 'finite_cluster'}`,
-    `${langText('solver', '求解器')}: ${preview.solver || ''}`,
-    `${langText('dimension', '维度')}: ${preview.dimension || ''}D`,
-    `${langText('preset', '模板')}: ${preview.preset || ''}`,
-    `${langText('boundary', '边界')}: ${preview.boundary || ''}`,
+    `model: ${preview.model || ''}`,
+    `representation: ${preview.representation || 'finite_cluster'}`,
+    `solver: ${preview.solver || ''}`,
+    `dimension: ${preview.dimension || ''}D`,
+    `preset: ${preview.preset || ''}`,
+    `boundary: ${preview.boundary || ''}`,
     `nelec: ${Array.isArray(preview.nelec) ? `(${preview.nelec.join(', ')})` : ''}`,
-    `${langText('electrons/cell', '每原胞电子数')}: ${preview.occupation && preview.occupation.electrons_per_cell !== undefined ? preview.occupation.electrons_per_cell : ''}`,
+    `electrons/cell: ${preview.occupation && preview.occupation.electrons_per_cell !== undefined ? preview.occupation.electrons_per_cell : ''}`,
     `k-mesh: ${preview.reciprocal_space && Array.isArray(preview.reciprocal_space.kmesh) ? preview.reciprocal_space.kmesh.join(' x ') : ''}`,
     `sites: ${preview.site_count ?? 0}`,
     `bonds: ${preview.bond_count ?? 0}`,
@@ -436,40 +436,34 @@ function parsePeriodicBandSpecialPoints(value) {
   const points = {};
   const lines = String(value || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (lines.length > 64) {
-    return { points, error: langText('At most 64 explicit special points are allowed.', '最多允许 64 个显式高对称点。') };
+    return { points, error: 'At most 64 explicit special points are allowed.' };
   }
   for (const line of lines) {
     const match = line.match(/^([^:=]+)\s*[:=]\s*(.+)$/);
     if (!match) {
       return {
         points,
-        error: langText(
-          `Invalid special-point row: ${line}`,
-          `高对称点坐标行格式无效：${line}`
-        ),
+        error: `Invalid special-point row: ${line}`,
       };
     }
     const label = match[1].trim().replace(/[Γγ]/g, 'G');
     if (!/^[A-Z][a-z0-9]*$/.test(label)) {
       return {
         points,
-        error: langText(`Invalid special-point label: ${label}`, `高对称点标签无效：${label}`),
+        error: `Invalid special-point label: ${label}`,
       };
     }
     if (Object.prototype.hasOwnProperty.call(points, label)) {
       return {
         points,
-        error: langText(`Duplicate special-point label: ${label}`, `高对称点标签重复：${label}`),
+        error: `Duplicate special-point label: ${label}`,
       };
     }
     const coordinates = match[2].split(/[\s,]+/).filter(Boolean).map(Number);
     if (coordinates.length !== 3 || coordinates.some((coordinate) => !Number.isFinite(coordinate))) {
       return {
         points,
-        error: langText(
-          `${label} requires three finite reduced reciprocal coordinates.`,
-          `${label} 必须包含三个有限的约化倒空间坐标。`
-        ),
+        error: `${label} requires three finite reduced reciprocal coordinates.`,
       };
     }
     points[label] = coordinates;
@@ -521,19 +515,19 @@ function renderPeriodicStructurePreview(preview) {
     : '';
   const volume = Number(preview.cell_volume_angstrom3);
   const items = [
-    [langText('Formula', '化学式'), preview.formula],
-    [langText('Atoms', '原子数'), preview.atom_count],
-    [langText('Source sites', '输入独立位点数'), preview.source_site_count],
-    [langText('Symmetry expansion', '对称性展开'), preview.symmetry_expanded ? langText('expanded to P1', '已展开为 P1') : langText('not required', '无需展开')],
-    [langText('Space group', '空间群'), preview.space_group_symbol
+    ['Formula', preview.formula],
+    ['Atoms', preview.atom_count],
+    ['Source sites', preview.source_site_count],
+    ['Symmetry expansion', preview.symmetry_expanded ? 'expanded to P1' : 'not required'],
+    ['Space group', preview.space_group_symbol
       ? `${preview.space_group_symbol}${preview.space_group_number ? ` (#${preview.space_group_number})` : ''}`
       : ''],
-    [langText('Parser', '解析器'), preview.parser],
-    [langText('Composition', '元素组成'), composition],
-    [langText('Format', '格式'), String(preview.source_format || '').toUpperCase()],
-    [langText('Lattice lengths (Angstrom)', '晶格长度 (Angstrom)'), formatPeriodicNumberList(preview.lattice_lengths_angstrom)],
-    [langText('Lattice angles (degree)', '晶格角 (degree)'), formatPeriodicNumberList(preview.lattice_angles_degree, 2)],
-    [langText('Cell volume (Angstrom^3)', '晶胞体积 (Angstrom^3)'), Number.isFinite(volume) ? volume.toFixed(4) : ''],
+    ['Parser', preview.parser],
+    ['Composition', composition],
+    ['Format', String(preview.source_format || '').toUpperCase()],
+    ['Lattice lengths (Angstrom)', formatPeriodicNumberList(preview.lattice_lengths_angstrom)],
+    ['Lattice angles (degree)', formatPeriodicNumberList(preview.lattice_angles_degree, 2)],
+    ['Cell volume (Angstrom^3)', Number.isFinite(volume) ? volume.toFixed(4) : ''],
   ].filter((item) => item[1] !== null && typeof item[1] !== 'undefined' && String(item[1]).trim());
   const bandPreview = preview.band_path_preview && typeof preview.band_path_preview === 'object'
     ? preview.band_path_preview
@@ -553,19 +547,19 @@ function renderPeriodicStructurePreview(preview) {
       '<div class="periodic-band-preview">',
       '<div class="periodic-band-preview-meta">',
       '<div class="periodic-preview-item">',
-      `<span>${escapeHtml(langText('Bravais lattice', 'Bravais 晶格'))}</span>`,
+      `<span>${escapeHtml('Bravais lattice')}</span>`,
       `<strong>${escapeHtml(bandPreview.bravais_lattice || bandPreview.bravais_lattice_name || '')}</strong>`,
       '</div>',
       '<div class="periodic-preview-item">',
-      `<span>${escapeHtml(langText('Automatic path', '自动路径'))}</span>`,
+      `<span>${escapeHtml('Automatic path')}</span>`,
       `<strong>${escapeHtml(bandPreview.automatic_path || '')}</strong>`,
       '</div>',
       '</div>',
       pointRows ? [
         '<table class="periodic-special-points">',
         '<thead><tr>',
-        `<th>${escapeHtml(langText('Point', '高对称点'))}</th>`,
-        `<th>${escapeHtml(langText('Reduced reciprocal coordinates', '约化倒空间坐标'))}</th>`,
+        `<th>${escapeHtml('Point')}</th>`,
+        `<th>${escapeHtml('Reduced reciprocal coordinates')}</th>`,
         '</tr></thead>',
         `<tbody>${pointRows}</tbody>`,
         '</table>',
@@ -585,16 +579,16 @@ function renderPeriodicStructurePreview(preview) {
       ? seekpathPreview.warnings.map((warning) => warning && warning.message).filter(Boolean).join(' | ')
       : '';
     const seekpathItems = [
-      [langText('Space group', '空间群'), `${seekpathPreview.spacegroup_international || ''} (#${seekpathPreview.spacegroup_number || ''})`],
-      [langText('Bravais lattice', 'Bravais 晶格'), seekpathPreview.bravais_lattice_extended || seekpathPreview.bravais_lattice],
-      [langText('Primitive atoms', '标准原胞原子数'), seekpathPreview.primitive_atom_count],
-      [langText('Input / primitive volume', '输入/标准原胞体积比'), Number.isFinite(volumeRatio) ? volumeRatio.toFixed(4) : ''],
-      [langText('Generated path points', '生成路径点数'), seekpathPreview.explicit_point_count],
-      [langText('Standard path', '标准路径'), seekpathPreview.path],
+      ['Space group', `${seekpathPreview.spacegroup_international || ''} (#${seekpathPreview.spacegroup_number || ''})`],
+      ['Bravais lattice', seekpathPreview.bravais_lattice_extended || seekpathPreview.bravais_lattice],
+      ['Primitive atoms', seekpathPreview.primitive_atom_count],
+      ['Input / primitive volume', Number.isFinite(volumeRatio) ? volumeRatio.toFixed(4) : ''],
+      ['Generated path points', seekpathPreview.explicit_point_count],
+      ['Standard path', seekpathPreview.path],
     ].filter((item) => item[1] !== null && typeof item[1] !== 'undefined' && String(item[1]).trim());
     seekpathPreviewHtml = [
       '<div class="periodic-band-preview">',
-      `<strong>${escapeHtml(langText('SeeK-path standardized primitive cell', 'SeeK-path 标准原胞'))}</strong>`,
+      `<strong>${escapeHtml('SeeK-path standardized primitive cell')}</strong>`,
       '<div class="periodic-band-preview-meta">',
       seekpathItems.map(([label, value]) => [
         '<div class="periodic-preview-item">',
@@ -1281,32 +1275,20 @@ function validatePeriodicFormControls() {
     .map((id) => document.getElementById(id))
     .find((input) => input.value.trim() && !input.checkValidity());
   if (invalidInput) {
-    return langText(
-      'Review the periodic numerical controls; one or more values are outside the allowed range.',
-      '请检查周期数值控制；至少一个数值超出了允许范围。'
-    );
+    return 'Review the periodic numerical controls; one or more values are outside the allowed range.';
   }
   const fftValues = ['periodic-fft-mesh-x', 'periodic-fft-mesh-y', 'periodic-fft-mesh-z']
     .map((id) => document.getElementById(id).value.trim());
   const fftEntries = fftValues.filter(Boolean).length;
   if (fftEntries !== 0 && fftEntries !== 3) {
-    return langText(
-      'Provide all three FFT mesh dimensions, or leave all three blank for automatic selection.',
-      'FFT 网格必须同时填写三个方向，或者全部留空并自动选择。'
-    );
+    return 'Provide all three FFT mesh dimensions, or leave all three blank for automatic selection.';
   }
   if (document.getElementById('periodic-ke-cutoff').value.trim() && fftEntries) {
-    return langText(
-      'Choose either a plane-wave auxiliary cutoff or an explicit FFT mesh, not both.',
-      '平面波辅助截断和显式 FFT 网格只能选择一种。'
-    );
+    return 'Choose either a plane-wave auxiliary cutoff or an explicit FFT mesh, not both.';
   }
   const smearingMethod = document.getElementById('periodic-smearing').value;
   if (smearingMethod !== 'none' && !document.getElementById('periodic-smearing-sigma').value.trim()) {
-    return langText(
-      'Occupation smearing requires a positive sigma in Hartree.',
-      '启用占据展宽时必须给出正的 sigma（Hartree）。'
-    );
+    return 'Occupation smearing requires a positive sigma in Hartree.';
   }
   const bandStructureEnabled = Boolean(document.querySelector(
     '#periodic-output-group input[name="outputs"][value="band_structure"]:checked'
@@ -1316,20 +1298,14 @@ function validatePeriodicFormControls() {
     const path = normalizePeriodicBandPath(document.getElementById('periodic-band-path').value);
     if (mode === 'custom' || mode === 'explicit') {
       if (!path) {
-        return langText(
-          'Provide a high-symmetry path for the selected band-path mode.',
-          '当前能带路径模式需要填写高对称点路径。'
-        );
+        return 'Provide a high-symmetry path for the selected band-path mode.';
       }
       const sections = path.split(',');
       const labels = [];
       for (const section of sections) {
         const sectionLabels = section.match(/[A-Z][a-z0-9]*/g) || [];
         if (sectionLabels.length < 2 || sectionLabels.join('') !== section) {
-          return langText(
-            'Use an ASE path such as GXWKGL or disconnected sections such as GX,LU.',
-            '请使用 ASE 路径格式，例如 GXWKGL；不连续路径可写为 GX,LU。'
-          );
+          return 'Use an ASE path such as GXWKGL or disconnected sections such as GX,LU.';
         }
         labels.push(...sectionLabels);
       }
@@ -1341,10 +1317,7 @@ function validatePeriodicFormControls() {
         if (availablePoints && typeof availablePoints === 'object') {
           const unknownLabels = Array.from(new Set(labels.filter((label) => !(label in availablePoints))));
           if (unknownLabels.length) {
-            return langText(
-              `Unknown standard special-point labels: ${unknownLabels.join(', ')}.`,
-              `存在当前晶胞不支持的标准高对称点：${unknownLabels.join(', ')}。`
-            );
+            return `Unknown standard special-point labels: ${unknownLabels.join(', ')}.`;
           }
         }
       }
@@ -1356,17 +1329,11 @@ function validatePeriodicFormControls() {
           return parsedPoints.error;
         }
         if (!Object.keys(parsedPoints.points).length) {
-          return langText(
-            'Explicit band paths require special-point coordinates.',
-            '显式能带路径必须提供高对称点坐标。'
-          );
+          return 'Explicit band paths require special-point coordinates.';
         }
         const missingLabels = Array.from(new Set(labels.filter((label) => !(label in parsedPoints.points))));
         if (missingLabels.length) {
-          return langText(
-            `Missing explicit coordinates for: ${missingLabels.join(', ')}.`,
-            `缺少以下高对称点的显式坐标：${missingLabels.join(', ')}。`
-          );
+          return `Missing explicit coordinates for: ${missingLabels.join(', ')}.`;
         }
       }
     }

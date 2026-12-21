@@ -3,7 +3,7 @@
 
 Requires numpy, RDKit and PySCF. Source directory must contain the three
 official Figshare files and article metadata named in SOURCE_FILES below.
-Usage: python select_seeds.py --source-dir ../../tmp/qm9-source
+Usage: python -m tools.datasets.qm9.pilot --source-dir ../../tmp/qm9-source
 """
 from __future__ import annotations
 
@@ -30,49 +30,49 @@ import pyscf
 # Named chemical motifs for an interpretable pilot, not a random QM9 sample.
 # English names are display labels; SMILES and original QM9 IDs define identity.
 TARGETS = [
-    ('methane', '甲烷', 'C', 'small', '烷烃；最小运行检查'),
-    ('water', '水', 'O', 'small', '含氧小分子；最小运行检查'),
-    ('methanol', '甲醇', 'CO', 'small', '醇'),
-    ('ammonia', '氨', 'N', 'small', '含氮小分子；最小运行检查'),
-    ('acetylene', '乙炔', 'C#C', 'small', '碳碳三键'),
-    ('ethanol', '乙醇', 'CCO', 'small', '醇；构象自由度'),
-    ('acetonitrile', '乙腈', 'CC#N', 'small', '腈；三键'),
-    ('acetaldehyde', '乙醛', 'CC=O', 'small', '醛；羰基'),
-    ('acetone', '丙酮', 'CC(=O)C', 'medium', '酮'),
-    ('urea', '尿素', 'NC(N)=O', 'medium', '双氮羰基；酰胺对照'),
-    ('acetamide', '乙酰胺', 'CC(N)=O', 'medium', '酰胺'),
-    ('isobutane', '异丁烷', 'CC(C)C', 'medium', '支链烷烃'),
-    ('1-propanol', '1-丙醇', 'CCCO', 'medium', '醇；柔性链'),
-    ('methyl acetate', '乙酸甲酯', 'COC(C)=O', 'medium', '酯'),
-    ('diethyl ether', '乙醚', 'CCOCC', 'medium', '醚；柔性链'),
-    ('butanenitrile', '丁腈', 'CCCC#N', 'medium', '腈；链长对照'),
-    ('tetrahydrofuran', '四氢呋喃', 'C1CCOC1', 'medium', '饱和含氧五元环'),
-    ('pyrrole', '吡咯', 'c1cc[nH]c1', 'medium', '芳香含氮五元环'),
-    ('furan', '呋喃', 'c1ccoc1', 'medium', '芳香含氧五元环'),
-    ('tetrafluoromethane', '四氟甲烷', 'FC(F)(F)F', 'medium', '多氟取代；无氢分子'),
-    ('n-hexane', '正己烷', 'CCCCCC', 'large', '长链烷烃；柔性'),
-    ('cyclohexane', '环己烷', 'C1CCCCC1', 'large', '饱和六元碳环'),
-    ('benzene', '苯', 'c1ccccc1', 'large', '芳香碳环'),
-    ('pyridine', '吡啶', 'c1ccncc1', 'large', '芳香六元氮杂环'),
-    ('pyrimidine', '嘧啶', 'c1cncnc1', 'large', '双氮芳香杂环'),
-    ('2-pyrrolidone', '2-吡咯烷酮', 'O=C1CCCN1', 'large', '五元内酰胺'),
-    ('1,4-dioxane', '1,4-二氧六环', 'C1COCCO1', 'large', '饱和双氧六元环'),
-    ('phenol', '苯酚', 'Oc1ccccc1', 'large', '芳香羟基'),
-    ('aniline', '苯胺', 'Nc1ccccc1', 'large', '芳香胺'),
-    ('fluorobenzene', '氟苯', 'Fc1ccccc1', 'large', '芳香 C–F'),
-    ('cyclohexanone', '环己酮', 'O=C1CCCCC1', 'large', '环酮'),
-    ('ethyl acetate', '乙酸乙酯', 'CCOC(C)=O', 'large', '酯；链长对照'),
-    ('ethylbenzene', '乙苯', 'CCc1ccccc1', 'stress', '芳香环与柔性侧链'),
-    ('anisole', '苯甲醚', 'COc1ccccc1', 'stress', '芳香醚'),
-    ('acetophenone', '苯乙酮', 'CC(=O)c1ccccc1', 'stress', '芳香酮；9 重原子'),
-    ('benzamide', '苯甲酰胺', 'NC(=O)c1ccccc1', 'stress', '芳香酰胺；9 重原子'),
-    ('ethyl butyrate', '丁酸乙酯', 'CCCC(=O)OCC', 'stress', '柔性脂肪族酯'),
-    ('1,4-difluorobenzene', '1,4-二氟苯', 'Fc1ccc(F)cc1', 'stress', '多氟芳香取代'),
-    ('2-methoxyethyl acetate', '乙酸-2-甲氧基乙酯', 'COCCOC(C)=O', 'stress', '醚与酯；多可旋转键'),
-    ('N-ethyl-2-pyrrolidone', 'N-乙基-2-吡咯烷酮', 'CCN1CCCC1=O', 'stress', '内酰胺与柔性侧链'),
+    ('methane', 'C', 'small', 'Alkane for a minimal run'),
+    ('water', 'O', 'small', 'Small oxygen compound for a minimal run'),
+    ('methanol', 'CO', 'small', 'Alcohol'),
+    ('ammonia', 'N', 'small', 'Small nitrogen compound for a minimal run'),
+    ('acetylene', 'C#C', 'small', 'Carbon–carbon triple bond'),
+    ('ethanol', 'CCO', 'small', 'Alcohol with conformational flexibility'),
+    ('acetonitrile', 'CC#N', 'small', 'Nitrile with a triple bond'),
+    ('acetaldehyde', 'CC=O', 'small', 'Aldehyde with a carbonyl group'),
+    ('acetone', 'CC(=O)C', 'medium', 'Ketone'),
+    ('urea', 'NC(N)=O', 'medium', 'Carbonyl with two nitrogens for amide comparison'),
+    ('acetamide', 'CC(N)=O', 'medium', 'Amide'),
+    ('isobutane', 'CC(C)C', 'medium', 'Branched alkane'),
+    ('1-propanol', 'CCCO', 'medium', 'Alcohol with a flexible chain'),
+    ('methyl acetate', 'COC(C)=O', 'medium', 'Ester'),
+    ('diethyl ether', 'CCOCC', 'medium', 'Ether with a flexible chain'),
+    ('butanenitrile', 'CCCC#N', 'medium', 'Nitrile for chain-length comparison'),
+    ('tetrahydrofuran', 'C1CCOC1', 'medium', 'Saturated five-membered oxygen ring'),
+    ('pyrrole', 'c1cc[nH]c1', 'medium', 'Aromatic five-membered nitrogen ring'),
+    ('furan', 'c1ccoc1', 'medium', 'Aromatic five-membered oxygen ring'),
+    ('tetrafluoromethane', 'FC(F)(F)F', 'medium', 'Multiple fluorines and no hydrogen atoms'),
+    ('n-hexane', 'CCCCCC', 'large', 'Flexible long-chain alkane'),
+    ('cyclohexane', 'C1CCCCC1', 'large', 'Saturated six-membered carbon ring'),
+    ('benzene', 'c1ccccc1', 'large', 'Aromatic carbon ring'),
+    ('pyridine', 'c1ccncc1', 'large', 'Aromatic six-membered nitrogen ring'),
+    ('pyrimidine', 'c1cncnc1', 'large', 'Aromatic heterocycle with two nitrogens'),
+    ('2-pyrrolidone', 'O=C1CCCN1', 'large', 'Five-membered lactam'),
+    ('1,4-dioxane', 'C1COCCO1', 'large', 'Saturated six-membered ring with two oxygens'),
+    ('phenol', 'Oc1ccccc1', 'large', 'Aromatic hydroxyl group'),
+    ('aniline', 'Nc1ccccc1', 'large', 'Aromatic amine'),
+    ('fluorobenzene', 'Fc1ccccc1', 'large', 'Aromatic C–F bond'),
+    ('cyclohexanone', 'O=C1CCCCC1', 'large', 'Cyclic ketone'),
+    ('ethyl acetate', 'CCOC(C)=O', 'large', 'Ester for chain-length comparison'),
+    ('ethylbenzene', 'CCc1ccccc1', 'stress', 'Aromatic ring with a flexible side chain'),
+    ('anisole', 'COc1ccccc1', 'stress', 'Aromatic ether'),
+    ('acetophenone', 'CC(=O)c1ccccc1', 'stress', 'Aromatic ketone with 9 heavy atoms'),
+    ('benzamide', 'NC(=O)c1ccccc1', 'stress', 'Aromatic amide with 9 heavy atoms'),
+    ('ethyl butyrate', 'CCCC(=O)OCC', 'stress', 'Flexible aliphatic ester'),
+    ('1,4-difluorobenzene', 'Fc1ccc(F)cc1', 'stress', 'Multiple fluorines on an aromatic ring'),
+    ('2-methoxyethyl acetate', 'COCCOC(C)=O', 'stress', 'Ether and ester with several rotatable bonds'),
+    ('N-ethyl-2-pyrrolidone', 'CCN1CCCC1=O', 'stress', 'Lactam with a flexible side chain'),
 ]
 
-GROUP_LABELS = {'small': '小分子检查', 'medium': '4–5 重原子', 'large': '6–7 重原子', 'stress': '8–9 重原子'}
+GROUP_LABELS = {'small': 'Small molecules', 'medium': '4–5 heavy atoms', 'large': '6–7 heavy atoms', 'stress': '8–9 heavy atoms'}
 
 
 
@@ -100,9 +100,9 @@ def main():
     excluded = {int(m.group(1)) for line in (args.source_dir / 'uncharacterized.txt').read_text().splitlines()
                 if (m := re.match(r'^\s*(\d+)\s', line))}
     assert len(excluded) == 3054, len(excluded)
-    targets = {canonical(Chem.MolFromSmiles(row[2])): row for row in TARGETS}
+    targets = {canonical(Chem.MolFromSmiles(row[1])): row for row in TARGETS}
     assert len(targets) == len(TARGETS) == 40
-    element_counts = {tuple(sorted(Counter(a.GetSymbol() for a in Chem.AddHs(Chem.MolFromSmiles(row[2])).GetAtoms()).items()))
+    element_counts = {tuple(sorted(Counter(a.GetSymbol() for a in Chem.AddHs(Chem.MolFromSmiles(row[1])).GetAtoms()).items()))
                       for row in TARGETS}
     found = {}
     scanned = 0
@@ -152,7 +152,7 @@ def main():
 
     records, seeds, all_xyz, draw_mols, legends = [], [], [], [], []
     for order, target in enumerate(TARGETS, 1):
-        name, chinese, input_smiles, group, reason = target
+        name, input_smiles, group, reason = target
         key = canonical(Chem.MolFromSmiles(input_smiles))
         item = found[key]
         qid, lines, mol = item['qm9_id'], item['lines'], item['mol']
@@ -192,7 +192,7 @@ def main():
         xyz_path.write_text(xyz)
         (out / 'source_originals' / Path(item['member']).name).write_bytes(item['raw'])
         row = dict(selection_order=order, molecule_id=qname, qm9_id=qid,
-                   name=name, name_zh=chinese, group=group, selection_reason=reason,
+                   name=name, group=group, selection_reason=reason,
                    formula=rdMolDescriptors.CalcMolFormula(mol), smiles=key,
                    smiles_gdb9=item['smiles_gdb9'], smiles_optimized=item['smiles_optimized'],
                    n_atoms=natoms, n_heavy_atoms=nheavy, n_electrons=nelectrons,
@@ -256,66 +256,68 @@ def main():
     assert len({r['qm9_id'] for r in records}) == len(records)
     assert len({r['smiles'] for r in records}) == len(records)
     (out / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
-    table = ['|序号|QM9 ID|分子|分子式|重原子|def2-SVP AO|选择理由|',
+    table = ['|No.|QM9 ID|Molecule|Formula|Heavy atoms|def2-SVP AOs|Reason for selection|',
              '|---:|---:|---|---|---:|---:|---|']
     for r in records:
-        table.append(f"|{r['selection_order']}|{r['qm9_id']}|[{r['name_zh']}]({r['xyz_path']})|{r['formula']}|{r['n_heavy_atoms']}|{r['n_ao_def2_svp']}|{r['selection_reason']}|")
-    readme = '''# QM9 初始结构：40 分子 CCSD(T) 试运行候选集
+        table.append(f"|{r['selection_order']}|{r['qm9_id']}|[{r['name']}]({r['xyz_path']})|{r['formula']}|{r['n_heavy_atoms']}|{r['n_ao_def2_svp']}|{r['selection_reason']}|")
+    readme = '''# QM9 starting geometries for a 40-molecule CCSD(T) pilot
 
-本目录包含 40 个不同分子的 **原始 QM9 优化几何**，每个分子 1 个结构。
-用途是为后续 CCSD(T) 成本试跑和构型采样提供可追溯的起点。
-这是按常见化学结构人工设计的试验集，不是 QM9 的随机或统计代表性子集。
-分组为 8 个小分子、12 个 4–5 重原子分子、12 个 6–7 重原子分子、8 个 8–9 重原子分子。
+This package contains one **original optimized QM9 geometry** for each of 40 distinct molecules.
+These structures provide traceable starting points for CCSD(T) cost estimates and later sampling.
+The pilot covers common chemical motifs by design. It includes 8 small molecules, 12 with
+4–5 heavy atoms, 12 with 6–7 and 8 with 8–9. It does not represent the full QM9 distribution.
 
-![分子结构总览](molecules.png)
+![Molecular structures](molecules.png)
 
-## 文件
+## Files
 
-- `xyz/`：40 个标准 XYZ 文件；保留原始原子顺序、方向和坐标，单位 Å。
-- `seeds.xyz`：按选择序号排列的多帧 XYZ，40 帧分别属于 40 个分子。
-- `seed_geometries.json`：现有 agent `MolecularGeometry` 格式；其中 `seed_geometries` 数组可用作种子输入。
-- `selection.csv` / `selection.json`：名称、SMILES、QM9 ID、电子数、AO 数、官能团选择理由等。
-- `molecules.svg` / `molecules.png`：2D 结构清单，图中的 AO 数是球谐 def2-SVP 基函数数。
-- `source_originals/`：原始 QM9 扩展 XYZ 原文，保留频率、属性、SMILES 和 InChI。
-- `provenance/`：官方排除清单、原始说明和 Figshare 元数据；`manifest.json` 保存源文件校验值与验证结果。
+- `xyz/` contains 40 XYZ files with the original atom order, orientation and coordinates in Å.
+- `seeds.xyz` contains 40 frames in selection order, one per molecule.
+- The `seed_geometries` array in `seed_geometries.json` supplies inputs in the agent's `MolecularGeometry` format.
+- `selection.csv` and `selection.json` list names, SMILES, QM9 IDs, electron counts, atomic orbital (AO) counts and reasons for selection.
+- `molecules.svg` and `molecules.png` show the 2D structures. AO counts use spherical def2-SVP basis functions.
+- `source_originals/` preserves the original extended QM9 XYZ files with frequencies, properties, SMILES and InChI.
+- `provenance/` stores the official exclusion list, README and Figshare metadata. See `manifest.json` for source checksums and validation results.
 
-## 已做的验证
+## Validation
 
-从官方归档扫描全部 133,885 条记录；核对 3 个源文件官方 MD5，排除官方列出的
-3,054 个几何一致性失败条目，以及 README 列出的 11 个优化困难条目。
-所选 40 个结构均通过原始/优化 SMILES 一致性、XYZ 重建连接关系、元素和氢原子数、
-中性无自由基分子图、偶数电子、有限坐标、最短原子间距和源频率全为正的检查。
-还用 PySCF 构建了 def2-SVP 分子对象以核对电子数和基函数数；没有运行 SCF 或 CC。
+The script scanned 133,885 official records and verified the MD5 checksums of three source files.
+It excluded the 3,054 records flagged for inconsistent geometries and 11 difficult optimizations listed in the README.
+All 40 structures passed checks on original versus optimized SMILES, connectivity reconstructed from XYZ,
+element and hydrogen counts, neutral radical-free graphs, even electron counts, finite coordinates,
+minimum interatomic distances and positive source frequencies. Building def2-SVP molecule objects in
+PySCF confirmed electron and basis function counts without running SCF or coupled-cluster calculations.
 
-这些检查不等于验证 RHF 稳定性、弱相关性或 CCSD(T) 精度；后续仍需参考态与相关性诊断。
-`suggested_frozen_core_orbitals` 仅表示若冻结每个 C/N/O/F 的 1s 轨道时的轨道数，未实际应用计算设置。
+RHF stability, correlation strength and CCSD(T) accuracy still require electronic structure checks.
+`suggested_frozen_core_orbitals` counts one 1s orbital for each C, N, O or F atom. No core orbitals have been frozen.
 
-## 几何与计算标签的区别
+## Geometry and labels
 
-种子坐标来自 **B3LYP/6-31G(2df,p)** 优化，未重新优化为 def2-SVP 或 CCSD(T) 几何。
-清单中的 `n_ao_def2_svp` 仅用于未来试跑成本分层。
-本次没有生成扰动/MD 构型，也没有生成任何新的能量或力标签。
-这 40 个结构本身不是新的 QH9 数值复现或 CCSD(T) 数据集。
+The original geometries were optimized at **B3LYP/6-31G(2df,p)**. They have had no further optimization
+with def2-SVP or CCSD(T). The field `n_ao_def2_svp` supports cost estimates for the pilot.
+No perturbed or MD geometries, new energy labels or forces have been generated.
+The 40 inputs alone cannot establish a numerical reproduction of QH9 or a labeled CCSD(T) dataset.
 
-建议先覆盖全部 4 个尺寸组做单点试跑，再将每个分子扩成 3 个低冗余构型，共 120 个点。
-比较平均/P95 耗时、内存、收敛及相关性诊断后，再预算更大的采样与标注任务。
-若后续做学习实验，应按分子分组划分数据，避免同一分子的构型泄漏到不同集合。
+Run single-point tests across all four size groups before expanding to 3 distinct configurations per molecule,
+for 120 points in total. Compare mean and P95 runtime, memory, convergence and correlation diagnostics before
+budgeting larger sampling and labeling runs. Split learning datasets by molecule to keep related configurations together.
 
-## 结构清单
+## Structures
 
 ''' + '\n'.join(table) + '''
 
-## 来源与复现
+## Sources and reproduction
 
-原始结构：[Figshare: Data for 133885 GDB-9 molecules](https://doi.org/10.6084/m9.figshare.978904_D12)。
-数据论文：Ramakrishnan et al., *Scientific Data* **1**, 140022 (2014),
-[DOI: 10.1038/sdata.2014.22](https://doi.org/10.1038/sdata.2014.22)。
-官方文件条目的当前许可为 CC0，原始元数据随本目录保存。
+[Figshare data for 133885 GDB-9 molecules](https://doi.org/10.6084/m9.figshare.978904_D12)
+and Ramakrishnan et al., *Scientific Data* **1**, 140022 (2014),
+[doi.org/10.1038/sdata.2014.22](https://doi.org/10.1038/sdata.2014.22).
+The official record lists CC0. The package retains the metadata.
 
-依赖：Python、NumPy、RDKit 2025.09.6、PySCF（实际版本见 manifest）。
-下载 `manifest.json` 中的三个源文件及对应 Figshare API 文章 JSON，放在同一 source 目录。
-运行 `python select_seeds.py --source-dir /path/to/source --output-dir /path/to/output`。
-脚本仅选择和验证结构，不提交任何量子化学任务。
+The script requires Python, NumPy, RDKit 2025.09.6 and PySCF. See the manifest for installed versions.
+Place the three source files listed in `manifest.json` and the corresponding Figshare article JSON files
+in the same source directory. Run
+`python -m tools.datasets.qm9.pilot --source-dir /path/to/source --output-dir /path/to/output`
+from the project root. The script selects and validates structures without submitting calculations.
 '''
     (out / 'README.md').write_text(readme)
     print(json.dumps({k: manifest[k] for k in ['selection_count', 'groups', 'heavy_atom_counts', 'ao_def2_svp_range', 'validation']}, ensure_ascii=False, indent=2))

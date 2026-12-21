@@ -5,6 +5,12 @@ launchers, and read-only Study and Task cards. Calculations, scientific review,
 Studies, retries and analysis stay in the CAFES application services; the chat
 and the Web workbench use the same agent.
 
+- `list_tasks()` finds standalone calculations and their saved JobHandles.
+  Use `get_task_status` with a returned handle for live state.
+- `list_studies()` finds existing Studies in the configured work directory.
+  Use `get_study_status` to check progress after reconnecting.
+- `cancel_study` stops a local Study and its workers. Pass the current
+  `agent.started_at` as `expected_started_at` to protect a later restart.
 - `open_workbench(study_id)` opens the full [Study workbench](../../docs/guides/study-workbench.md)
   in Codex's browser.
 - `show_study(study_id)` returns a read-only

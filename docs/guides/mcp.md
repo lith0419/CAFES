@@ -61,12 +61,18 @@ requests and CAFES validates and runs them.
 | `get_capabilities` | Registry index or one namespace (e.g. `molecular.method`), executor and resource URIs |
 | `validate_task` | Normalize and validate a TaskSpec and compile its workflow; runs nothing |
 | `submit_task` | Validate and submit one calculation (unique `run_id`); returns a JobHandle |
+| `list_tasks` | Recover standalone JobHandles and saved state, optionally by exact Run ID |
 | `get_task_status`, `collect_task`, `cancel_task` | Follow a calculation by its handle |
+| `list_studies` | Find saved Study IDs and report status in the configured work directory |
 | `prepare_study` | Save a static or adaptive Study plan and cost estimate |
 | `submit_study` | Start the background Study runner |
 | `get_study_status`, `collect_study` | Runner status; rebuilt Study summary and report |
+| `cancel_study` | Stop the local Study coordinator and active workers while keeping completed results |
 | `review_study` | Save a review decision (subset, cost approval, continuation); runs nothing |
+| `get_retry_context`, `prepare_retry`, `start_retry` | Preview a selected retry against a saved revision and start it by action ID |
 | `analyze_study` | Diagnostics, continuation proposals and plots; no LLM, no calculations |
+| `analyze_dmet_branches` | Compare saved DMET candidates and write branch analysis artifacts |
+| `prepare_dmet_continuation`, `start_dmet_continuation` | Preview and start a density-only continuation sweep |
 | `prepare_dataset` | Save a Hamiltonian dataset (MD) Study plan |
 | `open_workbench` | Start or reuse the local [Study workbench](study-workbench.md) |
 | `show_study`, `refresh_study_view` | Read-only [Study card](mcp-study-card.md) |
@@ -90,8 +96,8 @@ the target; execution checks it. Passing validation does not grant
 active-space or other scientific approval. Invalid input to `submit_task`
 returns `submitted=false` with details; malformed arguments and executor
 failures are MCP errors; scientific failure or nonconvergence appears in the
-collected TaskReport. `collect_task` returns a summary; `include_report=true`
-adds the full TaskReport.
+collected TaskReport. The `collect_task` summary includes warnings and gate
+outcomes when available. Use `include_report=true` for the full TaskReport.
 
 ## Single calculations
 
@@ -101,13 +107,37 @@ the same target and output root, the handle works with `get_task_status`,
 are separate; collect once a TaskReport exists. A local process that ends
 without a report is collected as a failed TaskReport.
 
-Status, collection and resource reads never submit work, and collection can be
-repeated. `submit_task` always starts a new calculation and is never retried
-automatically; if a transport fails before returning a handle, check the
-executor or scheduler before submitting again. There is no job listing or
-reconciliation for single tasks.
+### Find a previous task
+
+Use `list_tasks(limit=20, offset=0)` for recent standalone submissions or
+`list_tasks(run_id="accept-h2")` for an exact match. The response includes
+`tasks`, `total`, `next_offset` and a count of `skipped` records. Follow
+`next_offset` until it is null. The maximum page size is 100.
+
+Each row has the saved `handle`, `report_uri`, submission time and last recorded
+status. Results are ordered by submission time, newest first. A Slurm receipt
+with `source="submission"` has unknown state until a worker writes its status.
+Use `get_task_status(handle)` for live state. If several submissions share a Run
+ID, use the submission time and scheduler job ID to identify the correct handle.
+
+History reads small job records for the configured executor and excludes nested
+Study workers. It never polls the scheduler, collects reports or starts work.
+Local and direct Slurm use the configured work directory. SSH uses the remote
+profile's standalone submission directories and requires a server with the
+`list-tasks` RPC. The client cannot choose an arbitrary remote directory.
+
+If a connection fails during submission, check history and executor evidence
+before submitting again. A missing record cannot rule out a running job.
+Submission is never retried automatically.
 
 ## Studies
+
+Use `list_studies(limit=20, offset=0)` to recover an ID after reconnecting.
+The response includes `studies`, `total` and `next_offset`. Follow the offset
+until it is null. The maximum page size is 100. The list uses saved report
+status in descending ID order. Use `get_study_status` for live progress.
+For a legacy checkout, point the server's `--work-dir` at that checkout's
+`runs` directory.
 
 Example `study_spec`:
 
@@ -144,12 +174,51 @@ start reuses successes, recovers pending jobs and retries failed or
 unconverged static cases up to `max_case_attempts` (two attempts by default).
 Direct CASSCF/CASCI Studies go through the usual active-space probe and review.
 
-To change a calculation, call `review_study` with a displayed action ID and
-case IDs, then `submit_study` when `can_run` is true. The decision is saved in
-the report and survives a restart; the client never sends a plan back. Cost
-approval (`approve_cost_estimate`) and MPS/path continuations use the same
-flow. Approved subsets keep the Study and Task IDs and get new Runs only for the
-selected Tasks.
+Call `review_study` with a displayed action ID and case IDs. The decision
+survives a restart. For cost approval (`approve_cost_estimate`) or an approved
+continuation, use `submit_study` when `can_run` is true. If the response contains
+`retry_action`, review that preview and use its nested `retry_action.action_id`
+with `start_retry`. The top-level `action_id` names the original review command.
+
+### Stop a local Study
+
+1. Call `get_study_status(study_id)` and check `can_stop`. Keep the exact
+   `agent.started_at` value.
+2. Call `cancel_study(study_id, expected_started_at=...)` with that value.
+   The optional timestamp protects a newer invocation of the same Study.
+   A mismatch requires another status check.
+3. Check `status` and `errors`. A confirmed stop returns `cancelled`. A
+   prepared or finished Study returns `not_running` and keeps its prior state.
+   For `stop_incomplete`, inspect the errors and refresh status before retrying.
+
+The local process executor stops the coordinator before cancelling its workers.
+The Study keeps completed reports, checkpoints and logs. Repeating the request
+for the same cancelled invocation leaves those records unchanged. The worker
+state can be `cancelled` while the scientific report records an interrupted
+calculation as failed. Use the Study status to check cancellation.
+
+Whole-Study cancellation is local only. Direct Slurm and SSH reject it.
+`cancel_task` targets a single JobHandle and cannot stop Study orchestration.
+
+### Selected retries
+
+1. Collect the saved results and call `get_retry_context(study_id)` to obtain
+   `base_study_fingerprint`.
+2. Call `prepare_retry` with that fingerprint, the Study ID and a nonempty list
+   of `case_ids`. Optionally supply request changes such as
+   `{"case_overrides":{"case-0001":{"runtime.max_cycle":100}}}`. A stale
+   fingerprint requires a fresh preview. Preparation saves a pending action
+   without running it.
+3. Check `execution_case_ids`, `dependent_case_ids`, `changes` and `cost_estimate`.
+   Use `start_retry(study_id, action_id)` with the returned ID. Set
+   `approve_cost=true` only for explicit approval of this estimate. Starting a
+   submitted action again cannot create duplicate Runs.
+4. After reconnecting, use `get_study_status` to find a pending action with
+   `kind="retry_cases"`. Check the saved preview in the report before starting
+   the action. Once it finishes, use `collect_study`. The Study and Task IDs
+   are stable. Only the previewed Tasks get new Runs.
+
+### Execution evidence
 
 `study-invocation.json` and `.study-invocation.lock` record and serialize the
 background calls across MCP processes and the workbench. TaskReports,
@@ -158,7 +227,8 @@ is `submission_unknown`, check the executor evidence; reconciliation is
 available only through the [Python API](python-api.md#retry-and-collection).
 
 `analyze_study(study_id)` saves path diagnostics, state tracking and follow-up
-proposals; `postprocess=true` also writes plots and plot data. The language
+proposals. The `collect_study` summary includes saved scan diagnostics when
+available. Use `postprocess=true` with analysis to write plots and plot data. The language
 interpretation is available through the Web UI and Python API.
 
 `prepare_dataset` takes a HamiltonianDatasetSpec and JSON geometries and uses

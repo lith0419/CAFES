@@ -14,6 +14,7 @@ from pathlib import Path
 import tempfile
 import traceback
 
+from .. import close_temporary_scf_checkpoint
 from .availability import libdmet2_availability
 from .evidence import real_scalar
 from .runtime import LibDMET2ExecutionError, NATIVE_EXECUTION_LOCK, native_context, checkpoint_files
@@ -69,6 +70,7 @@ def build_finite_graph_bridge(spec, configuration, *, scratch_directory, referen
     mf = (KRHF_MODEL if restricted else KUHF_MODEL)(whole, nelec=nelec,
         spin=configuration['libdmet_sz'], h0=0., h1=h1[None], h2=h2, verbose=0)
     mf.chkfile = str(Path(scratch_directory) / 'model-reference.h5')
+    close_temporary_scf_checkpoint(mf)
     vj, vk = mf.get_jk(dm_kpts=native_seed)
     baseline = (vj - .5 * vk)[None, 0] if restricted else (vj.sum(axis=0)[None] - vk)[:, 0]
     baseline = np.asarray(baseline).real

@@ -41,8 +41,10 @@ class MolecularReviewLifecycleTests(unittest.TestCase):
             'name': 'n2-review-lifecycle', 'study_mode': 'adaptive',
             'system_type': 'molecular', 'objective': 'Scan N2 through active-space review',
             'base_task': {'atom': 'N 0 0 0; N 0 0 1.1', 'basis': 'sto-3g',
-                          'method': 'hf', 'restricted': True},
-            'case_design': {'mode': 'grid', 'variables': {'bond_factor': [1.0, 1.8, 2.0]},
+                          'method': 'hf', 'restricted': True,
+                          # The lifecycle assumes a singlet throughout the scan.
+                          'solver': {'name': 'fci', 'options': {'total_spin': 0}}},
+            'case_design': {'mode': 'grid', 'variables': {'bond_factor': [1.0, 1.6, 1.8]},
                             'template': {'request_updates': {
                                 'atom': 'N 0 0 0; N 0 0 $(1.1 * bond_factor)'}}},
             'observables': ['energy'],

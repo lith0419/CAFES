@@ -10,6 +10,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from ..costing import ensure_plan_cost_estimate
 from ..schema import StudyCase, StudyPlan
+from ..study_state import checkpoint_artifact
 
 
 MPS_CONTINUATION_APPROVAL_SCHEMA = 'pyscf-agent.mps-continuation-approval.v1'
@@ -90,15 +91,6 @@ def _joint_checkpoint(manifest: Dict[str, Any]) -> bool:
         and context.get('external_restart_supported') is True
         and context.get('kind') == 'casscf_optimized_orbitals_and_mps'
     )
-
-
-def _manifest_artifact(case_record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    task_report = case_record.get('task_report') if isinstance(case_record, dict) else None
-    artifacts = task_report.get('artifacts') if isinstance(task_report, dict) else None
-    for artifact in artifacts or ():
-        if isinstance(artifact, dict) and artifact.get('kind') == 'block2_mps_manifest':
-            return copy.deepcopy(artifact)
-    return None
 
 
 def _status(case_record: Dict[str, Any]) -> str:
@@ -332,7 +324,7 @@ def build_mps_continuation_plan(
             'restart_required': True,
             'restart_provenance': {
                 'source_case_id': anchor.get('case_id'),
-                'source_artifact': _manifest_artifact(anchor),
+                'source_artifact': checkpoint_artifact(anchor, 'block2_mps_manifest'),
                 'selection': 'nearest_compatible_state_trusted_succeeded_case',
                 'normalized_distance': None if math.isinf(distance) else distance,
                 'source_executor': copy.deepcopy(source_executor),
@@ -354,7 +346,7 @@ def build_mps_continuation_plan(
             'source_case_id': str(anchor.get('case_id') or ''),
             'source_label': anchor.get('label'),
             'source_variables': copy.deepcopy(anchor.get('variables') or {}),
-            'source_artifact': _manifest_artifact(anchor),
+            'source_artifact': checkpoint_artifact(anchor, 'block2_mps_manifest'),
             'source_scratch_directory': manifest.get('scratch_directory'),
             'normalized_distance': None if math.isinf(distance) else distance,
             'compatibility': compatibility,

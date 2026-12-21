@@ -6,6 +6,7 @@ import re
 from statistics import median
 from typing import Any, Dict, List, Optional, Sequence
 
+from .cas_continuity import ACTIVE_SPACE_RISK, compare_active_spaces
 from .policies import scan_path_continuity_policy
 
 
@@ -21,6 +22,7 @@ _ENERGY_RESIDUAL_HARTREE = float(_PATH_POLICY['energy_residual_hartree'])
 _STRONG_SLOPE_MISMATCH_RATIO = float(_PATH_POLICY['strong_slope_mismatch_ratio'])
 _SOLUTION_JUMP_RESIDUAL_HARTREE = float(_PATH_POLICY['solution_jump_residual_hartree'])
 SOLUTION_JUMP_KIND = 'same_method_solution_jump'
+ORBITAL_REVIEW_KINDS = (SOLUTION_JUMP_KIND, ACTIVE_SPACE_RISK)
 _MOLECULAR_METHOD_LEVELS = {
     str(method): int(level)
     for method, level in _PATH_POLICY['molecular_method_levels'].items()
@@ -90,14 +92,15 @@ def _coordinate_column(report: Dict[str, Any], rows: Sequence[Dict[str, Any]]) -
     for name in variable_names:
         values = [_numeric_value(row.get(name)) for row in rows]
         finite = [value for value in values if value is not None]
-        if len(finite) >= _MINIMUM_SAMPLE_COUNT and len({round(value, 12) for value in finite}) >= _MINIMUM_SAMPLE_COUNT:
+        if len({round(value, 12) for value in finite}) >= 2:
             candidates.append(name)
     return candidates[0] if len(candidates) == 1 else None
 
 
 def _energy_column(rows: Sequence[Dict[str, Any]]) -> Optional[str]:
+    required = min(len(rows), _MINIMUM_SAMPLE_COUNT)
     for column in _ENERGY_COLUMNS:
-        if sum(_numeric_value(row.get(column)) is not None for row in rows) >= _MINIMUM_SAMPLE_COUNT:
+        if sum(_numeric_value(row.get(column)) is not None for row in rows) >= required:
             return column
     return None
 
@@ -372,6 +375,30 @@ def _solution_jump_anomalies(
     return anomalies
 
 
+def _active_space_links(payload, samples):
+    """Use only adjacent successful cases on one unambiguous molecular path."""
+    if len(samples) != len(payload.get('comparison_table') or []):
+        return []
+    cases = {case.get('case_id'): case for case in payload.get('cases') or [] if isinstance(case, dict)}
+    if len(cases) != len(samples) or any(sample['case_id'] not in cases for sample in samples):
+        return []
+    variables = [case.get('variables') or {} for case in cases.values()]
+    if sum(any(v.get(key) != variables[0].get(key) for v in variables)
+           for key in _case_variable_names(payload)) != 1:
+        return []
+    links = []
+    for left, right in zip(samples, samples[1:]):
+        if left['method'] != 'casscf' or right['method'] != 'casscf':
+            continue
+        evidence = compare_active_spaces(cases[left['case_id']], cases[right['case_id']])
+        links.append({
+            'left_case_id': left['case_id'], 'right_case_id': right['case_id'],
+            'left_coordinate_value': left['x'], 'right_coordinate_value': right['x'],
+            'energy_change_ha': right['energy'] - left['energy'], **evidence,
+        })
+    return links
+
+
 def analyze_scan_path(report: Dict[str, Any]) -> Dict[str, Any]:
     """Identify non-smooth transitions and one-sided endpoint risks in a scan.
 
@@ -395,14 +422,24 @@ def analyze_scan_path(report: Dict[str, Any]) -> Dict[str, Any]:
         'method_transitions': [],
         'anomalies': [],
         'validated_findings': [],
-        'summary': 'Scan-path continuity diagnostics require a completed one-dimensional scan with at least four energy points.',
+        'summary': 'Energy diagnostics need four points. Orbital comparisons need adjacent compatible CASSCF results.',
     }
     if not coordinate or not energy:
         return base
 
     samples = _sample_rows(rows, coordinate, energy)
     base['sample_count'] = len(samples)
-    if len(samples) < _MINIMUM_SAMPLE_COUNT:
+    links = _active_space_links(payload, samples)
+    if links:
+        base['active_space_links'] = links
+    if len(samples) < _MINIMUM_SAMPLE_COUNT and not any(
+        link['status'] in ('consistent', 'review_required') for link in links
+    ):
+        if links:
+            base['summary'] = (
+                'The available orbital evidence is inconclusive. '
+                'The path is too short for the four-point energy check.'
+            )
         return base
 
     transitions = []
@@ -474,6 +511,26 @@ def analyze_scan_path(report: Dict[str, Any]) -> Dict[str, Any]:
         samples, coordinate=coordinate, energy=energy, first_index=len(anomalies) + 1,
     ))
 
+    for link in links:
+        if link['status'] != 'review_required':
+            continue
+        anomalies.append({
+            'id': 'path-anomaly-{0:03d}'.format(len(anomalies) + 1),
+            'kind': ACTIVE_SPACE_RISK,
+            'severity': 'moderate',
+            'coordinate': coordinate,
+            'observable': energy,
+            'transition': link,
+            'target_case_ids': [link['left_case_id'], link['right_case_id']],
+            'recommended_method': 'casscf',
+            'reason': (
+                'Between {left_case_id} and {right_case_id}, the weakest projected active orbital '
+                'retains {left_to_right_minimum_active_weight:.1%} of its weight forward and '
+                '{right_to_left_minimum_active_weight:.1%} backward. Check the orbital character '
+                'and repeat the window from both directions before assigning the electronic state.'
+            ).format(**link),
+        })
+
     for side in ('left', 'right'):
         endpoint = _endpoint_anomaly(
             samples,
@@ -516,7 +573,8 @@ def analyze_scan_path(report: Dict[str, Any]) -> Dict[str, Any]:
             if item.get('kind') == 'endpoint_continuity_risk'
         )
         jump_count = sum(1 for item in anomalies if item.get('kind') == SOLUTION_JUMP_KIND)
-        transition_count = len(anomalies) - endpoint_count - jump_count
+        orbital_risks = [item for item in anomalies if item.get('kind') == ACTIVE_SPACE_RISK]
+        transition_count = len(anomalies) - endpoint_count - jump_count - len(orbital_risks)
         findings = []
         if jump_count:
             findings.append('{0} same-method solution jump{1}'.format(
@@ -533,15 +591,18 @@ def analyze_scan_path(report: Dict[str, Any]) -> Dict[str, Any]:
                 endpoint_count,
                 '' if endpoint_count == 1 else 's',
             ))
-        base['summary'] = (
-            'Detected {0}; review the affected points '
-            'with a bidirectional continuation retry, then local method promotion only if needed.'
-        ).format(' and '.join(findings))
+        messages = []
+        if findings:
+            messages.append('Detected ' + ' and '.join(findings) + '.')
+        if transition_count or endpoint_count:
+            messages.append('Review the affected points with bidirectional continuation before changing methods.')
         if jump_count:
-            base['summary'] += (
-                ' A same-method solution jump is addressed by continuing orbitals from '
-                'neighbouring converged points, not by changing the method.'
-            )
+            messages.append('Check the same-method jump by continuing orbitals from neighbouring converged points.')
+        if orbital_risks:
+            messages.append(orbital_risks[0]['reason'])
+            if len(orbital_risks) > 1:
+                messages.append(f'{len(orbital_risks)} active-space links need review in total.')
+        base['summary'] = ' '.join(messages)
     elif validated_findings:
         base['summary'] = (
             'No actionable scan-path anomaly remains. {0} endpoint continuity '
@@ -549,6 +610,11 @@ def analyze_scan_path(report: Dict[str, Any]) -> Dict[str, Any]:
         ).format(
             len(validated_findings),
             '' if len(validated_findings) == 1 else 's',
+        )
+    elif len(samples) < _MINIMUM_SAMPLE_COUNT:
+        base['summary'] = (
+            'No large active-space change was detected in the comparable CASSCF pairs. '
+            'The path is too short for the four-point energy check.'
         )
     else:
         base['summary'] = 'No method-transition discontinuity or endpoint continuity risk exceeded the scan-path review threshold.'

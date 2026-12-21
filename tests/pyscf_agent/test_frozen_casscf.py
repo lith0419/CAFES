@@ -101,7 +101,13 @@ class FrozenCASSCFTests(unittest.TestCase):
             optimizer = original(*args, **kwargs)
             seen.append(optimizer)
             return optimizer
-        with tempfile.TemporaryDirectory() as root, mock.patch.object(mcscf, 'CASSCF', record):
+        # The spy replaces a PySCF entry point on purpose; the runtime-integrity
+        # check that refuses such replacements is covered in test_cas_total_spin.
+        unmodified = {'status': 'unmodified', 'pyscf_entry_point_replacements': [],
+                      'startup_hooks': [], 'pythonpath': []}
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(mcscf, 'CASSCF', record), \
+                mock.patch('pyscf_agent.backend.runtime_integrity.runtime_integrity_report',
+                           return_value=unmodified):
             report = CalculationApplicationService(task_executor=LocalExecutor()).execute_request(
                 json.dumps({
                     'atom': 'Li 0 0 0; H 0 0 1.6', 'basis': 'sto-3g',

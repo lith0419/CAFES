@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+from ..pyscf_i18n import require_english
 from ..schema_contracts import (
     BATCH_EXECUTION_RESULT_SCHEMA,
     BATCH_HANDLE_SCHEMA,
@@ -175,7 +176,7 @@ class BatchTask:
     def __post_init__(self) -> None:
         _required_text(self.task_id, 'task_id')
         _required_text(self.channel, 'channel')
-        _required_text(self.locale, 'locale')
+        require_english(self.locale)
         if self.run_id is not None:
             _required_text(self.run_id, 'run_id')
 

@@ -14,11 +14,13 @@ from pyscf_agent.backend.parsing import task_spec_from_partial
 from pyscf_agent.backend.active_space_probe import build_molecular_active_space_probe_request
 
 from .cas_continuation import chain_casscf_orbital_continuation
-from .path_diagnostics import SOLUTION_JUMP_KIND
+from .cas_continuity import compare_active_spaces
+from .path_diagnostics import ORBITAL_REVIEW_KINDS
 from .active_space_contracts import (
     active_space_contract_from_case_report,
     active_space_solver_contract_from_request,
     apply_strong_post_cas_correction,
+    request_method_name,
 )
 from .initial_scan import (
     DEFAULT_METHOD_POLICY as DEFAULT_METHOD_POLICY,
@@ -36,6 +38,7 @@ from ..planner import build_study_plan
 from ..costing import ensure_plan_cost_estimate
 from ..normalization import normalize_system_type
 from ..schema import StudyCase, StudyPlan
+from ..study_state import checkpoint_artifact
 
 CAS_METHODS = ('casci', 'casscf')
 DIRECT_ACTIVE_SPACE_PROBE_SCHEMA = 'pyscf-agent.direct-active-space-probe.v1'
@@ -210,6 +213,10 @@ def _configure_molecular_method_request(
         post_cas['sc_nevpt2'] = sc_nevpt2
 
     if method_name in CAS_METHODS:
+        # Resolve the solver before a new orbital selection replaces active_space.
+        solver, options = active_space_solver_contract_from_request(request)
+        if solver:
+            request['solver'] = {'name': solver, 'options': options}
         # Adaptive diagnostics may use UHF/UMP2, but the executable CAS route is
         # spin adapted so open-shell cases use ROHF and can support SC-NEVPT2.
         request['restricted'] = True
@@ -419,7 +426,7 @@ def _configure_active_space_solver_request(
             ),
         }
     else:
-        request['solver'] = {'name': 'fci', 'options': {}}
+        request['solver'] = {'name': 'fci', 'options': requested_options}
         orbital_processing = request.get('orbital_processing')
         if isinstance(orbital_processing, dict):
             orbital_processing['localization_scope'] = 'analysis'
@@ -690,7 +697,7 @@ def build_casscf_active_space_review_plan(
     target_case_count = 0
 
     for case in base_plan.cases:
-        requested_method = str(case.request.get('method') or '').strip().lower()
+        requested_method = request_method_name(case.request)
         if requested_method not in CAS_METHODS:
             continue
         target_case_count += 1
@@ -795,7 +802,7 @@ def build_casscf_active_space_probe_plan(
     strategy = adaptive_options.get('initial_scan_strategy') or 'auto'
 
     for case in base_plan.cases:
-        requested_method = str(case.request.get('method') or '').strip().lower()
+        requested_method = request_method_name(case.request)
         if requested_method not in CAS_METHODS:
             continue
         target_cases.append(case.to_dict())
@@ -900,7 +907,7 @@ def build_casscf_active_space_review_from_probe(
         if not candidate:
             continue
         request = copy.deepcopy(target_case.request)
-        method = str(request.get('method') or 'casscf').strip().lower()
+        method = request_method_name(request) or 'casscf'
         _configure_molecular_method_request(request, method, strong_post_cas=_strong_post_cas(adaptive_options))
         candidate['enabled'] = True
         candidate['selection_method'] = 'manual'
@@ -1032,8 +1039,15 @@ def build_recovery_plan_for_unresolved_refined_cases(
                 request.get('runtime', {}).get('max_cycle'),
             )
         else:
-            current_method = row.get('method') or case.request.get('method') or row.get('solver')
+            current_method = row.get('method') or request_method_name(case.request) or row.get('solver')
+            # A spin mismatch needs a reviewed solver change. Switching methods
+            # or increasing the iteration limit cannot resolve the spin choice.
+            if row.get('cas_spin_state') == 'mismatch':
+                continue
             recovery_method = _molecular_recovery_method(current_method, case, decision, adaptive_options)
+            _, solver_options = active_space_solver_contract_from_request(case.request)
+            if solver_options.get('total_spin') is not None and recovery_method not in CAS_METHODS:
+                recovery_method = current_method
             if not recovery_method:
                 recovery_method = str(current_method or case.request.get('method') or 'hf').strip().lower()
             active_space_candidate = _recovery_active_space_candidate(case, decision, adaptive_options)
@@ -1225,19 +1239,6 @@ def _continuation_contract(
     return contract
 
 
-def _one_particle_state_artifact(case_report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    task_report = case_report.get('task_report') if isinstance(case_report, dict) else None
-    artifacts = task_report.get('artifacts') if isinstance(task_report, dict) else None
-    if not isinstance(artifacts, list):
-        return None
-    for artifact in artifacts:
-        if not isinstance(artifact, dict):
-            continue
-        if artifact.get('kind') == 'one_particle_state' and artifact.get('path'):
-            return copy.deepcopy(artifact)
-    return None
-
-
 def _case_request_from_report(case_report: Dict[str, Any], fallback: StudyCase) -> Dict[str, Any]:
     task_report = case_report.get('task_report') if isinstance(case_report, dict) else None
     executed_spec = task_report.get('task_spec') if isinstance(task_report, dict) else None
@@ -1358,7 +1359,7 @@ def _path_restart_anchor(
         source_contract = _continuation_contract(source_request, include_method=False)
         if source_contract != target_contract:
             continue
-        artifact = _one_particle_state_artifact(reports_by_id.get(source_case_id) or {})
+        artifact = checkpoint_artifact(reports_by_id.get(source_case_id) or {}, 'one_particle_state')
         if not artifact:
             continue
         candidates.append({
@@ -1405,7 +1406,7 @@ def _path_restart_self_source(
     reports_by_id: Dict[str, Dict[str, Any]],
     coordinate: Optional[str],
 ) -> Optional[Dict[str, Any]]:
-    artifact = _one_particle_state_artifact(reports_by_id.get(case.case_id) or {})
+    artifact = checkpoint_artifact(reports_by_id.get(case.case_id) or {}, 'one_particle_state')
     request = _case_request_from_report(reports_by_id.get(case.case_id) or {}, case)
     position = _case_coordinate(case, coordinate)
     method = str(row.get('method') or request.get('method') or '').strip().lower()
@@ -1586,7 +1587,7 @@ def build_path_window_restart_plans(
     for anomaly in anomalies:
         if not isinstance(anomaly, dict):
             continue
-        if anomaly.get('kind') == SOLUTION_JUMP_KIND:
+        if anomaly.get('kind') in ORBITAL_REVIEW_KINDS:
             # Propagating an SCF-reference 1RDM does not select between solutions
             # of the same correlated method; those need orbital continuation.
             continue
@@ -1831,7 +1832,7 @@ def _branch_quality_summary(
     structured = _case_structured_results(case_report)
     return {
         'status': row.get('status'),
-        'final_energy': _numeric_value(row.get('final_energy') or row.get('energy')),
+        'final_energy': _numeric_value(row.get('energy') if row.get('final_energy') is None else row['final_energy']),
         'reference_energy': _numeric_value(structured.get('reference_energy')),
         'spin_square': _spin_square_from_case(case_report),
         'scf_converged': structured.get('converged'),
@@ -1875,6 +1876,19 @@ def evaluate_path_window_restarts(
             'difference_ha': energy_difference,
             'tolerance_ha': PATH_WINDOW_RESTART_ENERGY_TOLERANCE_HA,
         })
+
+        pair = (left_cases.get(case_id) or {}, right_cases.get(case_id) or {})
+        if both_succeeded and all(
+            any(item.get('kind') == 'casscf_orbital_manifest' for item in
+                (case.get('task_report') or {}).get('artifacts') or [] if isinstance(item, dict))
+            for case in pair
+        ):
+            evidence = compare_active_spaces(*pair)
+            checks.append({
+                'name': 'active_space_agreement',
+                'passed': evidence['status'] == 'consistent',
+                'evidence': evidence,
+            })
 
         left_reference = left_quality.get('reference_energy')
         right_reference = right_quality.get('reference_energy')
@@ -2187,7 +2201,7 @@ def build_path_refinement_plan(
     for anomaly in anomalies:
         if not isinstance(anomaly, dict):
             continue
-        if anomaly.get('kind') == SOLUTION_JUMP_KIND:
+        if anomaly.get('kind') in ORBITAL_REVIEW_KINDS:
             continue  # same-method branch jump: orbital continuation, not method promotion
         window_case_ids = _ordered_path_window_case_ids(
             _path_window_case_ids(anomaly),

@@ -439,6 +439,30 @@ class SshSlurmExecutor:
         data = self._rpc('submit-task', payload)
         return JobHandle.from_dict(data)
 
+    def list_tasks(
+        self, *, work_dir: str, run_id: Optional[str] = None, limit: int = 20, offset: int = 0,
+    ) -> Dict[str, Any]:
+        """Read standalone submissions under the configured remote work root."""
+        data = self._rpc('list-tasks', {'run_id': run_id, 'limit': limit, 'offset': offset})
+        tasks = data.get('tasks') if isinstance(data, dict) else None
+        if (not isinstance(tasks, list) or len(tasks) > limit
+                or any(type(data.get(k)) is not int or data[k] < 0 for k in ('total', 'skipped'))
+                or 'next_offset' not in data):
+            raise RemoteProtocolError('Remote task history response is invalid')
+        end = offset + len(tasks)
+        if len(tasks) != min(limit, max(0, data['total'] - offset)) or (
+                data['next_offset'] != (end if end < data['total'] else None)):
+            raise RemoteProtocolError('Remote task history page is inconsistent')
+        for row in tasks:
+            try:
+                handle = JobHandle.from_dict(row['handle'])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise RemoteProtocolError('Remote task history contains an invalid handle') from exc
+            if (handle.executor_id != self.executor_id or handle.run_id != row.get('run_id')
+                    or (run_id is not None and handle.run_id != run_id)):
+                raise RemoteProtocolError('Remote task history does not match the requested tasks')
+        return data
+
     def status(self, handle: Any) -> JobStatus:
         return JobStatus.from_dict(
             self._rpc('status', self._handle_payload(handle))

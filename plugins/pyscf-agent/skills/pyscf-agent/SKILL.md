@@ -17,10 +17,10 @@ Use the user's language for discussion and explanations.
 2. Read relevant schema/Wiki resources when constructing an unfamiliar input.
    Capability limits and scientific options come from those resources, not
    guessed parameters or copied solver implementations.
-3. Preserve a returned Study ID or JobHandle in the conversation. For an
-   existing calculation, use that identity rather than preparing it again.
-   This version does not list all saved Studies; if its ID is absent, obtain
-   it from the user or an existing saved report.
+3. Preserve the returned Study ID or JobHandle. If a Study ID is missing,
+   use `list_studies` and follow `next_offset` in the configured work directory.
+   Resolve ambiguous matches with the user before starting any work. Check
+   live progress with `get_study_status` once you have the ID.
 
 ## Study workflow
 
@@ -41,15 +41,21 @@ Use the user's language for discussion and explanations.
   `postprocess=true` also generates existing plot/data artifacts.
 
 For review, use only the displayed action IDs, case IDs and approval token.
-`review_study` saves a decision without starting work. After an authorized
-decision returns `can_run=true`, use `submit_study` on the same Study ID.
+`review_study` saves a decision without starting work. When it returns a
+`retry_action`, follow the retry steps below using that preview. For other
+authorized decisions, use `submit_study` on the same Study ID once `can_run=true`.
 
 ## Retry, continuation and reconnect
 
-Keep the parent Study and stable Tasks; a selected retry creates new Runs.
-Use the existing Study submission/review options for selected cases. Adaptive
-subset retries and checkpoint continuation follow the agent's saved review
-actions. Leave MPS compatibility and restart validation to the agent.
+Keep the parent Study and stable Tasks. A selected retry creates new Runs.
+For a custom retry of collected cases, call `get_retry_context`, then pass the
+returned fingerprint, Study ID, selected case IDs and any requested overrides
+to `prepare_retry`. If a review already returned a preview, reuse it.
+Check the execution scope, dependent cases, changes and cost before starting.
+Use `start_retry` with the preview's `action_id` (nested under `retry_action`
+for reviews). Only set `approve_cost=true` for approval of that estimate.
+Refresh stale previews and check the changes again. Leave MPS compatibility
+and restart validation to the agent.
 
 Reconnect using the same execution target, output root and Study ID. Inspect
 before starting anything after an uncertain submission. Existing submitted
@@ -58,10 +64,19 @@ to run. A closed client is different from a stopped or sleeping execution host.
 
 For a standalone Task, use `validate_task`, then `submit_task` with a unique
 Run ID, and retain its exact JobHandle for status, collection or cancellation.
-Task submission is not idempotent: after an ambiguous transport failure,
-inspect existing executor evidence before resubmitting. Study-wide cancellation
-is not a tool in this version; do not describe a child Task cancellation as
-cancelling the complete Study.
+Use `list_tasks` to recover a missing handle. Filter by exact `run_id` when
+known or follow `next_offset` for older submissions. Match submission time and
+scheduler job ID if a Run ID appears more than once. Saved status can be stale
+or unknown. Check `get_task_status` with the returned handle before collecting
+or cancelling. After a transport failure, an empty history alone cannot rule
+out a successful submission. Check executor evidence before resubmitting.
+
+When the user requests a whole-Study stop, check `get_study_status` and
+`can_stop`. Pass `agent.started_at` as `expected_started_at` to `cancel_study`
+to protect a later restart. Confirm the returned status. For `stop_incomplete`,
+inspect errors and refresh before trying again. A local stop keeps completed
+results. Whole-Study cancellation is unavailable on Slurm and SSH. Cancelling
+one Task leaves the Study coordinator active.
 
 ## Interpret results
 

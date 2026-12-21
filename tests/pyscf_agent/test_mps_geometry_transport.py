@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from pyscf import gto, lib, scf
 
+from pyscf_agent.providers import close_temporary_scf_checkpoint
 from pyscf_agent.backend.correlation.orbital_projection import transport_mps_orbitals
 from pyscf_agent.backend.correlation.cas_execution import run_cas_method
 from pyscf_agent.backend.execution import _run_pyscf_task
@@ -26,6 +27,7 @@ class MPSTransportContractTests(unittest.TestCase):
         cls.source = gto.M(atom='Li 0 0 0; H 0 0 1.6', basis='6-31g', verbose=0)
         cls.target = gto.M(atom='Li 0 0 0; H 0 0 1.7', basis='6-31g', verbose=0)
         cls.mf = scf.RHF(cls.source).run()
+        cls.addClassCleanup(close_temporary_scf_checkpoint, cls.mf)
 
     def test_existing_fci_route_accepts_omitted_solver_options(self):
         result = run_cas_method(self.mf, self.source, 'casci',
@@ -45,8 +47,8 @@ class MPSTransportContractTests(unittest.TestCase):
         rotation[1:3, 1:3] = [[0., -1.], [1., 0.]]
         changed, _ = transport_mps_orbitals(self.source, self.target, original @ rotation, ncore=1, ncas=2)
         np.testing.assert_allclose(changed, target @ rotation, atol=1e-12)
-        cross = gto.intor_cross('int1e_ovlp', self.source, self.target)
-        overlap = original[:, 1:3].T @ cross @ target[:, 1:3]
+        # Alignment is measured with the coefficients carried to the target nuclei.
+        overlap = original[:, 1:3].T @ self.target.intor_symmetric('int1e_ovlp') @ target[:, 1:3]
         np.testing.assert_allclose(overlap, overlap.T, atol=1e-12)
         self.assertGreater(np.linalg.eigvalsh(overlap).min(), .9)
         with self.assertRaisesRegex(ValueError, 'active-space overlap'):

@@ -10,7 +10,7 @@ from .script_helpers import _compose_raw_stdout as _compose_raw_stdout
 
 from .artifacts import compact_structured_results, ensure_run_id, resolve_work_dir
 from ..contracts import LogEntry, MessageEnvelope, log_entry_to_dict, message_to_dict, utc_timestamp
-from ..pyscf_i18n import normalize_locale
+from ..pyscf_i18n import require_english
 from ..lifecycle import new_lifecycle
 
 LOGGER = logging.getLogger(__name__)
@@ -87,16 +87,16 @@ def default_state(user_request: Any, *, channel: str = 'agent', locale: str = 'e
     from .artifacts import make_run_id
 
     run_id = str(run_id or '').strip() or make_run_id()
+    require_english(locale)
     user_request = compact_request(user_request, resolve_work_dir(work_dir, run_id) / run_id / 'arrays')
     message = normalize_message(user_request, channel=channel)
-    normalized_locale = normalize_locale(locale)
     normalized_run_id = run_id.strip() if isinstance(run_id, str) and run_id.strip() else ''
     state = {
         'run_id': normalized_run_id,
         'work_dir': str(resolve_work_dir(work_dir, normalized_run_id)),
         'channel': message['channel'],
         'calculation_role': 'calculation',
-        'locale': normalized_locale,
+        'locale': locale,
         'user_request': message['content'],
         'task_spec': None,
         'attempts': [],
@@ -136,7 +136,7 @@ def default_state(user_request: Any, *, channel: str = 'agent', locale: str = 'e
         'work_dir': state['work_dir'],
         'channel': state['channel'],
         'kind': message['kind'],
-        'locale': normalized_locale,
+        'locale': locale,
     })
     return state
 

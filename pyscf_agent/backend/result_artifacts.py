@@ -226,7 +226,9 @@ def _write_molecular_module_artifacts(state: Dict[str, Any], full_results: Dict[
 CASSCF_ORBITAL_RESTART_KIND = 'casscf_orbital_manifest'
 
 
-def _write_casscf_orbital_restart(state: Dict[str, Any], orbitals: Dict[str, Any]) -> None:
+def _write_casscf_orbital_restart(
+    state: Dict[str, Any], orbitals: Dict[str, Any], *, spin_state=None,
+) -> None:
     """Persist converged CASSCF orbitals as an orbital-only restart manifest.
 
     The manifest uses the orbital_context layout read by
@@ -261,6 +263,9 @@ def _write_casscf_orbital_restart(state: Dict[str, Any], orbitals: Dict[str, Any
         'role': 'casscf_optimized_mo_coeff',
     }
     ncore, ncas = int(orbitals['ncore']), int(orbitals['ncas'])
+    # A converged orbital optimizer can still return a different spin state.
+    solver_converged = bool(orbitals.get('converged'))
+    spin_state = spin_state if isinstance(spin_state, dict) else {}
     manifest = {
         'schema': 'pyscf-agent.casscf-orbital-manifest.v1',
         'kind': 'casscf_optimized_orbitals',
@@ -278,7 +283,9 @@ def _write_casscf_orbital_restart(state: Dict[str, Any], orbitals: Dict[str, Any
             'nelecas': orbitals.get('nelecas'),
             'active_column_range': [ncore, ncore + ncas - 1],
             'reference': str(orbitals.get('reference') or 'restricted'),
-            'source_converged': bool(orbitals.get('converged')),
+            'source_solver_converged': solver_converged,
+            'source_converged': solver_converged and spin_state.get('status') != 'mismatch',
+            'source_spin_state': spin_state,
             'molecular_basis_signature': dict(orbitals.get('molecular_basis_signature') or {}),
             'molecule': orbitals.get('molecule'),
             'frozen_orbital_indices': list(orbitals.get('frozen_orbital_indices') or []),
@@ -300,23 +307,17 @@ def write_result_artifacts(state: Dict[str, Any], task_spec: Any, results: Dict[
     dmet_arrays = results.get('_transient_dmet_arrays')
     molecular_md_arrays = results.get('_transient_molecular_md_arrays')
     provider_logs = results.get('_transient_provider_logs')
+    # Solver state and binary arrays are never part of a public JSON result.
+    # Named writers below persist the supported evidence as separate artifacts.
     full_results = externalize_orbital_guesses({
-        key: value for key, value in results.items()
-        if key not in (
-            '_transient_ccsd_labels',
-            '_transient_dmrg_arrays',
-            '_transient_casscf_orbitals',
-            '_transient_dmet_arrays',
-            '_transient_molecular_md_arrays',
-            '_transient_provider_logs',
-        )
+        key: value for key, value in results.items() if not key.startswith('_transient_')
     }, get_run_dir(state) / 'arrays')
     for reference in array_references(full_results):
         register_artifact_reference(state, reference)
     if ccsd_labels is not None:
         from .ccsd_labels import write_ccsd_labels
         full_results['ccsd_labels'] = write_ccsd_labels(state, ccsd_labels)
-    one_particle_state = full_results.pop('_transient_one_particle_state', None)
+    one_particle_state = results.get('_transient_one_particle_state')
     one_particle_state_summary_payload = one_particle_state_summary(one_particle_state)
     if one_particle_state_summary_payload:
         full_results['one_particle_state'] = one_particle_state_summary_payload
@@ -754,7 +755,7 @@ def write_result_artifacts(state: Dict[str, Any], task_spec: Any, results: Dict[
             )
         if isinstance(casscf_orbitals, dict) and casscf_orbitals:
             try:
-                _write_casscf_orbital_restart(state, casscf_orbitals)
+                _write_casscf_orbital_restart(state, casscf_orbitals, spin_state=full_results.get('spin_state'))
             except Exception as exc:  # Keep the completed energy; the restart is optional evidence.
                 _record_artifact_failure(state, full_results, 'casscf_orbital_manifest', exc)
         post_cas_results = full_results.get('post_cas_results') if isinstance(full_results.get('post_cas_results'), dict) else {}

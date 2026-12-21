@@ -14,8 +14,10 @@ handle.
 
 - Execution state and scientific task status, separately: a finished worker
   can still have a failed or unconverged TaskReport.
-- Elapsed time, report availability, the saved task energy if reported, and
-  failure messages. No final energy is inferred from an intermediate sweep.
+- Elapsed time, report availability, the saved method and energy, and failure
+  messages. The monitor prefers the final energy and method after a correction.
+- Task and solver convergence, spin assessment, runtime integrity and post-CAS
+  correction status when recorded.
 - For Block2, the last observed sweep index, bond dimension, energy change and
   discarded weight, read from the text log.
 - Recent excerpts of text logs with their modification times.
