@@ -18,7 +18,7 @@ pyscf-agent-configure verify-install
 To install a downloaded wheel instead of the PyPI release:
 
 ```bash
-python -m pip install dist/pyscf_agent-0.3.1rc6-py3-none-any.whl
+python -m pip install dist/pyscf_agent-0.3.1rc7-py3-none-any.whl
 ```
 
 `python3 --version` must report 3.10 or newer. The `python3` of the macOS
@@ -61,7 +61,7 @@ python3.12 -m venv ~/.venvs/pyscf-agent
 source ~/.venvs/pyscf-agent/bin/activate
 python -m pip install --no-deps \
   -r distribution/offline/requirements-linux-x86_64-py312.lock
-python -m pip install --no-deps dist/pyscf_agent-0.3.1rc6-py3-none-any.whl
+python -m pip install --no-deps dist/pyscf_agent-0.3.1rc7-py3-none-any.whl
 python -m pip check
 ```
 

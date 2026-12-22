@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 import math
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from .active_space_tables import (
     active_space_audit_table as active_space_audit_table,
@@ -526,9 +526,27 @@ def _unique_projection_mapping(projection: Any) -> List[Tuple[int, int, float]]:
     ]
 
 
+def _target_orbital_weights(mol: Any, orbitals: Any, targets: Sequence[str], minimal_basis: str) -> Any:
+    """Return how much of each orbital lies in the space of the target minimal AOs."""
+
+    import numpy as np  # pylint: disable=import-outside-toplevel
+    from pyscf import gto  # pylint: disable=import-outside-toplevel
+
+    minimal = mol.copy()
+    minimal.atom = mol._atom
+    minimal.unit = 'B'
+    minimal.symmetry = False
+    minimal.basis = minimal_basis
+    minimal.build(False, False)
+    target_aos = minimal.search_ao_label(list(targets))
+    metric = minimal.intor_symmetric('int1e_ovlp')[np.ix_(target_aos, target_aos)]
+    cross = gto.intor_cross('int1e_ovlp', minimal, mol)[target_aos] @ orbitals
+    return np.einsum('ai,ai->i', cross, np.linalg.solve(metric, cross))
+
+
 def _compact_chemical_avas_projection(
     avas_mo: Any,
-    projection: Any,
+    target_weights: Any,
     *,
     ncas: int,
     nelecas: Any,
@@ -536,7 +554,7 @@ def _compact_chemical_avas_projection(
     target_summary: Optional[Dict[str, Any]],
     spin: int,
 ) -> Tuple[Any, int, Any, int, Dict[str, Any]]:
-    """Remove weak occupied/virtual AVAS split partners above the target AO rank."""
+    """Remove the occupied/virtual AVAS split partners with the least target-AO weight."""
 
     import numpy as np  # pylint: disable=import-outside-toplevel
 
@@ -586,8 +604,8 @@ def _compact_chemical_avas_projection(
         metadata['reason'] = 'The requested compact target is incompatible with the AVAS occupied/virtual partition.'
         return avas_mo, ncas, nelecas, active_column_start, metadata
 
-    weights = np.abs(np.asarray(projection, dtype=float)) ** 2
-    active_scores = np.max(weights, axis=0) if weights.size else np.zeros(int(ncas))
+    # Rounding keeps the order of symmetry-equivalent partners independent of noise.
+    active_scores = np.round(np.asarray(target_weights, dtype=float), 8)
     occupied_pool = list(range(occupied_active))
     virtual_pool = list(range(occupied_active, int(ncas)))
     removed_occupied = sorted(occupied_pool, key=lambda index: (active_scores[index], index))[:occupied_removals]
@@ -683,23 +701,6 @@ def _spin_adapted_projection_reference(mf: Any, mol: Any) -> Tuple[Any, Dict[str
     except Exception as exc:  # pragma: no cover - depends on PySCF reference details
         metadata['reason'] = str(exc)
         return None, metadata
-
-
-UNO_FRACTIONAL_OCCUPATION_TOLERANCE = 1e-3
-
-
-def _fractional_uno_reference(projection_reference: Optional[Mapping[str, Any]]) -> bool:
-    """Whether a UNO projection reference carries genuinely fractional occupations."""
-
-    if not isinstance(projection_reference, Mapping):
-        return False
-    if projection_reference.get('source') != 'uhf_spin_summed_uno_projection_reference':
-        return False
-    occupations = projection_reference.get('natural_occupations') or []
-    return any(
-        min(abs(float(value) - level) for level in (0.0, 1.0, 2.0)) > UNO_FRACTIONAL_OCCUPATION_TOLERANCE
-        for value in occupations
-    )
 
 
 def _uno_candidate(
@@ -844,23 +845,12 @@ def _avas_candidate(
             else ncore
         )
         active_columns = avas_mo[:, active_column_start:active_column_start + ncas]
-        # Score split partners in the orbital basis AVAS projected from when
-        # that basis is a broken-symmetry UNO set.  The alpha canonical
-        # orbitals of such a UHF are localized, so a delocalized pi natural
-        # orbital spreads over several of them and would look like a weak
-        # partner, while a nearly doubly occupied sigma orbital would be kept.
-        # Without symmetry breaking the occupied UNOs are degenerate and their
-        # orientation is arbitrary, so the canonical orbitals remain the basis.
-        compaction_basis = (
-            avas_mo_reference
-            if _fractional_uno_reference(projection_reference)
-            else canonical_mo
-        )
-        compaction_projection = compaction_basis.T.dot(overlap).dot(active_columns)
         avas_mo, ncas, nelecas_value, active_column_start, projection_compaction = (
             _compact_chemical_avas_projection(
                 avas_mo,
-                compaction_projection,
+                _target_orbital_weights(
+                    mol, active_columns, resolved_targets, str(active_space.avas_minimal_basis or 'minao'),
+                ),
                 ncas=ncas,
                 nelecas=nelecas_value,
                 active_column_start=active_column_start,

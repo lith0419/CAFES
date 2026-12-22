@@ -17,7 +17,7 @@ from .application import (
     get_study_application_service,
 )
 from .llm_planner import PlannerDraftError, build_study_spec_from_goal_with_evidence, save_planner_diagnostic
-from .normalization import normalize_system_type, solver_contract
+from .normalization import normalize_study_mode, normalize_system_type, solver_contract
 from .costing import CostApprovalRequired
 from .execution_receipts import StudyExecutionInterrupted, StudyExecutionBusy
 from .gates.review_actions import StudyReviewActionError
@@ -849,6 +849,9 @@ def handle_study_llm_draft_request(request_body: bytes) -> JsonResponse:
         llm_result = build_study_spec_from_goal_with_evidence(str(goal or ''), seed_spec=seed_spec)
         adaptive_options = _adaptive_options_from_payload(payload)
         draft_spec = _inherit_seed_model_context(llm_result.get('study_spec') or {}, seed_spec)
+        if (not draft_spec.get('study_mode') and payload.get('study_mode')
+                and normalize_system_type(draft_spec.get('system_type')) == 'molecular'):
+            draft_spec['study_mode'] = payload['study_mode']
         # The planner returns a complete StudySpec. Transport adapters must not
         # reinterpret free text or rebuild it from an older seed.
         study_spec = StudySpec.from_dict(draft_spec).to_dict()
@@ -856,9 +859,16 @@ def handle_study_llm_draft_request(request_body: bytes) -> JsonResponse:
         if _requires_model_solver_choice(study_spec, seed_spec):
             return _model_solver_choice_response(study_spec, wiki_evidence)
         try:
-            plan_result = get_study_application_service().prepare_plan(study_spec)
-            plan = plan_result.plan
-            validation_issues = list(plan_result.validation_issues)
+            service = get_study_application_service()
+            if (normalize_study_mode(study_spec.get('study_mode')) == 'adaptive'
+                    and normalize_system_type(study_spec.get('system_type')) == 'molecular'):
+                # Method settings such as a total-spin target belong to the
+                # routed calculations, so check the plan that will run first.
+                plan = service.build_adaptive_plan(study_spec, options=adaptive_options)['initial_scan_plan']
+            else:
+                plan_result = service.prepare_plan(study_spec)
+                plan = plan_result.plan.to_dict()
+                validation_issues = list(plan_result.validation_issues)
         except StudyApplicationValidationError as validation_exc:
             validation_issues = list(validation_exc.issues)
             active_space_review = _direct_casscf_preparation_response(
@@ -892,7 +902,7 @@ def handle_study_llm_draft_request(request_body: bytes) -> JsonResponse:
         return _handle_error(exc)
     return _json_response(HTTPStatus.OK, {
         'study_spec': study_spec,
-        'plan': plan.to_dict(),
+        'plan': plan,
         'validation_issues': issue_dicts(validation_issues),
         'wiki_evidence': _public_wiki_evidence(wiki_evidence),
     })

@@ -49,11 +49,11 @@ about 450 MB), which is slow when a whole room downloads at once.
 1. Get the workshop folder together with the examples it uses:
 
    ```bash
-   git clone --branch v0.3.1rc6 --depth 1 https://github.com/lith0419/CAFES.git
+   git clone --branch v0.3.1rc7 --depth 1 https://github.com/lith0419/CAFES.git
    cd CAFES
    ```
 
-   (or download and unpack the source snapshot of the 0.3.1rc6 release).
+   (or download and unpack the source snapshot of the 0.3.1rc7 release).
 
 2. Install CAFES and JupyterLab with pip into a virtual environment:
 
@@ -102,20 +102,13 @@ its address, your username and the CAFES installation there. The steps are in th
 repository under
 [Remote and Slurm execution](https://github.com/lith0419/CAFES/blob/main/docs/guides/remote-execution.md#ssh-to-slurm).
 
-## Known issues (CAFES 0.3.1)
+## Known issues
 
-* **N₂ beyond 2.2 Å (fixed in 0.3.1).** CAFES 0.3.0 and earlier projected
+* **N₂ beyond 2.2 Å (only CAFES 0.3.0 and earlier).** These versions projected
   continued CASSCF orbitals in real space between geometries, which made the
-  2.4 Å point converge to a wrong local solution. In 0.3.1, CAS energies of
-  the adaptive N₂ Study match cold-start PySCF CASSCF up to 2.6 Å. Do not
-  extend the grid beyond 2.2 Å with CAFES 0.3.0.
-* **Mirror-equivalent H₂O points.** In notebook 03, geometries related by
-  r₁ ↔ r₂ should have identical energies, but in one or two of the ten pairs the CASSCF
-  energies differ by up to about 1.4 mHa (about 2.5 mHa after NEVPT2). The fifth
-  active orbital is O 2s on one side and the O 2pₓ lone pair on the other; both
-  calculations converge. Part 3 of the notebook lets students find this
-  themselves. Which pairs differ depends on the
-  computer: 1.9/2.4 Å in our macOS runs, also 1.5/1.9 Å in a Linux run.
+  2.4 Å point converge to a wrong local solution. Do not extend the grid beyond
+  2.2 Å with them. In later versions, CAS energies of the adaptive N₂ Study
+  match cold-start PySCF CASSCF up to 2.6 Å.
 
 ## Regenerating the executed copies
 

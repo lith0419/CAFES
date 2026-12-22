@@ -649,6 +649,28 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
         self.assertEqual([site['U'] for site in last_sites], [4, 16, 4, 16])
 
 
+    def test_adaptive_draft_is_checked_as_the_initial_scan_that_runs_first(self):
+        # The spin target applies to the CASSCF cases chosen after the scan.
+        draft = {
+            'name': 'n2', 'objective': 'Stretch N2', 'system_type': 'molecular',
+            'base_task': {'atom': 'N 0 0 0; N 0 0 $bond', 'basis': 'sto-3g', 'method': 'hf',
+                          'solver': {'name': 'fci', 'options': {'total_spin': 0}}},
+            'sweep': {'bond': [1.1, 2.0]}, 'observables': ['energy'],
+        }
+        with unittest.mock.patch(
+            'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
+            return_value={'study_spec': draft, 'wiki_evidence': {'pages': []}},
+        ):
+            status, _headers, body = handle_study_llm_draft_request(json_dumps({
+                'goal': 'stretch N2 as a singlet', 'study_mode': 'adaptive', 'adaptive': {},
+            }))
+        payload = json_loads(body)
+        self.assertEqual(status.value, 200, body)
+        self.assertEqual(payload.get('validation_issues'), [])
+        self.assertEqual(len(payload['plan']['cases']), 2)
+        self.assertEqual(payload['study_spec']['study_mode'], 'adaptive')
+        self.assertEqual(payload['study_spec']['base_task']['solver']['options'], {'total_spin': 0})
+
     def test_invalid_resolved_site_group_preserves_the_draft_for_review(self):
         # A reference may look scalar in the template but resolve to a group.
         # Validate its value in the shared operation engine after substitution.

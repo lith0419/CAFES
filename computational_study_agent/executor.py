@@ -21,6 +21,7 @@ from pyscf_agent.executors import (
     ExecutorContractError,
     JobConflictError,
     SubmissionIncompleteError,
+    SubmissionRejectedError,
     TaskExecutor,
     get_local_executor,
 )
@@ -852,8 +853,8 @@ def _execute_contexts(plan, executor, contexts, study_work_dir, state, *, locale
                     try:
                         handle = executor.submit_task(task.request, channel=task.channel, locale=task.locale,
                                                       work_dir=task.work_dir, run_id=task.run_id, **kwargs)
-                    except (ValueError, TypeError, JobConflictError) as exc:
-                        # The local executor checks these before starting a process.
+                    except (ValueError, TypeError, JobConflictError, SubmissionRejectedError) as exc:
+                        # The local executor raises these only when no process was started.
                         raise SubmissionIncompleteError(
                             str(exc), unsubmitted=[item.task_id for item in tasks[index:]],
                         ) from exc

@@ -10,7 +10,7 @@ class ExecutorContractError(RuntimeError):
 
 
 class SubmissionRejectedError(ExecutorContractError):
-    """The scheduler refused a submission, so no job exists."""
+    """The scheduler refused a submission or the worker did not start, so no job exists."""
 
 
 class SubmissionIncompleteError(ExecutorContractError):

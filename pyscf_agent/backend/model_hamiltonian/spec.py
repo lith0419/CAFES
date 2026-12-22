@@ -253,7 +253,19 @@ def _boundary_error(spec: Dict[str, Any], representation: str) -> Optional[str]:
     return None
 
 
+def _with_defaults(parent: Dict[str, Any], name: str, defaults: Dict[str, Any]) -> None:
+    """Complete an object that is absent or partial.
+
+    Anything else that was written there stays, so that validation reports it.
+    """
+    section = parent.setdefault(name, {})
+    if isinstance(section, dict):
+        for key, value in defaults.items():
+            section.setdefault(key, value)
+
+
 def normalize_model_spec(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
+    """Fill in omitted settings. A value that was given is never replaced."""
     spec = copy.deepcopy(raw_spec)
     type_model_fields(spec)
     spec.setdefault('schema', MODEL_HAMILTONIAN_SCHEMA)
@@ -264,7 +276,7 @@ def normalize_model_spec(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
     spec.setdefault('energy_unit', 'a.u.')
     if 'nelec' in spec and isinstance(spec['nelec'], tuple):
         spec['nelec'] = list(spec['nelec'])
-    for site in spec.get('sites') or []:
+    for site in spec['sites'] if isinstance(spec.get('sites'), list) else []:
         if isinstance(site, dict) and isinstance(site.get('cell_index'), tuple):
             site['cell_index'] = list(site['cell_index'])
     if representation == 'finite_cluster':
@@ -279,29 +291,15 @@ def normalize_model_spec(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
     if representation == 'bloch':
         dimension = _dimension_value(spec.setdefault('dimension', 1))
         spec.setdefault('boundary', 'periodic')
-        occupation = spec.get('occupation') if isinstance(spec.get('occupation'), dict) else {}
-        occupation.setdefault('mode', 'filling')
-        occupation.setdefault('electrons_per_cell', float(len(spec.get('sites') or [])))
-        occupation.setdefault('spin_degeneracy', 2)
-        spec['occupation'] = occupation
-
-        reciprocal_space = (
-            spec.get('reciprocal_space')
-            if isinstance(spec.get('reciprocal_space'), dict)
-            else {}
-        )
-        reciprocal_space.setdefault('kmesh', [100] if dimension == 1 else [30, 30])
-        reciprocal_space.setdefault('scheme', 'gamma_centered')
-        reciprocal_space.setdefault('shift', [0.0] * dimension)
-        path = reciprocal_space.get('path') if isinstance(reciprocal_space.get('path'), dict) else {}
-        path.setdefault('mode', 'automatic')
-        path.setdefault('points_per_segment', 80)
-        reciprocal_space['path'] = path
-        dos = reciprocal_space.get('dos') if isinstance(reciprocal_space.get('dos'), dict) else {}
-        dos.setdefault('points', 401)
-        dos.setdefault('sigma', None)
-        reciprocal_space['dos'] = dos
-        spec['reciprocal_space'] = reciprocal_space
+        # The number of electrons has no default: like nelec of a cluster, it is part of the model.
+        _with_defaults(spec, 'occupation', {'mode': 'filling', 'spin_degeneracy': 2})
+        _with_defaults(spec, 'reciprocal_space', {
+            'kmesh': [100] if dimension == 1 else [30, 30], 'scheme': 'gamma_centered', 'shift': [0.0] * dimension,
+        })
+        reciprocal_space = spec['reciprocal_space']
+        if isinstance(reciprocal_space, dict):
+            _with_defaults(reciprocal_space, 'path', {'mode': 'automatic', 'points_per_segment': 80})
+            _with_defaults(reciprocal_space, 'dos', {'points': 401, 'sigma': None})
     return ensure_model_spec_graph(spec)
 
 
@@ -384,7 +382,9 @@ def _validate_bloch_spec(spec: Dict[str, Any], sites: List[Any], errors: List[st
             errors.append('occupation.mode must be filling')
         electrons = occupation.get('electrons_per_cell')
         capacity = 2.0 * len(sites)
-        if not _all_numbers([electrons]) or electrons < 0 or electrons > capacity + 1e-12:
+        if electrons is None and 'electrons_per_cell' not in occupation:
+            errors.append('occupation.electrons_per_cell is required')
+        elif not _all_numbers([electrons]) or electrons < 0 or electrons > capacity + 1e-12:
             errors.append('occupation.electrons_per_cell must be between 0 and {0:g}'.format(capacity))
         if occupation.get('spin_degeneracy', 2) != 2:
             errors.append('occupation.spin_degeneracy must be 2 for the current tight-binding solver')

@@ -683,6 +683,34 @@ def _supports_plot_groups(rows: Sequence[Dict[str, Any]], x: str, y: str, group:
     return len(groups) >= 2 and all(len(xs) >= 2 for xs in groups.values())
 
 
+def _mixed_method_column(
+    rows: Sequence[Dict[str, Any]], y: str, case_variables: Sequence[str], group: Optional[str],
+) -> Optional[str]:
+    """Return the column that tells apart methods chosen case by case, if y mixes them.
+
+    Results of different methods are not points of one curve. A method that is
+    itself a study variable, or is fixed within every group, already has its
+    own series.
+    """
+    plotted = [row for row in rows if _parse_numeric_value(row.get(y))[0] is not None]
+    for column in ('method', 'solver'):
+        if column in case_variables or len({_string_key(row.get(column)) for row in plotted}) < 2:
+            continue
+        by_group: Dict[str, set] = {}
+        for row in plotted:
+            by_group.setdefault(_string_key(row.get(group)) if group else '', set()).add(_string_key(row.get(column)))
+        return column if any(len(methods) > 1 for methods in by_group.values()) else None
+    return None
+
+
+def _series_share_x(rows: Sequence[Dict[str, Any]], x: str, y: str, group: str) -> bool:
+    series: Dict[str, set] = {}
+    for row in rows:
+        if _parse_numeric_value(row.get(y))[0] is not None:
+            series.setdefault(_string_key(row.get(group)), set()).add(_parse_numeric_value(row.get(x))[0])
+    return len({frozenset(values) for values in series.values()}) == 1
+
+
 def suggest_plot_specs(report: Any, *, max_specs: int = 4) -> List[Dict[str, Any]]:
     context = PostprocessContext.from_report(report)
     rows = context.comparison_table
@@ -773,6 +801,12 @@ def suggest_plot_specs(report: Any, *, max_specs: int = 4) -> List[Dict[str, Any
             # ordering of a multi-coordinate design is ambiguous. Do not invent
             # a path by connecting unrelated points in sorted-x order.
             tool = 'scatter_plot' if len(varying_case_variables) > 1 and group_column is None else 'line_plot'
+            method_column = _mixed_method_column(rows, y_column, case_variable_columns, group_column)
+            if method_column is not None:
+                group_column = method_column
+                if tool == 'line_plot' and (len(varying_case_variables) > 1
+                                            or not _series_share_x(rows, x_column, y_column, method_column)):
+                    tool = 'scatter_plot'
             specs.append(_normalized_plot_spec(context, {
                 'tool': tool,
                 'x': x_column,
@@ -798,14 +832,26 @@ def _load_matplotlib():
         import matplotlib  # pylint: disable=import-outside-toplevel
     except ImportError as exc:
         raise RuntimeError('matplotlib is required for study postprocessing plots') from exc
-    matplotlib.use('Agg', force=True)
-    import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
-    from matplotlib.ticker import AutoMinorLocator  # pylint: disable=import-outside-toplevel
-    return plt, AutoMinorLocator
+    return matplotlib
+
+
+def _new_figure(figure_size: Sequence[float]) -> Tuple[Any, Any]:
+    """Create a figure that is only written to a file.
+
+    It has its own canvas and is unknown to pyplot, so plotting works without a
+    display and leaves the caller's backend and open figures (a notebook) alone.
+    """
+    from matplotlib.backends.backend_agg import FigureCanvasAgg  # pylint: disable=import-outside-toplevel
+    from matplotlib.figure import Figure  # pylint: disable=import-outside-toplevel
+
+    fig = Figure(figsize=(float(figure_size[0]), float(figure_size[1])), facecolor='white')
+    FigureCanvasAgg(fig)
+    return fig, fig.subplots()
 
 
 def _apply_classic_style(ax: Any, *, xlabel: str, ylabel: str, title: str = '') -> None:
-    _plt, AutoMinorLocator = _load_matplotlib()
+    from matplotlib.ticker import AutoMinorLocator  # pylint: disable=import-outside-toplevel
+
     ax.set_facecolor('white')
     for spine in ax.spines.values():
         spine.set_linewidth(4.0)
@@ -977,7 +1023,7 @@ def _plot_heatmap(
     *,
     artifact_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    plt, _AutoMinorLocator = _load_matplotlib()
+    matplotlib = _load_matplotlib()
     try:
         import numpy as np  # pylint: disable=import-outside-toplevel
         from matplotlib.colors import Normalize, TwoSlopeNorm, ListedColormap  # pylint: disable=import-outside-toplevel
@@ -1020,7 +1066,7 @@ def _plot_heatmap(
             finite_values = np.asarray(cell_values)
     center = float(spec.get('center', 0.0))
     lower, upper = float(np.min(finite_values)), float(np.max(finite_values))
-    base_cmap = plt.get_cmap(spec.get('colormap') or 'RdBu_r')
+    base_cmap = matplotlib.colormaps.get_cmap(spec.get('colormap') or 'RdBu_r')
     constant_center = lower == upper == center
     if constant_center:
         # A neutral constant field has no signed range; label only its value.
@@ -1039,7 +1085,7 @@ def _plot_heatmap(
     cmap = cmap.with_extremes(bad='#e5e7eb')
 
     figure_size = spec.get('figure_size') or DEFAULT_HEATMAP_SIZE
-    fig, ax = plt.subplots(figsize=(float(figure_size[0]), float(figure_size[1])), facecolor='white')
+    fig, ax = _new_figure(figure_size)
     def cell_edges(values):
         # Adaptive grids are nonuniform: preserve physical parameter distances.
         values = np.asarray(values, dtype=float)
@@ -1087,7 +1133,6 @@ def _plot_heatmap(
     _apply_colorbar_style(colorbar)
     _apply_classic_style(ax, xlabel=spec['xlabel'], ylabel=spec['ylabel'], title=spec.get('title') or '')
     _save_styled_figure(fig, spec, output_path)
-    plt.close(fig)
     return _artifact_ref(
         output_path,
         kind='postprocess-plot',
@@ -1104,12 +1149,12 @@ def _plot_rows(
     *,
     artifact_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    plt, _AutoMinorLocator = _load_matplotlib()
+    _load_matplotlib()
     if spec['tool'] == 'heatmap':
         return _plot_heatmap(rows, spec, output_path, artifact_root=artifact_root)
 
     figure_size = spec.get('figure_size') or DEFAULT_FIGURE_SIZE
-    fig, ax = plt.subplots(figsize=(float(figure_size[0]), float(figure_size[1])), facecolor='white')
+    fig, ax = _new_figure(figure_size)
     tool = spec['tool']
     group_column = spec.get('group')
     grouped: Dict[str, List[Tuple[float, float]]] = {}
@@ -1127,7 +1172,10 @@ def _plot_rows(
         raise ValueError('No numeric rows are available for {0} vs {1}'.format(spec['y'], spec['x']))
 
     marker_cycle = ['D', 'o', 's', '^', 'v', 'P', 'X']
-    color_cycle = ['black', '#444444', '#777777', '#111111', '#999999']
+    color_cycle = (
+        ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2']
+        if len(grouped) > 1 else ['black']
+    )
     for index, (group, values) in enumerate(grouped.items()):
         if spec.get('sort_by_x', True):
             values = sorted(values, key=lambda item: item[0])
@@ -1180,7 +1228,6 @@ def _plot_rows(
             text.set_fontweight('bold')
     _apply_classic_style(ax, xlabel=spec['xlabel'], ylabel=spec['ylabel'], title=spec.get('title') or '')
     _save_styled_figure(fig, spec, output_path)
-    plt.close(fig)
     return _artifact_ref(
         output_path,
         kind='postprocess-plot',

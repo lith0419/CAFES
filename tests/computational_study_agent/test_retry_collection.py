@@ -12,7 +12,7 @@ from computational_study_agent.application.service import StudyApplicationServic
 from computational_study_agent.execution_receipts import StudyExecutionInterrupted
 from computational_study_agent.schema import StudyReport
 from computational_study_agent.web_api import handle_study_execution_collect_request
-from pyscf_agent.executors import SubmissionIncompleteError
+from pyscf_agent.executors import LocalProcessExecutor, SubmissionIncompleteError
 from tests.computational_study_agent.support import hubbard_dimer_spec
 from tests.computational_study_agent.test_batch_execution import _plan, _RecoverableBatchExecutor
 
@@ -439,6 +439,16 @@ class RetryCollectionTests(unittest.TestCase):
             self.assertEqual(report['adaptive']['execution_pending_plan_kind'], 'recovery')
             self.assertIsNone(report['adaptive']['recovery_report'])
             self.assertEqual(report['adaptive']['refined_report']['cases'][0]['attempt_count'], 1)
+
+    def test_study_continues_after_the_local_worker_could_not_start(self):
+        plan = plan_for_service()
+        with tempfile.TemporaryDirectory() as root:
+            broken = StudyApplicationService(task_executor=LocalProcessExecutor(python_executable='/missing/python'))
+            with self.assertRaisesRegex(ValueError, 'Could not start local worker'):
+                broken.run_study(plan, work_dir=root)
+            repaired = StudyApplicationService(task_executor=LocalProcessExecutor())
+            report = repaired.run_study(plan, work_dir=root, resume=True)
+            self.assertEqual(report.status, 'succeeded')
 
     def test_partial_submission_keeps_accepted_jobs_and_frees_refused_cases(self):
         for refused_outcome in ('unsubmitted', 'unknown'):

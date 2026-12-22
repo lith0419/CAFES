@@ -319,7 +319,6 @@ class GridRefinementTests(unittest.TestCase):
 
     def test_plot_export_retains_origin_and_nonuniform_coordinates(self):
         import numpy as np
-        import matplotlib.pyplot as plt
         from computational_study_agent import postprocessing as pp
         rows = [{'case_id': str(index), 'x': x, 'y': y, 'energy': x+y,
                  'grid_origin': 'seed' if x in (0,4) else 'refined', 'grid_round': 0}
@@ -331,12 +330,12 @@ class GridRefinementTests(unittest.TestCase):
         self.assertEqual([r['grid_origin'] for r in payload['rows']], [r['grid_origin'] for r in rows])
         self.assertNotIn('grid_round', context.view()['numeric_columns'])
         figures = []
-        original = plt.subplots
+        original = pp._new_figure
         def capture(*args, **kwargs):
             value = original(*args, **kwargs)
             figures.append(value)
             return value
-        with tempfile.TemporaryDirectory() as tmp, patch.object(plt, 'subplots', side_effect=capture):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pp, '_new_figure', side_effect=capture):
             pp.run_plot_spec(context, spec={ 'tool':'heatmap','x':'x','y':'y','color':'energy'}, output_dir=Path(tmp))
         ax = figures[0][1]
         np.testing.assert_allclose(ax.collections[0].get_coordinates()[0,:,0], [-.5,.5,2.5,5.5])

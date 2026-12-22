@@ -19,7 +19,7 @@ from typing import Any, Dict, Optional
 from pyscf_agent.identifiers import make_run_id, validate_run_id
 from pyscf_agent.paths import resolve_work_dir
 from ..contracts import TaskReport
-from .base import ExecutorContractError, JobNotFoundError, JobNotReadyError
+from .base import ExecutorContractError, JobNotFoundError, JobNotReadyError, SubmissionRejectedError
 from .contracts import JobHandle, JobState, JobStatus
 from .job_paths import claim_runs, release_runs
 from .local import (
@@ -132,11 +132,13 @@ class LocalProcessExecutor(LocalExecutor):
                 updated_at=submitted_at,
                 message='Accepted by the local process executor.',
             ))
-        except BaseException:
+        except BaseException as exc:
             # No worker exists yet, so the same run can be submitted again.
             for path in (request_path, run_dir / JOB_STATE_FILENAME):
                 path.unlink(missing_ok=True)
             release_runs([run_dir])
+            if isinstance(exc, OSError):
+                raise SubmissionRejectedError('Could not prepare the local job: {0}'.format(exc)) from exc
             raise
         stdout_path = run_dir / LOCAL_PROCESS_STDOUT_FILENAME
         stderr_path = run_dir / LOCAL_PROCESS_STDERR_FILENAME
@@ -159,11 +161,12 @@ class LocalProcessExecutor(LocalExecutor):
                 )
         except OSError as exc:
             failed_at = _utc_timestamp()
+            message = 'Could not start local worker: {0}'.format(exc)
             self._write_status(JobStatus(
                 handle=handle, state=JobState.FAILED, updated_at=failed_at,
-                completed_at=failed_at, message='Could not start local worker: {0}'.format(exc),
+                completed_at=failed_at, message=message,
             ))
-            raise
+            raise SubmissionRejectedError(message) from exc
         with self._process_lock:
             self._processes[self._job_dir(handle)] = process
         return handle

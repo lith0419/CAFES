@@ -321,6 +321,16 @@ def write_result_artifacts(state: Dict[str, Any], task_spec: Any, results: Dict[
     one_particle_state_summary_payload = one_particle_state_summary(one_particle_state)
     if one_particle_state_summary_payload:
         full_results['one_particle_state'] = one_particle_state_summary_payload
+    cas_result = full_results.get('cas_result')
+    optimization = cas_result.get('orbital_optimization') if isinstance(cas_result, dict) else None
+    stability = (optimization or {}).get('stability') or {}
+    if stability.get('status') == 'saddle_point':
+        state.setdefault('warnings', []).append({
+            'stage': 'execution',
+            'code': 'casscf_saddle_point',
+            'message': 'CASSCF converged to a saddle point (lowest Hessian eigenvalue {0:.2e}) and no lower '
+                       'solution was reached. Try another starting active space.'.format(stability['lowest_eigenvalue']),
+        })
     raw_scf_output = full_results.get('raw_scf_output', '')
     analysis_text = full_results.get('analysis_text', '')
     raw_stdout = full_results.get('raw_stdout', _compose_raw_stdout(

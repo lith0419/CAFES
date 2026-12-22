@@ -101,14 +101,9 @@ class ActiveSpaceAuditTests(unittest.TestCase):
 
     def test_chemical_avas_projection_compacts_weak_split_partners(self):
         avas_mo = np.eye(6)
-        projection = np.zeros((6, 3))
-        projection[1, 0] = np.sqrt(0.10)
-        projection[2, 1] = np.sqrt(0.90)
-        projection[3, 2] = np.sqrt(0.80)
-
         compact_mo, ncas, nelecas, active_start, metadata = _compact_chemical_avas_projection(
             avas_mo,
-            projection,
+            [0.10, 0.90, 0.80],
             ncas=3,
             nelecas=4,
             active_column_start=1,

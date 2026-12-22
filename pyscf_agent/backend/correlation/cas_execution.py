@@ -534,6 +534,10 @@ def run_cas_method(
         'continuation_policy': getattr(orbital_processing, 'continuation_policy', 'project_all'),
         'frozen_reference': ('target_scf' if getattr(orbital_processing, 'continuation_policy', 'project_all')
                              == 'target_scf_core' else 'initial_casscf_orbitals'),
+        'stability': {
+            'status': 'not_evaluated',
+            'reason': 'Only restricted, state-specific CASSCF with the FCI solver is checked.',
+        },
     }
 
     if normalized_solver == 'block2_dmrg':
@@ -932,6 +936,10 @@ def run_cas_method(
         from .casscf_space import run_casscf_kernel
         kernel_result, integral_space = run_casscf_kernel(mc, mo_coeff)
         orbital_optimization['integral_space'] = integral_space
+        if requested_nroots == 1:
+            from .casscf_stability import follow_casscf_instabilities
+            orbital_optimization['stability'] = follow_casscf_instabilities(mc)
+            kernel_result = mc.e_tot
     else:
         kernel_result = mc.kernel(mo_coeff)
     if isinstance(kernel_result, tuple):

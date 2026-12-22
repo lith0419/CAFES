@@ -1,12 +1,13 @@
 """Orbital-only CASSCF continuation with the PySCF FCI solver.
 
-Symmetric H2O stretching in cc-pVDZ with CAS(6e,5o) has two C2v CASSCF minima
-near 2.1 R_e: one with the out-of-plane lone pair 1b1 active, one with O 2s
-(2a1) active. Starting from RHF MOs 2-6 gives the 1b1 solution; continuing the
-2a1 solution from a neighbouring geometry must stay on it.
+Symmetric H2O stretching in cc-pVDZ with CAS(6e,5o) has two stationary CASSCF
+points near 2.1 R_e: a minimum with O 2s (2a1) active and a saddle point with
+the out-of-plane lone pair 1b1 active. RHF MOs 2-6 lead to the saddle point
+first; orbitals continued from a neighbouring geometry start at the minimum.
 """
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +42,10 @@ class CasscfOrbitalContinuationTests(unittest.TestCase):
         lib.num_threads(1)
         cls.source = _cas(_water(2.0), [1, 3, 4, 5, 6])  # 2a1 active, 1b1 inactive
         cls.default_target = _cas(_water(2.1), [2, 3, 4, 5, 6])  # RHF MOs 2-6: 1b1 active
+        with unittest.mock.patch(
+                'pyscf_agent.backend.correlation.casscf_stability.follow_casscf_instabilities',
+                return_value={'status': 'not_evaluated'}):
+            cls.other_space = _cas(_water(2.1), [2, 3, 4, 5, 6])  # stays at the 1b1 saddle point
 
     def _case(self, root, case_id, factor, result, *, retried=False):
         state = {'work_dir': root, 'run_id': case_id, 'execution_status': 'succeeded',
@@ -76,15 +81,17 @@ class CasscfOrbitalContinuationTests(unittest.TestCase):
         self.assertEqual(continued['initial_orbital_guess'], 'orbital_restart_manifest')
         self.assertFalse(continued['orbital_restart']['same_geometry'])
         self.assertEqual(continued['orbital_restart_provenance'], {'source_case_id': 'case-0013'})
-        # The continued 2a1 solution lies about 0.8 mEh below the RHF-started 1b1 one.
-        self.assertLess(continued['energy'], self.default_target['energy'] - 5e-4)
+        self.assertEqual(continued['orbital_optimization']['stability']['followed_saddle_points'], [])
+        self.assertAlmostEqual(continued['energy'], self.default_target['energy'], places=6)
+        # The 1b1 saddle point lies about 0.8 mEh higher.
+        self.assertLess(continued['energy'], self.other_space['energy'] - 5e-4)
         self.assertEqual(self.default_target['initial_orbital_guess'], 'canonical_orbitals')
 
     def test_short_path_detects_a_different_active_space_despite_matching_spin(self):
         with tempfile.TemporaryDirectory() as root:
             # The second attempt converged. Its manifest and coefficients must be read together.
             cases = [self._case(root, 'left', 2.0, self.source, retried=True),
-                     self._case(root, 'right', 2.1, self.default_target)]
+                     self._case(root, 'right', 2.1, self.other_space)]
             rows = [{'case_id': case['case_id'], **case['variables'], 'method': 'casscf',
                      'status': 'succeeded', 'energy': case['task_report']['structured_results']['cas_result']['energy']}
                     for case in cases]

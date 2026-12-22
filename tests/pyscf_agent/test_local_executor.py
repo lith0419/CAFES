@@ -15,6 +15,7 @@ from pyscf_agent.executors import (
     LocalExecutor,
     LocalProcessExecutor,
     SlurmExecutor,
+    SubmissionRejectedError,
     TaskExecutor,
 )
 
@@ -171,13 +172,25 @@ class RunOwnershipTests(unittest.TestCase):
         for first in self.executors:
             try:
                 self.submit(first, first)
-            except OSError:
+            except SubmissionRejectedError:
                 pass  # The worker did not start, but the failed job is on record.
             for second in self.executors:
                 with self.subTest(first=first, second=second), self.assertRaises(JobConflictError):
                     self.submit(second, first)
         with self.assertRaises(JobConflictError):
             self.executors['local'].execute_task('{}', run_id='slurm', work_dir=self.root)
+
+    def test_a_direct_calculation_keeps_its_run(self):
+        runs = []
+        executor = LocalExecutor(request_runner=lambda *_args, run_id, **_kwargs: runs.append(run_id) or {'task_report': {}})
+        executor.execute_task('{}', work_dir=self.root)
+        older = Path(self.root) / 'older-version'
+        older.mkdir()
+        (older / 'workflow-execution-trace.json').write_text('{}', encoding='utf-8')
+        for run_id in (runs[0], older.name):
+            with self.subTest(run_id), self.assertRaises(JobConflictError):
+                executor.execute_task('{}', work_dir=self.root, run_id=run_id)
+        self.assertEqual(len(runs), 1)
 
     def test_a_submission_that_fails_before_starting_can_be_repeated(self):
         for name, module in (('local', 'local'), ('process', 'local'), ('slurm', 'slurm')):

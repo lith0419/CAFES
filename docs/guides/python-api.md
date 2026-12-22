@@ -45,6 +45,15 @@ Otherwise `structured_results.scf_stability` has `status='not_requested'` and
 AO 1-RDM; its audit keeps the UNO occupations and the full `initial_mo_coeff`.
 The candidate still needs active-space approval before CAS runs.
 
+### CASSCF stability
+
+After a restricted, single-state CASSCF with the FCI solver converges, CAFES
+checks the lowest eigenvalue of the orbital-CI Hessian. At a saddle point it
+follows the negative direction and optimizes again, so the reported result is a
+local minimum. `cas_result.orbital_optimization.stability` records the
+eigenvalue and the energies of any saddle points that were left. DMRG,
+state-averaged and unrestricted CASSCF report `not_evaluated`.
+
 ### Density fitting
 
 For an approved restricted or ROHF CASSCF task (FCI or Block2):

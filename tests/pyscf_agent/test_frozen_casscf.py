@@ -83,7 +83,13 @@ class FrozenCASSCFTests(unittest.TestCase):
             self.assertTrue(result['converged'])
             self.assertEqual(result['orbital_optimization']['frozen_orbital_indices'], frozen)
             self.assertEqual(result['orbital_optimization']['integral_space']['working_nmo'], 5)
-            self.assertAlmostEqual(result['energy'], native.e_tot, places=7)
+            # The native optimizer stops at a saddle point here; the FCI route records it and goes on.
+            followed = result['orbital_optimization']['stability'].get('followed_saddle_points') or []
+            self.assertAlmostEqual((followed or [result])[0]['energy'], native.e_tot, places=7)
+            self.assertLessEqual(result['energy'], native.e_tot + 1e-7)
+            if solver == 'fci':
+                np.testing.assert_allclose(
+                    result['_transient_casscf_orbitals']['mo_coeff'][:, frozen], mo[:, frozen], atol=1e-10)
             if solver == 'block2_dmrg':
                 from pyscf_agent.providers.block2 import load_optimized_orbitals
                 final = result['_transient_dmrg_arrays']['optimized_mo_coeff']

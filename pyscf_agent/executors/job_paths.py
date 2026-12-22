@@ -9,7 +9,9 @@ from .base import JobConflictError, JobNotFoundError
 from .contracts import RUN_CLAIM_FILENAME, JobHandle, JobState, JobStatus
 
 # Any of these files shows that a run directory already holds a job.
-JOB_FILENAMES = (RUN_CLAIM_FILENAME, 'job-state.json', 'job-task-report.json', 'task-report.json')
+# Older versions left only the execution trace after a direct calculation.
+JOB_FILENAMES = (RUN_CLAIM_FILENAME, 'job-state.json', 'job-task-report.json', 'task-report.json',
+                 'workflow-execution-trace.json')
 
 
 def collectable_status(status: JobStatus) -> bool:

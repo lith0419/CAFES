@@ -368,6 +368,22 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
             self.assertIn('result-model-bloch-hamiltonian-samples.json', artifact_names)
             self.assertIn('representation=bloch', report['analysis_summary'])
 
+    def test_malformed_bloch_settings_are_rejected_from_a_file_and_inline(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for field, value in (('occupation', 0.5), ('occupation', {'electron_per_cell': 0.5}),
+                                 ('reciprocal_space', [8]), ('reciprocal_space', {'dos': 5})):
+                spec = {**bloch_chain_spec(), field: value}
+                path = Path(tmpdir) / 'model.json'
+                path.write_text(json.dumps(spec), encoding='utf-8')
+                errors = []
+                for source in ({'input_file': str(path)}, {'spec': spec}):
+                    request = json.dumps({'task_type': 'model_hamiltonian', 'solver': 'tight_binding',
+                                          'model_hamiltonian': source})
+                    errors.append(spec_validator(spec_builder(intent_parser(default_state(request))))['validation_errors'])
+                with self.subTest(field=field, value=value):
+                    self.assertTrue(errors[0])
+                    self.assertEqual(errors[0], errors[1])
+
     def test_retry_artifact_filename_omits_attempt_for_first_run(self):
         self.assertEqual(retry_artifact_filename('result-structured', 'json', 0), 'result-structured.json')
         self.assertEqual(retry_artifact_filename('result-structured', 'json', 1), 'result-structured-retry-1.json')

@@ -52,7 +52,7 @@ def cafes_version():
     except PackageNotFoundError:
         return 'source checkout (no installed distribution)'
     from packaging.version import Version
-    if Version(installed) < Version('0.3.1rc6'):
+    if Version(installed) < Version('0.3.1rc7'):
         raise RuntimeError('CAFES {0} is installed; the workshop needs 0.3.1 or newer'.format(installed))
     return installed
 

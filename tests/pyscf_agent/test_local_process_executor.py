@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from pyscf_agent.executors import JobState, LocalProcessExecutor
-from pyscf_agent.executors.base import ExecutorContractError
+from pyscf_agent.executors.base import ExecutorContractError, SubmissionRejectedError
 from pyscf_agent.executors.local_process_control import PROCESS_FILENAME, process_snapshot
 
 
@@ -39,7 +39,7 @@ class LocalProcessExecutorTests(unittest.TestCase):
             raise OSError('executable missing')
         with tempfile.TemporaryDirectory() as root:
             executor = LocalProcessExecutor(popen_factory=fail)
-            with self.assertRaisesRegex(OSError, 'executable missing'):
+            with self.assertRaisesRegex(SubmissionRejectedError, 'executable missing'):
                 executor.submit_task({}, work_dir=root, run_id='spawn-failed')
             import json
             status = json.loads((Path(root) / 'spawn-failed' / 'job-state.json').read_text())
