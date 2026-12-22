@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from .fixtures import block2_unavailable_outcome as _block2_unavailable_outcome
 
+from ..identifiers import make_run_id
 from ..schema_contracts import BENCHMARK_MANIFEST_SCHEMA, BENCHMARK_RESULT_SCHEMA
 from .block2_workflows import (
     BLOCK2_WORKFLOW_BENCHMARK,
@@ -407,7 +408,7 @@ def _run_periodic(definition: Dict[str, Any], work_dir: Optional[Path]) -> Dict[
             channel='benchmark',
             locale='en',
             work_dir=str(directory),
-            run_id='periodic-he-gamma-rhf',
+            run_id='periodic-he-gamma-rhf-{0}'.format(make_run_id()),
         )
 
     if work_dir is None:

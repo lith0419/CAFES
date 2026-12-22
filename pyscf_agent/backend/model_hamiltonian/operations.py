@@ -5,7 +5,7 @@ from typing import Any, Dict, Iterable, List, Tuple
 
 from ...registry import default_registry
 from ...input_validation import boolean, finite_float, integer, integer_list
-from .spec import model_spec_graph_view, type_model_fields
+from .spec import model_spec_graph_view, normalize_model_representation, type_model_fields
 
 
 MODEL_OPERATION_NAMES = frozenset(
@@ -75,26 +75,29 @@ def set_boundary(model_spec: Dict[str, Any], value: Any) -> None:
     boundary = str(value or '').strip().lower()
     if boundary not in ('open', 'periodic'):
         raise ValueError('boundary must be open or periodic')
-    if boundary == str(model_spec.get('boundary') or 'open').strip().lower():
+    if normalize_model_representation(model_spec.get('representation')) != 'finite_cluster':
+        if boundary == 'open':
+            raise ValueError('The boundary of a Bloch model is always periodic')
         model_spec['boundary'] = boundary
         return
-    if str(model_spec.get('representation') or 'finite_cluster') != 'finite_cluster':
-        raise ValueError('The boundary of a Bloch model is always periodic')
-    if boundary == 'periodic':
+    bonds = [bond for bond in model_spec.get('bonds') or [] if isinstance(bond, dict)]
+    kept = [bond for bond in bonds if not boolean(bond.get('periodic') or False, 'bond.periodic')]
+    marked = len(kept) < len(bonds)
+    declared = str(model_spec.get('boundary') or ('periodic' if marked else 'open')).strip().lower()
+    if boundary == 'periodic' and declared != 'periodic':
         raise ValueError(
             'An open lattice does not define the bonds that would close it. '
             'Start from the periodic lattice, which can be opened.'
         )
-    bonds = [bond for bond in model_spec.get('bonds') or [] if isinstance(bond, dict)]
-    kept = [bond for bond in bonds if not boolean(bond.get('periodic') or False, 'bond.periodic')]
-    if len(kept) == len(bonds):
+    if boundary == 'open' and declared == 'periodic' and not marked:
         raise ValueError(
             'Cannot open this lattice: none of its bonds is marked periodic. '
             'Provide the open lattice explicitly.'
         )
-    model_spec['bonds'] = kept
+    if boundary == 'open' and marked:
+        model_spec['bonds'] = kept
+        model_spec['graph'] = model_spec_graph_view(model_spec)
     model_spec['boundary'] = boundary
-    model_spec['graph'] = model_spec_graph_view(model_spec)
 
 
 def set_model_parameter(model_spec: Dict[str, Any], parameter: str, value: Any) -> None:

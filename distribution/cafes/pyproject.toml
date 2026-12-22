@@ -1,0 +1,39 @@
+# The PyPI project "cafes": a second name for pyscf-agent, without code of its own.
+# Two full packages would own the same files, and removing one would break the other.
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cafes"
+version = "0.3.1rc6"
+description = "CAFES: A Correlation-Aware Agentic Framework for Electronic Structure"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+authors = [
+  { name = "Tenghui Li", email = "tenghui.li@rutgers.edu" },
+  { name = "Chong Sun", email = "chongs0419@gmail.com" },
+]
+maintainers = [
+  { name = "Tenghui Li", email = "tenghui.li@rutgers.edu" }
+]
+dependencies = ["pyscf-agent==0.3.1rc6"]
+
+[project.urls]
+Homepage = "https://github.com/lith0419/CAFES"
+Documentation = "https://github.com/lith0419/CAFES/tree/main/docs"
+Source = "https://github.com/lith0419/CAFES"
+Issues = "https://github.com/lith0419/CAFES/issues"
+Changelog = "https://github.com/lith0419/CAFES/releases"
+Paper = "https://arxiv.org/abs/2610.00943"
+DOI = "https://doi.org/10.5281/zenodo.24870924"
+
+[project.optional-dependencies]
+mcp = ["pyscf-agent[mcp]==0.3.1rc6"]
+block2 = ["pyscf-agent[block2]==0.3.1rc6"]
+embedding-runtime = ["pyscf-agent[embedding-runtime]==0.3.1rc6"]
+dmft-runtime = ["pyscf-agent[dmft-runtime]==0.3.1rc6"]
+
+[tool.setuptools]
+packages = []

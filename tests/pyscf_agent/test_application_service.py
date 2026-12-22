@@ -143,11 +143,12 @@ class CalculationApplicationServiceTests(unittest.TestCase):
             messages=[{'role': 'user', 'content': 'run H2'}],
             task_spec={'atom': 'H 0 0 0; H 0 0 0.74'},
         )
-        report = service.execute_request(
-            '{"task_type":"molecular"}',
-            work_dir='runs',
-            run_id='application-test',
-        )
+        with tempfile.TemporaryDirectory() as root:
+            report = service.execute_request(
+                '{"task_type":"molecular"}',
+                work_dir=root,
+                run_id='application-test',
+            )
         analysis = service.analyze_results('analyze', report)
 
         self.assertEqual(prepared['locale'], 'en')

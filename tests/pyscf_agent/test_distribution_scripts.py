@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -128,6 +129,24 @@ class DistributionScriptTests(unittest.TestCase):
         # PyPI cannot resolve repository-relative links.
         self.assertNotRegex(description, r'\]\((?!https?://|#)[^)]+\)')
 
+    def test_both_pypi_names_install_the_same_release(self):
+        try:
+            import tomllib
+        except ImportError:
+            import tomli as tomllib
+        main, alias = (
+            tomllib.loads((self.repo_root / path / 'pyproject.toml').read_text(encoding='utf-8'))['project']
+            for path in ('.', 'distribution/cafes')
+        )
+        for field in ('version', 'description', 'requires-python', 'license', 'authors', 'urls'):
+            self.assertEqual(alias[field], main[field], field)
+        self.assertEqual(alias['dependencies'], ['pyscf-agent==' + main['version']])
+        self.assertEqual(alias['optional-dependencies'], {
+            extra: ['pyscf-agent[{0}]=={1}'.format(extra, main['version'])]
+            for extra in main['optional-dependencies'] if extra != 'dev'
+        })
+        self.assertNotIn('scripts', alias)
+
     def test_sdist_carries_the_files_its_tests_read(self):
         manifest = (self.repo_root / 'MANIFEST.in').read_text(encoding='utf-8')
         grafted = {line.split()[1] for line in manifest.splitlines() if line.startswith('graft ')}
@@ -155,14 +174,19 @@ class DistributionScriptTests(unittest.TestCase):
         for requirement in ('"{0}"'.format(required), '"wheel"', '"build>=1.2,<2"'):
             self.assertIn(requirement, dev)
 
-    def test_workshop_installs_this_release_from_pypi(self):
-        import re
-        version = re.search(r'(?m)^version = "([^"]+)"$',
-                            (self.repo_root / 'pyproject.toml').read_text(encoding='utf-8')).group(1)
-        requirements = (self.repo_root / 'workshop' / 'requirements.txt').read_text(encoding='utf-8')
-        self.assertIn('pyscf-agent=={0}'.format(version), requirements.splitlines())
-        readme = (self.repo_root / 'workshop' / 'README.md').read_text(encoding='utf-8')
-        self.assertIn('git clone --branch v{0} '.format(version), readme)
+    def test_every_file_states_the_release_version(self):
+        path = self.repo_root / 'distribution' / 'set_version.py'
+        spec = importlib.util.spec_from_file_location('set_version', path)
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        version = script.current_version()
+        self.assertEqual(script.files_without(version), [])
+        self.assertIn('pyscf-agent==' + version,
+                      (self.repo_root / 'workshop' / 'requirements.txt').read_text(encoding='utf-8').splitlines())
+        # A final release is not the start of its candidates or of 0.3.10.
+        whole = script._whole('0.3.1')
+        self.assertEqual(whole.sub('0.3.2', 'v0.3.1 0.3.1rc6 0.3.10 1.0.3.1 x-0.3.1-py3.'),
+                         'v0.3.2 0.3.1rc6 0.3.10 1.0.3.1 x-0.3.2-py3.')
 
     def test_release_metadata_has_one_core_langgraph_contract(self):
         metadata = (self.repo_root / 'pyproject.toml').read_text(encoding='utf-8')
@@ -269,8 +293,6 @@ class DistributionScriptTests(unittest.TestCase):
                 self.assertIn('test-snapshot/' + name, names)
 
     def test_access_links_reach_neither_saved_notebooks_nor_archives(self):
-        import importlib.util
-
         def load(relative):
             spec = importlib.util.spec_from_file_location(Path(relative).stem, self.repo_root / relative)
             module = importlib.util.module_from_spec(spec)

@@ -33,22 +33,30 @@ class LocalExecutorTests(unittest.TestCase):
             }
 
         executor = LocalExecutor(request_runner=runner)
-        report = executor.execute_task(
-            '{"task_type":"molecular"}',
-            channel='test',
-            locale='en',
-            work_dir='runs',
-            run_id='local-test',
-        )
+        with tempfile.TemporaryDirectory() as root:
+            def execute(task_executor=executor):
+                return task_executor.execute_task(
+                    '{"task_type":"molecular"}', channel='test', locale='en', work_dir=root, run_id='local-test')
+
+            # A calculation that never wrote anything leaves the run free.
+            with self.assertRaises(OSError):
+                execute(LocalExecutor(request_runner=mock.Mock(side_effect=OSError)))
+            report = execute()
+            # A second calculation must not write into the first one's directory.
+            with self.assertRaises(JobConflictError):
+                execute()
+            with self.assertRaises(JobConflictError):
+                executor.submit_task('{}', work_dir=root, run_id='local-test')
 
         self.assertIsInstance(executor, TaskExecutor)
         self.assertEqual(report['execution_status'], 'succeeded')
         self.assertEqual(calls[0][1], {
             'channel': 'test',
             'locale': 'en',
-            'work_dir': 'runs',
+            'work_dir': root,
             'run_id': 'local-test',
         })
+        self.assertEqual(len(calls), 1)
 
     def test_accepts_injected_request_runner(self):
         class Runner:

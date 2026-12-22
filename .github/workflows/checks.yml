@@ -62,16 +62,21 @@ jobs:
       # Builds the sdist, then the wheel from the unpacked sdist.
       - run: python -m build
       - run: python distribution/check_sdist.py dist/pyscf_agent-*.tar.gz
-      - run: python distribution/check_optional_payloads.py dist/pyscf_agent-*
-      - name: Install the locked dependencies and the wheel outside the checkout
+      # The second PyPI name, which installs the same release.
+      - run: python -m build --outdir dist distribution/cafes
+      - run: python distribution/check_optional_payloads.py dist/pyscf_agent-* dist/cafes-*
+      - name: Install the locked dependencies and the release through cafes outside the checkout
         run: |
           version='${{ matrix.python }}'
           python -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --no-deps \
             -r "distribution/offline/requirements-linux-x86_64-py${version/./}.lock"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --no-deps dist/pyscf_agent-*.whl
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --no-index --find-links dist dist/cafes-*.whl
           "$RUNNER_TEMP/venv/bin/python" -m pip check
           cd "$RUNNER_TEMP"
+          venv/bin/pyscf-agent-configure verify-install
+          # Without the second name, CAFES must still work.
+          venv/bin/python -m pip uninstall --yes cafes
           venv/bin/pyscf-agent-configure verify-install
       - name: Install the offline bundle
         if: matrix.python == '3.12'

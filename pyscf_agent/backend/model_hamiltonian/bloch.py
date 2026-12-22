@@ -16,7 +16,7 @@ def _ordered_sites(spec: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[int
 
 
 def _reduced_offset(bond: Dict[str, Any], dimension: int) -> Tuple[int, ...]:
-    return tuple(int(value) for value in bond.get('cell_offset', [0] * dimension))
+    return tuple(bond.get('cell_offset', [0] * dimension))
 
 
 def build_bloch_hamiltonian(spec: Dict[str, Any], reduced_kpoint: Sequence[float]):
@@ -49,7 +49,7 @@ def _build_bloch_hamiltonian_prevalidated(spec: Dict[str, Any], reduced_kpoint: 
         offset = np.asarray(_reduced_offset(bond, dimension), dtype=float)
         matrix_element = hopping * np.exp(2j * np.pi * float(np.dot(kpoint, offset)))
         hamiltonian[source, target] += matrix_element
-        if bool(bond.get('add_hermitian_conjugate', True)):
+        if bond.get('add_hermitian_conjugate', True):
             hamiltonian[target, source] += np.conjugate(matrix_element)
 
     if not np.allclose(hamiltonian, hamiltonian.conj().T, atol=1e-10, rtol=1e-10):
@@ -82,7 +82,7 @@ def build_reduced_kmesh(spec: Dict[str, Any]):
     import numpy as np  # pylint: disable=import-outside-toplevel
 
     reciprocal = spec['reciprocal_space']
-    kmesh = [int(value) for value in reciprocal['kmesh']]
+    kmesh = reciprocal['kmesh']
     scheme = str(reciprocal.get('scheme') or 'gamma_centered').strip().lower().replace('-', '_')
     shift = [float(value) for value in reciprocal.get('shift', [0.0] * len(kmesh))]
     axes = [_mesh_axis(size, scheme, shift[index]) for index, size in enumerate(kmesh)]
@@ -131,7 +131,7 @@ def _interpolate_band_path(spec: Dict[str, Any]):
     import numpy as np  # pylint: disable=import-outside-toplevel
 
     vertices = _path_vertices(spec)
-    points_per_segment = int(spec['reciprocal_space']['path'].get('points_per_segment', 80))
+    points_per_segment = spec['reciprocal_space']['path']['points_per_segment']
     reciprocal_vectors = _reciprocal_vectors(spec['lattice_vectors'])
     reduced_points: List[List[float]] = []
     distances: List[float] = []

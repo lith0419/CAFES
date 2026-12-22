@@ -21,13 +21,17 @@ from .base import (
     JobNotFoundError,
     JobNotReadyError,
 )
-from .contracts import JobHandle, JobState, JobStatus
+from .contracts import RUN_CLAIM_FILENAME, JobHandle, JobState, JobStatus
 
 
 JOB_STATE_FILENAME = 'job-state.json'
 JOB_REPORT_FILENAME = 'job-task-report.json'
 
 
+
+
+def _new_owner() -> str:
+    return 'local-{0}'.format(uuid.uuid4().hex[:12])
 
 
 def _write_json_atomic(
@@ -110,12 +114,20 @@ class LocalExecutor:
     ) -> Dict[str, Any]:
         if str(resource_profile or '').strip().lower() not in ('', 'auto'):
             raise ValueError('Local execution does not use Slurm resource profiles')
-        if run_id:
-            validate_run_id(run_id)
-            owner = claim_owner(resolve_work_dir(work_dir, run_id) / run_id)
-            if owner not in (None, self._run_owner):
-                raise JobConflictError('Job already exists: {0}'.format(run_id))
-        return self._execute(request, channel=channel, locale=locale, work_dir=work_dir, run_id=run_id)
+        if not run_id:  # The workflow makes a unique one.
+            return self._execute(request, channel=channel, locale=locale, work_dir=work_dir, run_id=run_id)
+        validate_run_id(run_id)
+        directory = resolve_work_dir(work_dir, run_id) / run_id
+        if self._run_owner is None:
+            claim_runs([directory], _new_owner())
+        elif claim_owner(directory) not in (None, self._run_owner):
+            raise JobConflictError('Job already exists: {0}'.format(run_id))
+        try:
+            return self._execute(request, channel=channel, locale=locale, work_dir=work_dir, run_id=run_id)
+        except BaseException:
+            if self._run_owner is None and [path.name for path in directory.iterdir()] == [RUN_CLAIM_FILENAME]:
+                release_runs([directory])  # The calculation wrote nothing.
+            raise
 
     def _execute(self, request: Any, *, channel: str, locale: str,
                  work_dir: Optional[str], run_id: Optional[str]) -> Dict[str, Any]:
@@ -194,7 +206,7 @@ class LocalExecutor:
         )
         if str(resource_profile or '').strip().lower() not in ('', 'auto'):
             raise ValueError('Local execution does not use Slurm resource profiles')
-        claim_runs([self._job_dir(handle)], 'local-{0}'.format(uuid.uuid4().hex[:12]))
+        claim_runs([self._job_dir(handle)], _new_owner())
         try:
             self._write_status(JobStatus(
                 handle=handle,

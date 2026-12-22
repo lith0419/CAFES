@@ -77,6 +77,10 @@ status = reconnected.status(handle)
 status = reconnected.cancel(handle)
 ```
 
+Every executor uses a `run_id` once per work directory, also in the synchronous
+`execute_task`; a second task with the same ID raises `JobConflictError`. Leave
+`run_id` out to get a new one.
+
 On POSIX hosts a supervisor records the process identity and controls the
 calculation's process group. The wall-time limit persists after the submitting
 process exits; omit `wall_time_seconds` for no limit. Cancellation completes only

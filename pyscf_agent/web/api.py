@@ -10,14 +10,15 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from pyscf_agent.application import CalculationApplicationService, CalculationFeatureUnavailableError, ExecutionTargetRegistry
-from pyscf_agent.executors import JobHandle, JobNotReadyError, JobState, JobStatus, LocalExecutor, TaskExecutor
+from pyscf_agent.executors import JobConflictError, JobHandle, JobNotReadyError, JobState, JobStatus, LocalExecutor, TaskExecutor
+from pyscf_agent.executors.job_paths import holds_job
 
 
 LOGGER = logging.getLogger(__name__)
 
 
 def _handle_error(exc):
-    return api_exception_response(exc, LOGGER, client_errors=(ValueError,))
+    return api_exception_response(exc, LOGGER, client_errors=(ValueError,), conflict_errors=(JobConflictError,))
 
 
 def build_agent_request(payload: Dict[str, Any]) -> str:
@@ -118,14 +119,20 @@ def _model_hamiltonian_input_file_from_payload(payload: Dict[str, Any]) -> Optio
     return None
 
 
-def _infer_run_context_from_model_input_file(input_file: str) -> Tuple[Optional[str], Optional[str]]:
-    path = Path(input_file).expanduser()
-    parent = path.parent
-    if not parent.name:
-        return None, None
-    return str(parent.parent), parent.name
-
-
+def _run_context(payload: Dict[str, Any]) -> Tuple[Any, Any]:
+    """The requested work directory and run ID, or those of a saved model input file."""
+    work_dir = payload.get('work_dir')
+    run_id = payload.get('run_id')
+    input_file = _model_hamiltonian_input_file_from_payload(payload)
+    if isinstance(input_file, str) and input_file.strip():
+        directory = Path(input_file).expanduser().parent
+        if directory.name:
+            if not (isinstance(work_dir, str) and work_dir.strip()):
+                work_dir = str(directory.parent)
+            # A later calculation with the same input file gets a run of its own.
+            if not (isinstance(run_id, str) and run_id.strip()) and not holds_job(directory):
+                run_id = directory.name
+    return work_dir, run_id
 
 
 def handle_model_hamiltonian_preview_request(request_body: bytes) -> JsonResponse:
@@ -325,15 +332,7 @@ def handle_run_request(
             HTTPStatus.BAD_REQUEST,
             'At least one of "request" or "task_spec" must be provided with valid content',
         )
-    work_dir = payload.get('work_dir')
-    run_id = payload.get('run_id')
-    model_input_file = _model_hamiltonian_input_file_from_payload(payload)
-    if isinstance(model_input_file, str) and model_input_file.strip():
-        inferred_work_dir, inferred_run_id = _infer_run_context_from_model_input_file(model_input_file)
-        if not (isinstance(work_dir, str) and work_dir.strip()):
-            work_dir = inferred_work_dir
-        if not (isinstance(run_id, str) and run_id.strip()):
-            run_id = inferred_run_id
+    work_dir, run_id = _run_context(payload)
 
     try:
         executor = (
@@ -402,15 +401,7 @@ def handle_run_submit_request(
             HTTPStatus.BAD_REQUEST,
             'At least one of "request" or "task_spec" must be provided with valid content',
         )
-    work_dir = payload.get('work_dir')
-    run_id = payload.get('run_id')
-    model_input_file = _model_hamiltonian_input_file_from_payload(payload)
-    if isinstance(model_input_file, str) and model_input_file.strip():
-        inferred_work_dir, inferred_run_id = _infer_run_context_from_model_input_file(model_input_file)
-        if not (isinstance(work_dir, str) and work_dir.strip()):
-            work_dir = inferred_work_dir
-        if not (isinstance(run_id, str) and run_id.strip()):
-            run_id = inferred_run_id
+    work_dir, run_id = _run_context(payload)
     try:
         service = _execution_service(
             payload,

@@ -33,6 +33,10 @@ def job_directory(handle: JobHandle) -> Path:
     return directory
 
 
+def holds_job(directory: Path) -> bool:
+    return any((directory / name).exists() for name in JOB_FILENAMES)
+
+
 def claim_runs(directories: Iterable[Path], owner: str) -> None:
     """Reserve run directories for one submission, all of them or none.
 
@@ -43,7 +47,7 @@ def claim_runs(directories: Iterable[Path], owner: str) -> None:
     try:
         for directory in directories:
             validate_run_id(directory.name)
-            if any((directory / name).exists() for name in JOB_FILENAMES):
+            if holds_job(directory):
                 raise JobConflictError('Job already exists: {0}'.format(directory.name))
             directory.mkdir(parents=True, exist_ok=True)
             try:

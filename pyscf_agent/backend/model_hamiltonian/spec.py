@@ -5,9 +5,9 @@ import copy
 import json
 import math
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
-from ...input_validation import boolean, finite_float, integer
+from ...input_validation import boolean, finite_float, finite_float_list, integer, integer_list
 from ...registry import default_registry
 from ...registry.platform import SUPPORTED_MODEL_HAMILTONIANS, SUPPORTED_MODEL_SOLVERS
 
@@ -169,41 +169,88 @@ SITE_FIELD_TYPES = {
 BOND_FIELD_TYPES = {
     'id': integer, 'source': integer, 'target': integer,
     't': finite_float, 'V': finite_float, 'effective_t': finite_float, 'effective_V': finite_float,
-    'periodic': boolean, 'add_hermitian_conjugate': boolean,
+    'periodic': boolean, 'add_hermitian_conjugate': boolean, 'cell_offset': integer_list,
 }
+RECIPROCAL_FIELD_TYPES = {'kmesh': integer_list, 'shift': finite_float_list}
+OCCUPATION_FIELD_TYPES = {'electrons_per_cell': finite_float, 'spin_degeneracy': integer}
 # For these fields null means the same as leaving the field out.
-NULLABLE_FIELDS = frozenset({'x', 'y', 'periodic', 'add_hermitian_conjugate'})
+NULLABLE_FIELDS = frozenset({'x', 'y', 'periodic', 'add_hermitian_conjugate', 'cell_offset', 'sigma'})
+
+
+def _type_fields(item: Any, types: Dict[str, Callable[..., Any]], path: str, errors: List[str]) -> None:
+    if not isinstance(item, dict):
+        return
+    for field in [name for name in types if name in item]:
+        value = item[field]
+        if value is None and field in NULLABLE_FIELDS:
+            del item[field]
+            continue
+        try:
+            typed = types[field](value, path + field)
+        except ValueError as exc:
+            errors.append(str(exc))
+            continue
+        # An integer written for a real-valued field is already a number.
+        item[field] = value if types[field] is finite_float and isinstance(value, int) else typed
 
 
 def type_model_fields(spec: Dict[str, Any]) -> List[str]:
-    """Give every site, bond and electron-count field its declared type in place.
+    """Give every numeric and boolean model field its declared type in place.
 
-    Later steps read these fields directly, so a string such as "false" must not
-    reach them. A value that cannot be converted is kept and reported.
+    Later steps read these fields directly, so a string such as "false" or "8.0"
+    must not reach them. A value that cannot be converted is kept and reported.
     """
     errors: List[str] = []
     for name, types in (('site', SITE_FIELD_TYPES), ('bond', BOND_FIELD_TYPES)):
         items = spec.get(name + 's')
         for index, item in enumerate(items if isinstance(items, list) else []):
-            for field, convert in types.items():
-                if not isinstance(item, dict) or field not in item:
-                    continue
-                value = item[field]
-                if value is None and field in NULLABLE_FIELDS:
-                    continue
-                try:
-                    typed = convert(value, '{0}[{1}].{2}'.format(name, index, field))
-                except ValueError as exc:
-                    errors.append(str(exc))
-                    continue
-                # An integer written for a real-valued field is already a number.
-                item[field] = value if convert is finite_float and isinstance(value, int) else typed
-    if isinstance(spec.get('nelec'), (list, tuple)):
-        try:
-            spec['nelec'] = [integer(value) for value in spec['nelec']]
-        except ValueError:
-            pass  # The electron-count checks report it.
+            _type_fields(item, types, '{0}[{1}].'.format(name, index), errors)
+    # The checks of these fields report a value that stays unconverted.
+    _type_fields(spec, {'nelec': integer_list, 'dimension': integer}, '', [])
+    if isinstance(spec.get('boundary'), str):
+        spec['boundary'] = spec['boundary'].strip().lower()
+    if normalize_model_representation(spec.get('representation')) != 'bloch':
+        return errors
+
+    vectors = spec.get('lattice_vectors')
+    if isinstance(vectors, (list, tuple)):
+        spec['lattice_vectors'] = vectors = list(vectors)
+        for index in range(len(vectors)):
+            try:
+                vectors[index] = finite_float_list(vectors[index], 'lattice_vectors[{0}]'.format(index))
+            except ValueError as exc:
+                errors.append(str(exc))
+    _type_fields(spec.get('occupation'), OCCUPATION_FIELD_TYPES, 'occupation.', errors)
+    reciprocal = spec.get('reciprocal_space')
+    if isinstance(reciprocal, dict):
+        root = 'reciprocal_space.'
+        _type_fields(reciprocal, RECIPROCAL_FIELD_TYPES, root, errors)
+        _type_fields(reciprocal.get('dos'), {'points': integer, 'sigma': finite_float}, root + 'dos.', errors)
+        path = reciprocal.get('path')
+        _type_fields(path, {'points_per_segment': integer}, root + 'path.', errors)
+        points = path.get('points') if isinstance(path, dict) else None
+        for index, point in enumerate(points if isinstance(points, list) else []):
+            _type_fields(point, {'k': finite_float_list}, '{0}path.points[{1}].'.format(root, index), errors)
     return errors
+
+
+def _boundary_error(spec: Dict[str, Any], representation: str) -> Optional[str]:
+    """Report a declared boundary that the bonds or the representation contradict."""
+    declared = spec.get('boundary')
+    if declared is None:
+        return None
+    if declared not in ('open', 'periodic'):
+        return 'boundary must be open or periodic'
+    if declared == 'periodic':
+        return None
+    if representation == 'bloch':
+        return 'boundary=open contradicts representation=bloch, which is always periodic'
+    marked = [str(bond.get('id', index)) for index, bond in enumerate(spec.get('bonds') or [])
+              if isinstance(bond, dict) and bond.get('periodic') is True]
+    if marked:
+        return ('boundary=open contradicts the bonds marked periodic (ids {0}). Remove these bonds, '
+                'or declare boundary=periodic'.format(', '.join(marked[:5]) + (', ...' if len(marked) > 5 else '')))
+    return None
 
 
 def normalize_model_spec(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
@@ -230,8 +277,8 @@ def normalize_model_spec(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
             if derived_multiplicity is not None:
                 spec.setdefault('spin_multiplicity', derived_multiplicity)
     if representation == 'bloch':
-        dimension = _dimension_value(spec.get('dimension'))
-        spec['boundary'] = 'periodic'
+        dimension = _dimension_value(spec.setdefault('dimension', 1))
+        spec.setdefault('boundary', 'periodic')
         occupation = spec.get('occupation') if isinstance(spec.get('occupation'), dict) else {}
         occupation.setdefault('mode', 'filling')
         occupation.setdefault('electrons_per_cell', float(len(spec.get('sites') or [])))
@@ -273,22 +320,7 @@ def normalize_model_representation(value: Any) -> str:
 
 
 def _dimension_value(value: Any) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return 1
-
-
-def _as_float(value: Any, field: str, errors: List[str], default: float = 0.0) -> float:
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError):
-        errors.append('{0} must be numeric'.format(field))
-        return default
-    if not math.isfinite(numeric):
-        errors.append('{0} must be finite'.format(field))
-        return default
-    return numeric
+    return value if value in (1, 2) else 1
 
 
 def _as_int(value: Any, field: str, errors: List[str], default: int = 0) -> int:
@@ -299,19 +331,15 @@ def _as_int(value: Any, field: str, errors: List[str], default: int = 0) -> int:
         return default
 
 
-def _is_integer_value(value: Any) -> bool:
-    if isinstance(value, bool):
-        return False
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError):
-        return False
-    return math.isfinite(numeric) and numeric.is_integer()
+def _all_numbers(values: Any, length: Optional[int] = None) -> bool:
+    """Whether type_model_fields converted this list, with the expected length."""
+    return (isinstance(values, list) and length in (None, len(values))
+            and all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in values))
 
 
 def _validate_bloch_spec(spec: Dict[str, Any], sites: List[Any], errors: List[str]) -> None:
-    dimension = _dimension_value(spec.get('dimension'))
-    if dimension not in (1, 2):
+    dimension = spec.get('dimension', 1)
+    if type(dimension) is not int or dimension not in (1, 2):
         errors.append('Bloch Model Hamiltonians currently support dimension 1 or 2')
         return
 
@@ -324,11 +352,8 @@ def _validate_bloch_spec(spec: Dict[str, Any], sites: List[Any], errors: List[st
         if not isinstance(vector, (list, tuple)) or len(vector) < dimension or len(vector) > 3:
             errors.append('lattice_vectors[{0}] must contain {1}-3 numeric components'.format(index, dimension))
             continue
-        parsed = [
-            _as_float(value, 'lattice_vectors[{0}][{1}]'.format(index, component), errors)
-            for component, value in enumerate(vector)
-        ]
-        parsed_vectors.append(parsed)
+        if _all_numbers(vector):
+            parsed_vectors.append(vector)
     if len(parsed_vectors) == dimension:
         if dimension == 1:
             if math.sqrt(sum(value * value for value in parsed_vectors[0])) <= 1e-12:
@@ -350,12 +375,6 @@ def _validate_bloch_spec(spec: Dict[str, Any], sites: List[Any], errors: List[st
             if abs(area) <= 1e-12:
                 errors.append('lattice_vectors must be linearly independent')
 
-    for index, site in enumerate(sites):
-        if not isinstance(site, dict):
-            continue
-        _as_float(site.get('x', 0.0), 'site[{0}].x'.format(index), errors)
-        _as_float(site.get('y', 0.0), 'site[{0}].y'.format(index), errors)
-
     occupation = spec.get('occupation')
     if not isinstance(occupation, dict):
         errors.append('Bloch Model Hamiltonian spec requires an occupation object')
@@ -363,12 +382,11 @@ def _validate_bloch_spec(spec: Dict[str, Any], sites: List[Any], errors: List[st
         mode = str(occupation.get('mode') or '').strip().lower()
         if mode != 'filling':
             errors.append('occupation.mode must be filling')
-        electrons = _as_float(occupation.get('electrons_per_cell'), 'occupation.electrons_per_cell', errors, default=-1.0)
+        electrons = occupation.get('electrons_per_cell')
         capacity = 2.0 * len(sites)
-        if electrons < 0 or electrons > capacity + 1e-12:
+        if not _all_numbers([electrons]) or electrons < 0 or electrons > capacity + 1e-12:
             errors.append('occupation.electrons_per_cell must be between 0 and {0:g}'.format(capacity))
-        spin_degeneracy = occupation.get('spin_degeneracy', 2)
-        if not _is_integer_value(spin_degeneracy) or int(float(spin_degeneracy)) != 2:
+        if occupation.get('spin_degeneracy', 2) != 2:
             errors.append('occupation.spin_degeneracy must be 2 for the current tight-binding solver')
 
     reciprocal = spec.get('reciprocal_space')
@@ -377,32 +395,22 @@ def _validate_bloch_spec(spec: Dict[str, Any], sites: List[Any], errors: List[st
         return
     kmesh = reciprocal.get('kmesh')
     kpoint_count = None
-    if not isinstance(kmesh, (list, tuple)) or len(kmesh) != dimension:
+    if not _all_numbers(kmesh, dimension) or min(kmesh) <= 0:
         errors.append('reciprocal_space.kmesh must contain one positive integer per periodic dimension')
     else:
-        valid_kmesh = True
-        for index, value in enumerate(kmesh):
-            if not _is_integer_value(value) or int(float(value)) <= 0:
-                errors.append('reciprocal_space.kmesh[{0}] must be a positive integer'.format(index))
-                valid_kmesh = False
-        if valid_kmesh:
-            kpoint_count = math.prod(int(float(value)) for value in kmesh)
-            if kpoint_count > MAX_BLOCH_KPOINTS:
-                errors.append(
-                    'reciprocal_space.kmesh contains {0} k-points; the current limit is {1}'.format(
-                        kpoint_count,
-                        MAX_BLOCH_KPOINTS,
-                    )
+        kpoint_count = math.prod(kmesh)
+        if kpoint_count > MAX_BLOCH_KPOINTS:
+            errors.append(
+                'reciprocal_space.kmesh contains {0} k-points; the current limit is {1}'.format(
+                    kpoint_count,
+                    MAX_BLOCH_KPOINTS,
                 )
+            )
     scheme = str(reciprocal.get('scheme') or '').strip().lower().replace('-', '_')
     if scheme not in ('gamma_centered', 'monkhorst_pack'):
         errors.append('reciprocal_space.scheme must be gamma_centered or monkhorst_pack')
-    shift = reciprocal.get('shift')
-    if not isinstance(shift, (list, tuple)) or len(shift) != dimension:
+    if not _all_numbers(reciprocal.get('shift'), dimension):
         errors.append('reciprocal_space.shift must contain one numeric value per periodic dimension')
-    else:
-        for index, value in enumerate(shift):
-            _as_float(value, 'reciprocal_space.shift[{0}]'.format(index), errors)
 
     path = reciprocal.get('path')
     path_vertex_count = 4 if dimension == 2 else 3
@@ -414,10 +422,10 @@ def _validate_bloch_spec(spec: Dict[str, Any], sites: List[Any], errors: List[st
         if mode not in ('automatic', 'custom'):
             errors.append('reciprocal_space.path.mode must be automatic or custom')
         points_per_segment = path.get('points_per_segment', 80)
-        if not _is_integer_value(points_per_segment) or int(float(points_per_segment)) < 2:
+        if not _all_numbers([points_per_segment]) or points_per_segment < 2:
             errors.append('reciprocal_space.path.points_per_segment must be an integer of at least 2')
         else:
-            points_per_segment_value = int(float(points_per_segment))
+            points_per_segment_value = points_per_segment
         if mode == 'custom':
             points = path.get('points')
             if not isinstance(points, list) or len(points) < 2:
@@ -433,11 +441,8 @@ def _validate_bloch_spec(spec: Dict[str, Any], sites: List[Any], errors: List[st
                     )
                 for index, point in enumerate(points):
                     coordinates = point.get('k') if isinstance(point, dict) else None
-                    if not isinstance(coordinates, (list, tuple)) or len(coordinates) != dimension:
+                    if not _all_numbers(coordinates, dimension):
                         errors.append('reciprocal_space.path.points[{0}].k must match the periodic dimension'.format(index))
-                    else:
-                        for component, value in enumerate(coordinates):
-                            _as_float(value, 'reciprocal_space.path.points[{0}].k[{1}]'.format(index, component), errors)
         if points_per_segment_value is not None and path_vertex_count >= 2:
             path_point_count = 1 + (path_vertex_count - 1) * (points_per_segment_value - 1)
             if path_point_count > MAX_BLOCH_PATH_POINTS:
@@ -454,10 +459,10 @@ def _validate_bloch_spec(spec: Dict[str, Any], sites: List[Any], errors: List[st
         errors.append('reciprocal_space.dos must be an object')
     else:
         points = dos.get('points', 401)
-        if not _is_integer_value(points) or int(float(points)) < 2:
+        if not _all_numbers([points]) or points < 2:
             errors.append('reciprocal_space.dos.points must be an integer of at least 2')
         else:
-            dos_point_count = int(float(points))
+            dos_point_count = points
             if dos_point_count > MAX_BLOCH_DOS_POINTS:
                 errors.append(
                     'reciprocal_space.dos.points={0} exceeds the current limit of {1}'.format(
@@ -466,7 +471,7 @@ def _validate_bloch_spec(spec: Dict[str, Any], sites: List[Any], errors: List[st
                     )
                 )
         sigma = dos.get('sigma')
-        if sigma is not None and _as_float(sigma, 'reciprocal_space.dos.sigma', errors, default=-1.0) <= 0:
+        if sigma is not None and (not _all_numbers([sigma]) or sigma <= 0):
             errors.append('reciprocal_space.dos.sigma must be positive or null for automatic broadening')
     if kpoint_count is not None and dos_point_count is not None and sites:
         dos_work_items = kpoint_count * len(sites) * dos_point_count
@@ -520,6 +525,10 @@ def validate_model_hamiltonian_spec(spec: Dict[str, Any], solver_name: Any = Non
         errors.append('Bloch Model Hamiltonians currently require the tight_binding solver')
     elif representation == 'finite_cluster' and solver_name == 'tight_binding':
         errors.append('The tight_binding solver requires representation=bloch')
+
+    boundary_error = _boundary_error(spec, representation)
+    if boundary_error:
+        errors.append(boundary_error)
 
     sites = spec.get('sites')
     if not isinstance(sites, list) or not sites:
@@ -581,14 +590,10 @@ def validate_model_hamiltonian_spec(spec: Dict[str, Any], solver_name: Any = Non
         if representation == 'bloch':
             cell_offset = bond.get('cell_offset')
             dimension = _dimension_value(spec.get('dimension'))
-            if not isinstance(cell_offset, (list, tuple)) or len(cell_offset) != dimension:
+            if not _all_numbers(cell_offset, dimension):
                 errors.append('bond[{0}].cell_offset must contain one integer per periodic dimension'.format(index))
-            else:
-                for component, value in enumerate(cell_offset):
-                    if not _is_integer_value(value):
-                        errors.append('bond[{0}].cell_offset[{1}] must be an integer'.format(index, component))
-                if source == target and all(int(float(value)) == 0 for value in cell_offset if _is_integer_value(value)) and all(_is_integer_value(value) for value in cell_offset):
-                    errors.append('bond[{0}] cannot be an on-site zero-cell-offset bond; use site epsilon instead'.format(index))
+            elif source == target and not any(cell_offset):
+                errors.append('bond[{0}] cannot be an on-site zero-cell-offset bond; use site epsilon instead'.format(index))
 
     return list(dict.fromkeys(errors))
 

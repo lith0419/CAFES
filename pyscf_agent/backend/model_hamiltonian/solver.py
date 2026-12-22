@@ -14,8 +14,6 @@ from .spec import (
     MODEL_HAMILTONIAN_SCHEMA as MODEL_HAMILTONIAN_SCHEMA,
     SUPPORTED_MODEL_HAMILTONIANS as SUPPORTED_MODEL_HAMILTONIANS,
     SUPPORTED_MODEL_SOLVERS as SUPPORTED_MODEL_SOLVERS,
-    _as_float as _as_float,
-    _as_int as _as_int,
     ensure_model_spec_graph as ensure_model_spec_graph,
     load_model_spec_from_file as load_model_spec_from_file,
     model_spec_graph_view as model_spec_graph_view,

@@ -72,8 +72,8 @@ def run_until_idle(service, study_id: str, *, poll_seconds: float = 2.0,
         print('\r  {0:5.0f} s  {1}   '.format(time.time() - t0, progress), end='', flush=True)
         if time.time() - t0 > timeout_seconds:
             raise TimeoutError(
-                'Study {0} is still running after {1:.0f} s. Call run_until_idle(service, {0!r}) again to keep '
-                'waiting (do not prepare the Study again), or stop it with service.stop_study({0!r}, work_dir={2!r}).'.format(study_id, timeout_seconds, work_dir))
+                'Study {0} is still running after {1:.0f} s. Call run_until_idle(studies, {0!r}) again to keep '
+                'waiting (do not prepare the Study again), or stop it with studies.stop_study({0!r}, work_dir={2!r}).'.format(study_id, timeout_seconds, work_dir))
         time.sleep(poll_seconds)
     print('\r  {0:5.0f} s  stage finished.{1}'.format(time.time() - t0, ' ' * 30))
     if invocation.get('error'):

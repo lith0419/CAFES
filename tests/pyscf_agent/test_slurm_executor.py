@@ -318,7 +318,7 @@ class SlurmExecutorTests(unittest.TestCase):
                 }),
                 encoding='utf-8',
             )
-            local = LocalExecutor(request_runner=lambda request, **kwargs: {
+            local = LocalExecutor(run_owner='batch-test', request_runner=lambda request, **kwargs: {
                 'task_report': {
                     'execution_status': 'succeeded',
                     'run_id': kwargs['run_id'],

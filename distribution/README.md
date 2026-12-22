@@ -10,12 +10,23 @@ python -m pip install 'build>=1.2,<2'
 | Product | Command | Purpose |
 | --- | --- | --- |
 | Python wheel and sdist | `python -m build` | Formal Python release, installable without a checkout |
+| `cafes` wheel and sdist | `python -m build --outdir dist distribution/cafes` | Second PyPI name; no code, installs the same version of `pyscf-agent` |
 | Source snapshot | `./distribution/package.sh` | Timestamped copy of the working tree for research transfer |
 | Offline bundle | [Build an offline bundle](#offline-bundles) | Source snapshot, CAFES wheel, and pinned Linux x86_64 dependency wheels |
 
 The PyPI project page shows `docs/pypi-description.md`, not `README.md`, because
 PyPI cannot resolve the README's repository-relative links. Keep its links
-absolute and pointing at the release tag, and update the tag in each release.
+absolute and pointing at the release tag.
+
+Set the version of a release in every file that states it, then refresh the
+saved workshop outputs with `workshop/execute_notebooks.py`:
+
+```sh
+python distribution/set_version.py 0.3.2
+```
+
+Each release has the same version under both PyPI names. Upload `pyscf-agent`
+first, because `cafes` depends on it.
 
 Source snapshots and offline bundles omit private configuration in any folder,
 files that Git ignores, Git metadata, environments, caches, build outputs, local

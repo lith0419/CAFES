@@ -972,6 +972,12 @@ class ModelConsistencyTests(unittest.TestCase):
 
         self.assertAlmostEqual(energy(opened), energy(chain), places=8)
         self.assertAlmostEqual(energy(triplet), energy(direct), places=8)
+        # An open declaration with a closing bond is an error, and opening the model repairs it.
+        contradiction = {**json.loads(json.dumps(ring)), 'boundary': 'open'}
+        self.assertTrue(any('boundary=open contradicts' in error
+                            for error in validate_model_hamiltonian_spec(contradiction, 'fci')))
+        set_boundary(contradiction, 'open')
+        self.assertAlmostEqual(energy(contradiction), energy(chain), places=8)
         self.assertGreater(energy(chain) - energy(ring), 0.1)
         for change, value in ((set_boundary, 'periodic'), (set_spin_multiplicity, 2), (set_spin_multiplicity, 7)):
             with self.subTest(value=value), self.assertRaises(ValueError):
@@ -981,6 +987,30 @@ class ModelConsistencyTests(unittest.TestCase):
         for nelec in ([1.9, 1], [3, 0], [True, 1]):
             with self.subTest(nelec=nelec):
                 self.assertTrue(validate_model_hamiltonian_spec({**hubbard_dimer_spec(), 'nelec': nelec}, 'fci'))
+
+    def test_bloch_text_and_null_values_mean_the_same_as_typed_values(self):
+        def as_text(value):
+            if isinstance(value, dict):
+                return {key: as_text(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [as_text(item) for item in value]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return value
+            return str(float(value))
+
+        typed = bloch_chain_spec(ssh=True)
+        text = as_text(typed)
+        self.assertEqual(normalize_model_spec(text), normalize_model_spec(typed))
+        for bond in text['bonds']:
+            bond['add_hermitian_conjugate'] = None
+        self.assertEqual(validate_model_hamiltonian_spec(text, 'tight_binding'), [])
+        results = [run_model_hamiltonian_solver(spec, 'tight_binding', ['energy']) for spec in (text, typed)]
+        self.assertEqual(results[0]['energy'], results[1]['energy'])
+        for field, value in (('kmesh', ['8.5']), ('kmesh', [True]), ('shift', ['nan'])):
+            with self.subTest(field=field, value=value):
+                broken = json.loads(json.dumps(typed))
+                broken['reciprocal_space'][field] = value
+                self.assertTrue(validate_model_hamiltonian_spec(broken, 'tight_binding'))
 
     def test_text_values_mean_the_same_as_typed_values(self):
         from pyscf_agent.backend.model_hamiltonian.operations import apply_model_operations

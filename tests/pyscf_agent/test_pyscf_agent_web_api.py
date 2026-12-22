@@ -641,44 +641,27 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(status.value, 400)
         self.assertIn('Periodic structure preview failed', payload['error'])
 
-    def test_handle_run_request_passes_work_dir_and_run_id(self):
-        backend = DummyBackend()
+    def test_run_directory_comes_from_the_request_or_the_model_input_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            def run(**payload):
+                backend = DummyBackend()
+                status, _headers, _body = web_api.handle_run_request(
+                    json.dumps(payload).encode('utf-8'),
+                    task_executor=LocalExecutor(request_runner=backend.execute_request),
+                )
+                return status.value, [call[3:] for call in backend.calls]
 
-        status, _headers, body = web_api.handle_run_request(
-            json.dumps({
-                'prepared_request': '{"basis": "sto-3g"}',
-                'work_dir': '/tmp/pyscf-agent-work',
-                'run_id': 'builder-run',
-            }).encode('utf-8'),
-            task_executor=LocalExecutor(request_runner=backend.execute_request),
-        )
-
-        payload = json.loads(body.decode('utf-8'))
-        self.assertEqual(status.value, 200)
-        self.assertEqual(backend.calls, [('{"basis": "sto-3g"}', 'web', 'en', '/tmp/pyscf-agent-work', 'builder-run')])
-        self.assertEqual(payload['work_dir'], '/tmp/pyscf-agent-work')
-        self.assertEqual(payload['run_id'], 'builder-run')
-
-    def test_handle_run_request_infers_model_run_context_from_input_file(self):
-        backend = DummyBackend()
-
-        status, _headers, body = web_api.handle_run_request(
-            json.dumps({
-                'prepared_request': json.dumps({
-                    'task_type': 'model_hamiltonian',
-                    'model_hamiltonian_input_file': '/tmp/pyscf-agent-work/builder-run/pyscf_model_hamiltonian_input.py',
-                    'solver': 'fci',
-                }),
-            }).encode('utf-8'),
-            task_executor=LocalExecutor(request_runner=backend.execute_request),
-        )
-
-        payload = json.loads(body.decode('utf-8'))
-        self.assertEqual(status.value, 200)
-        self.assertEqual(backend.calls[0][3], '/tmp/pyscf-agent-work')
-        self.assertEqual(backend.calls[0][4], 'builder-run')
-        self.assertEqual(payload['work_dir'], '/tmp/pyscf-agent-work')
-        self.assertEqual(payload['run_id'], 'builder-run')
+            explicit = {'prepared_request': '{"basis": "sto-3g"}', 'work_dir': root, 'run_id': 'explicit-run'}
+            self.assertEqual(run(**explicit), (200, [(root, 'explicit-run')]))
+            self.assertEqual(run(**explicit), (409, []))
+            saved_model = {'prepared_request': json.dumps({
+                'task_type': 'model_hamiltonian',
+                'model_hamiltonian_input_file': root + '/builder-run/pyscf_model_hamiltonian_input.py',
+                'solver': 'fci',
+            })}
+            self.assertEqual(run(**saved_model), (200, [(root, 'builder-run')]))
+            # The same input file again: a new run beside the first one.
+            self.assertEqual(run(**saved_model), (200, [(root, None)]))
 
     def test_handle_prepare_request_returns_builder_payload(self):
         builder = DummyLLMBuilder({

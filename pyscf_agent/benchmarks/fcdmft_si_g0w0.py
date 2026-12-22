@@ -320,6 +320,7 @@ def run_fcdmft_si_g0w0(
         }
 
     from ..executors import LocalExecutor
+    from ..identifiers import make_run_id
 
     def execute(directory: Path) -> Dict[str, Any]:
         return LocalExecutor().execute_task(
@@ -327,7 +328,7 @@ def run_fcdmft_si_g0w0(
             channel='benchmark',
             locale='en',
             work_dir=str(directory),
-            run_id='fcdmft-si-g0w0',
+            run_id='fcdmft-si-g0w0-{0}'.format(make_run_id()),
         )
 
     if work_dir is None:

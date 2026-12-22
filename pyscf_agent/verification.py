@@ -14,6 +14,7 @@ from importlib import metadata, resources
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from .identifiers import make_run_id
 from .serialization import json_default
 from .schema_contracts import (
     INSTALL_VERIFICATION_SCHEMA,
@@ -435,7 +436,7 @@ def verify_remote_cluster(
                 _remote_smoke_request(),
                 channel='verification',
                 locale='en',
-                run_id='remote-smoke-h2-hf',
+                run_id='remote-smoke-h2-hf-{0}'.format(make_run_id()),
             )
             validate_public_payload(report, expected_schema=TASK_REPORT_SCHEMA)
             execution_status = str(report.get('execution_status') or '')

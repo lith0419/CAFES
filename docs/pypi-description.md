@@ -20,8 +20,8 @@ pyscf-agent-configure check
 
 Optional runtimes are installed separately: `pip install "pyscf-agent[block2]"`
 for Block2 DMRG, and a user-built libDMET2 wheel for DMET (see the
-[libDMET2 guide](https://github.com/lith0419/CAFES/blob/v0.3.1rc5/docs/guides/libdmet2.md)).
-The [installation guide](https://github.com/lith0419/CAFES/blob/v0.3.1rc5/docs/guides/installation.md)
+[libDMET2 guide](https://github.com/lith0419/CAFES/blob/v0.3.1rc6/docs/guides/libdmet2.md)).
+The [installation guide](https://github.com/lith0419/CAFES/blob/v0.3.1rc6/docs/guides/installation.md)
 covers Conda environments and offline Linux bundles.
 
 ## Run
@@ -55,13 +55,13 @@ input, generated PySCF script, logs, structured report and plot data under
 
 ## Learn more
 
-- [Workshop](https://github.com/lith0419/CAFES/blob/v0.3.1rc5/workshop/README.md):
+- [Workshop](https://github.com/lith0419/CAFES/blob/v0.3.1rc6/workshop/README.md):
   two-hour JupyterLab introduction to strong correlation with CAFES
-- [Documentation index](https://github.com/lith0419/CAFES/blob/v0.3.1rc5/docs/README.md)
-- [Platform status](https://github.com/lith0419/CAFES/blob/v0.3.1rc5/docs/platform-status.md):
+- [Documentation index](https://github.com/lith0419/CAFES/blob/v0.3.1rc6/docs/README.md)
+- [Platform status](https://github.com/lith0419/CAFES/blob/v0.3.1rc6/docs/platform-status.md):
   supported methods and their limits
-- [Report examples](https://github.com/lith0419/CAFES/blob/v0.3.1rc5/examples/README.md)
-  and [reproduction inputs](https://github.com/lith0419/CAFES/blob/v0.3.1rc5/reproduction/README.md)
+- [Report examples](https://github.com/lith0419/CAFES/blob/v0.3.1rc6/examples/README.md)
+  and [reproduction inputs](https://github.com/lith0419/CAFES/blob/v0.3.1rc6/reproduction/README.md)
 
 ## Citation
 

@@ -26,6 +26,12 @@ def integer_list(value: Any, path: str = 'value') -> list:
     return [integer(item, '{0}[{1}]'.format(path, index)) for index, item in enumerate(value)]
 
 
+def finite_float_list(value: Any, path: str = 'value') -> list:
+    if not isinstance(value, (list, tuple)):
+        raise ValueError('{0} must be a list of numbers'.format(path))
+    return [finite_float(item, '{0}[{1}]'.format(path, index)) for index, item in enumerate(value)]
+
+
 def finite_float(value: Any, path: str = 'value') -> float:
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         raise ValueError('{0} must be a finite number'.format(path))
