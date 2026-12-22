@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import copy
-from typing import Any, Dict, Iterable, List
+from typing import Any, Dict, Iterable, List, Tuple
 
 from ...registry import default_registry
-from ...input_validation import integer, integer_list
+from ...input_validation import boolean, finite_float, integer, integer_list
+from .spec import model_spec_graph_view, type_model_fields
 
 
 MODEL_OPERATION_NAMES = frozenset(
@@ -49,6 +50,75 @@ def normalize_nelec_value(value: Any) -> List[int]:
     return [(total + 1) // 2, total // 2]
 
 
+def set_spin_multiplicity(model_spec: Dict[str, Any], value: Any) -> None:
+    """Move electrons between spin channels at a fixed total electron count."""
+
+    multiplicity = integer(value, 'spin_multiplicity')
+    total = sum(normalize_nelec_value(model_spec.get('nelec')))
+    unpaired = multiplicity - 1
+    if multiplicity < 1 or unpaired > total or (total - unpaired) % 2:
+        raise ValueError(
+            'spin_multiplicity={0} is not possible with {1} electrons'.format(multiplicity, total)
+        )
+    model_spec['nelec'] = [(total + unpaired) // 2, (total - unpaired) // 2]
+    model_spec['spin_multiplicity'] = multiplicity
+
+
+def set_boundary(model_spec: Dict[str, Any], value: Any) -> None:
+    """Change the boundary condition together with the bonds that realize it.
+
+    Any periodic lattice can be opened, because its boundary bonds are marked.
+    An open lattice does not record the translations that would close it, so a
+    boundary comparison must start from the periodic model.
+    """
+
+    boundary = str(value or '').strip().lower()
+    if boundary not in ('open', 'periodic'):
+        raise ValueError('boundary must be open or periodic')
+    if boundary == str(model_spec.get('boundary') or 'open').strip().lower():
+        model_spec['boundary'] = boundary
+        return
+    if str(model_spec.get('representation') or 'finite_cluster') != 'finite_cluster':
+        raise ValueError('The boundary of a Bloch model is always periodic')
+    if boundary == 'periodic':
+        raise ValueError(
+            'An open lattice does not define the bonds that would close it. '
+            'Start from the periodic lattice, which can be opened.'
+        )
+    bonds = [bond for bond in model_spec.get('bonds') or [] if isinstance(bond, dict)]
+    kept = [bond for bond in bonds if not boolean(bond.get('periodic') or False, 'bond.periodic')]
+    if len(kept) == len(bonds):
+        raise ValueError(
+            'Cannot open this lattice: none of its bonds is marked periodic. '
+            'Provide the open lattice explicitly.'
+        )
+    model_spec['bonds'] = kept
+    model_spec['boundary'] = boundary
+    model_spec['graph'] = model_spec_graph_view(model_spec)
+
+
+def set_model_parameter(model_spec: Dict[str, Any], parameter: str, value: Any) -> None:
+    """Set one parameter of the whole model, for sweeps and for operations alike."""
+
+    if parameter not in GLOBAL_PARAMETERS:
+        raise ValueError('Unsupported global model parameter: {0}'.format(parameter))
+    if parameter == 'nelec':
+        nelec = normalize_nelec_value(value)
+        model_spec.update(nelec=nelec, spin_multiplicity=abs(nelec[0] - nelec[1]) + 1)
+    elif parameter == 'boundary':
+        set_boundary(model_spec, value)
+    elif parameter == 'spin_multiplicity':
+        set_spin_multiplicity(model_spec, value)
+    else:
+        number = finite_float(value, parameter)
+        value = value if isinstance(value, int) else number
+        for site in model_spec.get('sites', []) if parameter in SITE_PARAMETERS else ():
+            site[parameter] = value
+        for bond in model_spec.get('bonds', []) if parameter in BOND_PARAMETERS else ():
+            bond[parameter] = bond['effective_' + parameter] = value
+        model_spec.setdefault('globals', {})[parameter] = value
+
+
 def _as_list(value: Any) -> List[Any]:
     if isinstance(value, list):
         return value
@@ -73,6 +143,16 @@ def _bond_lookup(model_spec: Dict[str, Any]) -> Dict[int, Dict[str, Any]]:
     }
 
 
+def _site_positions(sites: List[Dict[str, Any]]) -> List[Tuple[float, float]]:
+    """Site coordinates for a geometric selection; a one-axis lattice may omit the other axis."""
+
+    present = [axis for axis in ('x', 'y') if any(site.get(axis) is not None for site in sites)]
+    if not present or any(site.get(axis) is None for site in sites for axis in present):
+        raise ValueError('This site selector needs coordinates (x, y) on every site')
+    x, y = ([finite_float(site[axis], axis) if axis in present else 0.0 for site in sites] for axis in ('x', 'y'))
+    return list(zip(x, y))
+
+
 def _site_ids_from_selector(model_spec: Dict[str, Any], selector: Dict[str, Any]) -> List[int]:
     kind = str(selector.get('kind') or selector.get('type') or '').strip().lower()
     sites = [site for site in model_spec.get('sites', []) if isinstance(site, dict)]
@@ -83,45 +163,41 @@ def _site_ids_from_selector(model_spec: Dict[str, Any], selector: Dict[str, Any]
     if kind == 'boundary_sites':
         if not sites:
             return []
-        xs = [float(site.get('x', 0.0)) for site in sites]
-        ys = [float(site.get('y', 0.0)) for site in sites]
-        min_x, max_x = min(xs), max(xs)
-        min_y, max_y = min(ys), max(ys)
+        if str(model_spec.get('boundary') or 'open').strip().lower() == 'periodic':
+            raise ValueError('boundary_sites requires an open lattice; a periodic one has no edge')
         tolerance = float(selector.get('tolerance', 1e-8))
+        coordinates = dict(zip(('x', 'y'), zip(*_site_positions(sites))))
+        extent = {axis: max(values) - min(values) for axis, values in coordinates.items()}
+        # An axis along which the lattice does not extend has no edge.
+        axes = [axis for axis in ('x', 'y') if extent[axis] > tolerance]
+        if str(model_spec.get('dimension')) == '1':
+            axes = [max(('x', 'y'), key=lambda axis: extent[axis])]
+        if len(sites) > 1 and not any(extent[axis] > tolerance for axis in axes):
+            raise ValueError('boundary_sites cannot find an edge: all sites have the same position')
         return [
             int(site['id'])
-            for site in sites
-            if 'id' in site and (
-                abs(float(site.get('x', 0.0)) - min_x) <= tolerance
-                or abs(float(site.get('x', 0.0)) - max_x) <= tolerance
-                or abs(float(site.get('y', 0.0)) - min_y) <= tolerance
-                or abs(float(site.get('y', 0.0)) - max_y) <= tolerance
+            for index, site in enumerate(sites)
+            if 'id' in site and any(
+                min(coordinates[axis][index] - min(coordinates[axis]),
+                    max(coordinates[axis]) - coordinates[axis][index]) <= tolerance
+                for axis in axes
             )
         ]
     if kind == 'nearest_to':
         x_target = float(selector.get('x', 0.0))
         y_target = float(selector.get('y', 0.0))
         count = integer(selector.get('count', 1), 'selector.count')
-        ranked = sorted(
-            sites,
-            key=lambda site: (
-                (float(site.get('x', 0.0)) - x_target) ** 2
-                + (float(site.get('y', 0.0)) - y_target) ** 2
-            ),
-        )
-        return [int(site['id']) for site in ranked[:count] if 'id' in site]
+        distances = [(x - x_target) ** 2 + (y - y_target) ** 2 for x, y in _site_positions(sites)]
+        ranked = sorted(range(len(sites)), key=distances.__getitem__)
+        return [int(sites[index]['id']) for index in ranked[:count] if 'id' in sites[index]]
     if kind == 'within_radius':
         x_target = float(selector.get('x', 0.0))
         y_target = float(selector.get('y', 0.0))
         radius2 = float(selector.get('radius', 0.0)) ** 2
         return [
             int(site['id'])
-            for site in sites
-            if 'id' in site
-            and (
-                (float(site.get('x', 0.0)) - x_target) ** 2
-                + (float(site.get('y', 0.0)) - y_target) ** 2
-            ) <= radius2
+            for site, (x, y) in zip(sites, _site_positions(sites))
+            if 'id' in site and (x - x_target) ** 2 + (y - y_target) ** 2 <= radius2
         ]
     raise ValueError('Unsupported site selector: {0}'.format(kind or selector))
 
@@ -252,16 +328,9 @@ def apply_model_operation(model_spec: Dict[str, Any], operation: Dict[str, Any])
     if op_name not in MODEL_OPERATION_NAMES:
         raise ValueError('Unsupported model operation: {0}'.format(op_name or operation))
     if op_name == 'set_global_parameter':
-        parameter = str(operation.get('parameter') or '').strip()
-        if parameter not in GLOBAL_PARAMETERS:
-            raise ValueError('Unsupported global model parameter: {0}'.format(parameter))
         if 'value' not in operation:
             raise ValueError('set_global_parameter requires value')
-        value = operation['value']
-        model_spec.setdefault('globals', {})[parameter] = value
-        target = _set_site_parameter if parameter in SITE_PARAMETERS else _set_bond_parameter
-        selector = {'kind': 'all_sites' if parameter in SITE_PARAMETERS else 'all_bonds'}
-        target(model_spec, {'selector': selector, 'parameter': parameter, 'value': value}, 'set')
+        set_model_parameter(model_spec, str(operation.get('parameter') or '').strip(), operation['value'])
         return model_spec
     if op_name in ('set_site_parameter', 'shift_site_parameter', 'scale_site_parameter'):
         _set_site_parameter(model_spec, operation, op_name.split('_', 1)[0])
@@ -311,15 +380,10 @@ def apply_model_operation(model_spec: Dict[str, Any], operation: Dict[str, Any])
         )
         if value is None:
             raise ValueError('change_nelec requires an electron count')
-        normalized = normalize_nelec_value(value)
-        model_spec['nelec'] = normalized
-        model_spec['spin_multiplicity'] = abs(normalized[0] - normalized[1]) + 1
+        set_model_parameter(model_spec, 'nelec', value)
         return model_spec
     if op_name == 'change_boundary':
-        boundary = str(operation.get('boundary') or operation.get('value') or '').strip().lower()
-        if boundary not in ('open', 'periodic'):
-            raise ValueError('change_boundary requires boundary=open or boundary=periodic')
-        model_spec['boundary'] = boundary
+        set_boundary(model_spec, operation.get('boundary') or operation.get('value'))
         return model_spec
     if op_name == 'change_solver':
         solver = str(operation.get('solver') or operation.get('value') or '').strip().lower()
@@ -336,6 +400,7 @@ def apply_model_operations(
     if not isinstance(operations, list) or not operations:
         raise ValueError('Model operations must be a non-empty list')
     next_spec = copy.deepcopy(model_spec)
+    type_model_fields(next_spec)
     for index, operation in enumerate(operations):
         try:
             apply_model_operation(next_spec, operation)
@@ -368,6 +433,13 @@ def describe_model_changes(before: Dict[str, Any], after: Dict[str, Any]) -> Lis
                     'scope': 'bond', 'id': bond_id, 'parameter': parameter,
                     'before': old, 'after': new,
                 })
+    for bond_id in sorted(set(before_bonds).symmetric_difference(after_bonds)):
+        old_bond, new_bond = before_bonds.get(bond_id), after_bonds.get(bond_id)
+        changes.append({
+            'scope': 'bond', 'id': bond_id, 'parameter': 'endpoints',
+            'before': [old_bond.get('source'), old_bond.get('target')] if old_bond else None,
+            'after': [new_bond.get('source'), new_bond.get('target')] if new_bond else None,
+        })
     for field in ('nelec', 'spin_multiplicity', 'boundary', 'solver'):
         if before.get(field) != after.get(field):
             changes.append({

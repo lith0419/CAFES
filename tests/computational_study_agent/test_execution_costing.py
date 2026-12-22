@@ -305,64 +305,30 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
             self.assertIn('automatic_retry', approval_sources)
             self.assertIn('explicit_rerun', approval_sources)
 
-    def test_cost_estimate_gates_large_fci_plan_before_execution(self):
+    def test_large_fci_plan_needs_approval_before_execution(self):
         model_spec = {
-            'model': 'hubbard',
-            'nelec': [12, 12],
+            'model': 'hubbard', 'nelec': [12, 12], 'bonds': [],
             'sites': [{'id': index, 'x': index, 'y': 0} for index in range(24)],
-            'bonds': [],
         }
         case = StudyCase(
-            case_id='case-0001',
-            label='large fci',
-            request={
-                'task_type': 'model_hamiltonian',
-                'solver': 'fci',
-                'model_hamiltonian': {'spec': model_spec},
-            },
-            model_spec=model_spec,
+            case_id='case-0001', label='large fci', model_spec=model_spec,
+            request={'task_type': 'model_hamiltonian', 'solver': 'fci', 'model_hamiltonian': {'spec': model_spec}},
         )
-        plan = StudyPlan(
-            study_id='cost-gate',
-            name='cost-gate',
-            objective='validate cost approval',
-            system_type='model_hamiltonian',
-            cases=[case],
-            observables=['energy'],
-        )
-        estimate = estimate_plan_cost(plan.cases, plan.system_type)
+        estimate = estimate_plan_cost([case], 'model_hamiltonian')
         self.assertTrue(estimate['approval_required'])
         self.assertFalse(estimate['can_execute'])
         self.assertGreater(estimate['cases'][0]['determinant_count'], 1_000_000)
-        with tempfile.TemporaryDirectory() as tmpdir, self.assertRaises(CostApprovalRequired):
-            run_study(plan, work_dir=tmpdir)
-
-    def test_explicit_resource_approval_allows_a_cost_gated_plan_to_reach_execution(self):
-        model_spec = {
-            'model': 'hubbard',
-            'nelec': [12, 12],
-            'sites': [{'id': index, 'x': index, 'y': 0} for index in range(24)],
-            'bonds': [],
-        }
-        case = StudyCase(
-            case_id='case-0001',
-            label='large fci',
-            request={'task_type': 'model_hamiltonian', 'solver': 'fci', 'model_hamiltonian': {'spec': model_spec}},
-            model_spec=model_spec,
-        )
-        plan = StudyPlan(
-            study_id='cost-approved',
-            name='cost-approved',
-            objective='validate cost approval',
-            system_type='model_hamiltonian',
-            cases=[case],
-            observables=['energy'],
-            resource_policy={'approved': True},
-        )
-        with unittest.mock.patch('pyscf_agent.executors.local.run_workflow_sequential', side_effect=RuntimeError('executor reached')):
-            with tempfile.TemporaryDirectory() as tmpdir:
-                with self.assertRaisesRegex(RuntimeError, 'executor reached'):
-                    run_study(plan, work_dir=tmpdir)
+        for approved, expected in ((False, CostApprovalRequired), (True, RuntimeError)):
+            plan = StudyPlan(
+                study_id='cost-gate', name='cost-gate', objective='validate cost approval',
+                system_type='model_hamiltonian', cases=[case], observables=['energy'],
+                resource_policy={'approved': approved},
+            )
+            with self.subTest(approved=approved), tempfile.TemporaryDirectory() as tmpdir, unittest.mock.patch(
+                'pyscf_agent.executors.local.run_workflow_sequential', side_effect=RuntimeError('executor reached'),
+            ) as runner, self.assertRaises(expected):
+                run_study(plan, work_dir=tmpdir)
+            self.assertEqual(runner.called, approved)
 
     def test_full_fci_diagonalization_uses_dense_cost_and_limit(self):
         def model_spec(site_count, nelec):

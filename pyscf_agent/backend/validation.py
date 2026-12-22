@@ -5,11 +5,13 @@ import math
 import re
 from typing import Any, Dict, List, Optional
 
+from ..input_validation import finite_float, integer_list
 from ..registry import default_registry
 from ..registry.platform import DENSITY_FITTING_AUXBASIS_RECOMMENDATIONS, density_fitting_scopes
 from ..providers.block2.bond_dimension import target_sector_dimension
 from ..contracts import SAFE_TOKEN_PATTERN, SUPPORTED_AUXBASIS_SETS, TaskSpec, normalize_orbital_processing
 from .active_space_probe import ACTIVE_SPACE_PROBE_MODULE_ID
+from .one_particle_state import _atom_symbols
 from .state import _make_error
 from ..pyscf_i18n import t
 
@@ -608,6 +610,75 @@ def _validate_initial_state_spec(task_spec: TaskSpec) -> List[Dict[str, Any]]:
     return []
 
 
+def _validate_model_outputs(task_spec: TaskSpec) -> List[Dict[str, Any]]:
+    from .model_hamiltonian.solver import COMPLETE_SPECTRUM_OUTPUTS, SITE_OBSERVABLES
+
+    known = {'gap', *COMPLETE_SPECTRUM_OUTPUTS, *SITE_OBSERVABLES}
+    known.update(
+        entry.contract.id for entry in default_registry().entries_for(kind='observable')
+        if not entry.namespace.startswith(('molecular.', 'periodic.'))
+    )
+    unsupported = [output for output in task_spec.analysis.outputs if output not in known]
+    if not unsupported:
+        return []
+    return [_make_error(
+        'validation', 'unsupported_analysis_outputs',
+        'Model Hamiltonian tasks do not provide these outputs: {0}.'.format(', '.join(map(str, unsupported))),
+        details={'unsupported_outputs': unsupported},
+    )]
+
+
+def _validate_active_electrons(task_spec: TaskSpec) -> List[Dict[str, Any]]:
+    """Reject active-space electron counts that no determinant can satisfy."""
+    ncas, nelecas = task_spec.active_space.ncas, task_spec.active_space.nelecas
+    if task_spec.method.name not in ('casci', 'casscf') or not ncas or ncas < 0 or nelecas is None:
+        return []
+    spin, restricted = int(task_spec.system.spin), task_spec.method.restricted is not False
+    if isinstance(nelecas, tuple):
+        if len(nelecas) != 2 or min(nelecas) < 0:
+            return []  # reported by the general field check
+        nalpha, nbeta = nelecas
+        parity_ok = True
+    else:
+        parity_ok = (nelecas - spin) % 2 == 0
+        nalpha, nbeta = (nelecas + spin) // 2, (nelecas - spin) // 2
+    problem = None
+    if not parity_ok:
+        problem = '{0} active electrons cannot have spin {1} (2S)'.format(nelecas, spin)
+    elif not (0 <= nalpha <= ncas and 0 <= nbeta <= ncas):
+        problem = '({0}, {1}) electrons do not fit in {2} active orbitals'.format(nalpha, nbeta, ncas)
+    elif restricted and nalpha - nbeta != spin:
+        problem = '({0}, {1}) active electrons do not match system.spin={2}'.format(nalpha, nbeta, spin)
+    else:
+        total = _total_electrons(task_spec)
+        if total is not None:
+            available = ((total + spin) // 2, (total - spin) // 2)
+            if nalpha > available[0] or nbeta > available[1]:
+                problem = '({0}, {1}) active electrons exceed the ({2}, {3}) electrons of the system'.format(
+                    nalpha, nbeta, *available,
+                )
+            elif restricted and (total - nalpha - nbeta) % 2:
+                problem = '{0} active electrons do not leave a closed-shell core of a system with {1} electrons'.format(
+                    nalpha + nbeta, total,
+                )
+    if problem is None:
+        return []
+    return [_make_error(
+        'validation', 'invalid_active_space_electrons', 'active_space.nelecas is not possible: {0}.'.format(problem),
+        details={'ncas': ncas, 'nelecas': nelecas, 'spin': spin},
+    )]
+
+
+def _total_electrons(task_spec: TaskSpec) -> Optional[int]:
+    from pyscf.data.elements import charge
+
+    try:
+        nuclear_charges = [charge(symbol) for symbol in _atom_symbols(task_spec.system.atom)]
+        return sum(nuclear_charges) - int(task_spec.system.charge) if nuclear_charges else None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
 def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any]) -> List[Dict[str, Any]]:
     errors = []
     solver_name = str(task_spec.solver.name or '').strip().lower().replace('-', '_')
@@ -690,7 +761,10 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
         nelec = model_spec.get('nelec') if isinstance(model_spec, dict) else None
         if isinstance(sites, list) and isinstance(nelec, (list, tuple)) and len(nelec) == 2:
             norb = len(sites)
-            nalpha, nbeta = (int(value) for value in nelec)
+            try:
+                nalpha, nbeta = integer_list(nelec, 'nelec')
+            except ValueError:
+                return errors  # already reported with the model
             if 0 <= nalpha <= norb and 0 <= nbeta <= norb:
                 root_capacity = math.comb(norb, nalpha) * math.comb(norb, nbeta)
                 if nroots > root_capacity:
@@ -870,8 +944,10 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
             raw_weights = None
     if raw_weights is not None:
         try:
-            weights = [float(value) for value in raw_weights]
-        except (TypeError, ValueError):
+            if not isinstance(raw_weights, (list, tuple)):
+                raise ValueError('state_average_weights must be a list')
+            weights = [finite_float(value) for value in raw_weights]
+        except ValueError:
             weights = []
         if (
             not nroots_valid
@@ -1074,6 +1150,7 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
                     'active_space.nelecas must be a nonnegative integer or a two-item electron tuple.',
                     details={'nelecas': nelecas},
                 ))
+        errors.extend(_validate_active_electrons(task_spec))
         errors.extend(_validate_active_orbital_indices(task_spec))
         if task_spec.active_space.selection_method not in ('manual', 'occupation_window', 'energy_window', 'avas'):
             errors.append(_make_error(

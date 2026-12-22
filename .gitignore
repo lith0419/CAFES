@@ -2,11 +2,18 @@ runs/
 block2-scratch/
 /remote-*-job.json
 # Local execution state, remote bindings, numerical data and inspection files.
-/.pyscf-agent/
+.pyscf-agent/
 /tmp/
-/.venv/
-/venv/
-/llm.env
+.venv/
+venv/
+cafes-workshop/
+.ipynb_checkpoints/
+llm.env
+remote.ini
+server-slurm.ini
+!/pyscf_agent/resources/templates/llm.env
+!/pyscf_agent/resources/templates/remote.ini
+!/pyscf_agent/resources/templates/server-slurm.ini
 /build/
 /dist/
 *.egg-info/
@@ -43,4 +50,4 @@ __pycache__/
 /docs/guides/qm9_500_ccsdt/
 /docs/guides/qm9_500_dft_aimd/
 
-/output/
+output/

@@ -14,6 +14,9 @@ from ..schema_contracts import (
     SLURM_BATCH_MANIFEST_SCHEMA as SLURM_BATCH_MANIFEST_SCHEMA,
 )
 
+# Present in a run directory while one Slurm batch owns that run.
+RUN_CLAIM_FILENAME = 'run-claim.json'
+
 
 class JobState(str, Enum):
     """Scheduler-level lifecycle state for one submitted task."""

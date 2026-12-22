@@ -79,8 +79,8 @@ class WebUiTests(unittest.TestCase):
     def test_page_loads_versioned_assets_in_dependency_order(self):
         self.assertIn('<title>Calculation Assistant</title>', self.page.html)
         self.assertIn('<h1 id="hero-title">Calculation Assistant</h1>', self.page.html)
-        self.assertRegex(self.page.html, r'/assets/assistant\.css\?v=[0-9a-f]{12}')
-        self.assertRegex(self.page.html, r'/assets/assistant-core\.js\?v=[0-9a-f]{12}')
+        self.assertRegex(self.page.html, r'\"assets/assistant\.css\?v=[0-9a-f]{12}')
+        self.assertRegex(self.page.html, r'\"assets/assistant-core\.js\?v=[0-9a-f]{12}')
         scripts = self.page.scripts
         self.assertLess(scripts.index('shared.js'), scripts.index('assistant-core.js'))
         self.assertLess(scripts.index('execution-targets.js'), scripts.index('assistant-init.js'))
@@ -186,6 +186,7 @@ class AssistantBehaviorTests(unittest.TestCase):
             };
             const requests = [];
             const responses = {};
+            const AgentUI = {appUrl: path => path};
             async function fetch(path, options) {
               const body = JSON.parse(options.body);
               requests.push({path, body});

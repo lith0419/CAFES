@@ -367,7 +367,7 @@ async function previewModelHamiltonianStructure() {
   }
   resetModelHamiltonianStructurePreview(t('modelHamiltonianPreviewLoading'));
   try {
-    const response = await fetch('/api/model-hamiltonian-preview', {
+    const response = await fetch(AgentUI.appUrl('/api/model-hamiltonian-preview'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -622,7 +622,7 @@ async function previewPeriodicStructure() {
   }
   resetPeriodicStructurePreview(t('periodicPreviewLoading'));
   try {
-    const response = await fetch('/api/periodic-structure-preview', {
+    const response = await fetch(AgentUI.appUrl('/api/periodic-structure-preview'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -869,7 +869,7 @@ function openModelHamiltonianBuilder() {
     run_id: runId,
     target: 'agent',
   });
-  window.open(`/model-hamiltonian-builder/?${params.toString()}`, 'pyscf-agent-model-builder');
+  window.open(AgentUI.appUrl(`/model-hamiltonian-builder/?${params.toString()}`), 'pyscf-agent-model-builder');
 }
 
 function handleBuilderMessage(event) {

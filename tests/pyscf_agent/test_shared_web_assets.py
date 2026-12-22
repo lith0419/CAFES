@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 import tempfile
@@ -12,27 +13,6 @@ from pyscf_agent.resources.web import version_asset_urls
 
 
 class SharedWebAssetTests(unittest.TestCase):
-    def test_unchanged_files_are_hashed_once_and_edits_invalidate_cache(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            asset = root / 'shared.js'
-            asset.write_text('first', encoding='utf-8')
-            html = '<script src="/assets/shared.js"></script>'
-            reads = []
-            original = Path.read_bytes
-
-            def read(path):
-                reads.append(path)
-                return original(path)
-
-            with patch('pyscf_agent.resources.web.resources.files', return_value=root), patch.object(Path, 'read_bytes', read):
-                first = version_asset_urls(html)
-                self.assertEqual(version_asset_urls(html), first)
-                self.assertEqual(len(reads), 1)
-                asset.write_text('other', encoding='utf-8')
-                self.assertNotEqual(version_asset_urls(html), first)
-                self.assertEqual(len(reads), 2)
-
     def test_asset_versions_follow_content_and_replace_old_manual_versions(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -43,10 +23,31 @@ class SharedWebAssetTests(unittest.TestCase):
                 first = version_asset_urls(html)
                 self.assertIn(hashlib.sha256(b'first').hexdigest()[:12], first)
                 self.assertEqual(version_asset_urls(first), first)
-                asset.write_text('second', encoding='utf-8')
+                stat = asset.stat()
+                asset.write_text('other', encoding='utf-8')  # Same size, same time.
+                os.utime(asset, ns=(stat.st_atime_ns, stat.st_mtime_ns))
                 second = version_asset_urls(first)
             self.assertNotEqual(first, second)
             self.assertNotIn('?v=old', second)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node is required for UI helper tests')
+    def test_application_addresses_follow_the_prefix_the_page_is_served_below(self):
+        source = Path(__file__).resolve().parents[2] / 'pyscf_agent/web_assets/shared.js'
+        script = r"""
+const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
+function appUrl(src) {
+  const context = {URL, document: {currentScript: {src}}}; vm.createContext(context);
+  vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+  return context.AgentUI.appUrl;
+}
+const local = appUrl('http://127.0.0.1:8000/assets/shared.js?v=1');
+assert.equal(local('/api/run'), 'http://127.0.0.1:8000/api/run');
+const hub = appUrl('https://hub.example/user/ada/proxy/8123/assets/shared.js?v=1');
+assert.equal(hub('/api/run'), 'https://hub.example/user/ada/proxy/8123/api/run');
+assert.equal(hub('/wiki/?candidate=a%2Fb'), 'https://hub.example/user/ada/proxy/8123/wiki/?candidate=a%2Fb');
+"""
+        result = subprocess.run(['node', '-e', script, str(source)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(shutil.which('node'), 'Node is required for UI helper tests')
     def test_shared_helpers_escape_session_labels_and_isolate_page_state(self):

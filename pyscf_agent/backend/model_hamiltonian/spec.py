@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 from typing import Any, Dict, List
 
+from ...input_validation import boolean, finite_float, integer
 from ...registry import default_registry
 from ...registry.platform import SUPPORTED_MODEL_HAMILTONIANS, SUPPORTED_MODEL_SOLVERS
 
@@ -162,8 +163,52 @@ def load_model_spec_from_file(path_value: str) -> Dict[str, Any]:
     return parse_model_spec_from_python_input(text)
 
 
+SITE_FIELD_TYPES = {
+    'id': integer, 'x': finite_float, 'y': finite_float, 'epsilon': finite_float, 'U': finite_float,
+}
+BOND_FIELD_TYPES = {
+    'id': integer, 'source': integer, 'target': integer,
+    't': finite_float, 'V': finite_float, 'effective_t': finite_float, 'effective_V': finite_float,
+    'periodic': boolean, 'add_hermitian_conjugate': boolean,
+}
+# For these fields null means the same as leaving the field out.
+NULLABLE_FIELDS = frozenset({'x', 'y', 'periodic', 'add_hermitian_conjugate'})
+
+
+def type_model_fields(spec: Dict[str, Any]) -> List[str]:
+    """Give every site, bond and electron-count field its declared type in place.
+
+    Later steps read these fields directly, so a string such as "false" must not
+    reach them. A value that cannot be converted is kept and reported.
+    """
+    errors: List[str] = []
+    for name, types in (('site', SITE_FIELD_TYPES), ('bond', BOND_FIELD_TYPES)):
+        items = spec.get(name + 's')
+        for index, item in enumerate(items if isinstance(items, list) else []):
+            for field, convert in types.items():
+                if not isinstance(item, dict) or field not in item:
+                    continue
+                value = item[field]
+                if value is None and field in NULLABLE_FIELDS:
+                    continue
+                try:
+                    typed = convert(value, '{0}[{1}].{2}'.format(name, index, field))
+                except ValueError as exc:
+                    errors.append(str(exc))
+                    continue
+                # An integer written for a real-valued field is already a number.
+                item[field] = value if convert is finite_float and isinstance(value, int) else typed
+    if isinstance(spec.get('nelec'), (list, tuple)):
+        try:
+            spec['nelec'] = [integer(value) for value in spec['nelec']]
+        except ValueError:
+            pass  # The electron-count checks report it.
+    return errors
+
+
 def normalize_model_spec(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
     spec = copy.deepcopy(raw_spec)
+    type_model_fields(spec)
     spec.setdefault('schema', MODEL_HAMILTONIAN_SCHEMA)
     spec.setdefault('model', 'hubbard')
     representation = normalize_model_representation(spec.get('representation'))
@@ -179,8 +224,8 @@ def normalize_model_spec(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
         nelec = spec.get('nelec')
         if isinstance(nelec, (list, tuple)) and len(nelec) == 2:
             try:
-                derived_multiplicity = abs(int(nelec[0]) - int(nelec[1])) + 1
-            except (TypeError, ValueError):
+                derived_multiplicity = abs(integer(nelec[0]) - integer(nelec[1])) + 1
+            except ValueError:
                 derived_multiplicity = None
             if derived_multiplicity is not None:
                 spec.setdefault('spin_multiplicity', derived_multiplicity)
@@ -247,13 +292,10 @@ def _as_float(value: Any, field: str, errors: List[str], default: float = 0.0) -
 
 
 def _as_int(value: Any, field: str, errors: List[str], default: int = 0) -> int:
-    if isinstance(value, bool):
-        errors.append('{0} must be an integer'.format(field))
-        return default
     try:
-        return int(value)
-    except (TypeError, ValueError):
-        errors.append('{0} must be an integer'.format(field))
+        return integer(value, field)
+    except ValueError as exc:
+        errors.append(str(exc))
         return default
 
 
@@ -442,6 +484,8 @@ def validate_model_hamiltonian_spec(spec: Dict[str, Any], solver_name: Any = Non
     errors: List[str] = []
     if not isinstance(spec, dict):
         return ['Model Hamiltonian spec must be an object']
+    spec = copy.deepcopy(spec)
+    errors.extend(type_model_fields(spec))
     representation = normalize_model_representation(spec.get('representation'))
     solver_name = normalize_solver_name(
         solver_name or spec.get('solver') or ('tight_binding' if representation == 'bloch' else 'fci')
@@ -488,8 +532,6 @@ def validate_model_hamiltonian_spec(spec: Dict[str, Any], solver_name: Any = Non
             continue
         site_id = _as_int(site.get('id'), 'site[{0}].id'.format(index), errors, default=index)
         site_ids.append(site_id)
-        _as_float(site.get('epsilon', 0.0), 'site[{0}].epsilon'.format(index), errors)
-        _as_float(site.get('U', 0.0), 'site[{0}].U'.format(index), errors)
     if len(site_ids) != len(set(site_ids)):
         errors.append('Site ids must be unique')
     site_id_set = set(site_ids)
@@ -503,8 +545,11 @@ def validate_model_hamiltonian_spec(spec: Dict[str, Any], solver_name: Any = Non
             nbeta = _as_int(nelec[1], 'nelec[1]', errors)
             if nalpha < 0 or nbeta < 0:
                 errors.append('nelec values must be non-negative')
-            if sites and nalpha + nbeta > 2 * len(sites):
-                errors.append('nelec exceeds the spin-orbital capacity of the model')
+            if sites and max(nalpha, nbeta) > len(sites):
+                errors.append(
+                    'nelec exceeds the spin-orbital capacity of the model: '
+                    'at most {0} electrons per spin'.format(len(sites))
+                )
             multiplicity = _as_int(
                 spec.get('spin_multiplicity', abs(nalpha - nbeta) + 1),
                 'spin_multiplicity',
@@ -533,8 +578,6 @@ def validate_model_hamiltonian_spec(spec: Dict[str, Any], solver_name: Any = Non
             errors.append('bond[{0}].source references an unknown site'.format(index))
         if target not in site_id_set:
             errors.append('bond[{0}].target references an unknown site'.format(index))
-        _as_float(bond.get('effective_t', bond.get('t', 0.0)), 'bond[{0}].t'.format(index), errors)
-        _as_float(bond.get('effective_V', bond.get('V', 0.0)), 'bond[{0}].V'.format(index), errors)
         if representation == 'bloch':
             cell_offset = bond.get('cell_offset')
             dimension = _dimension_value(spec.get('dimension'))
@@ -546,10 +589,8 @@ def validate_model_hamiltonian_spec(spec: Dict[str, Any], solver_name: Any = Non
                         errors.append('bond[{0}].cell_offset[{1}] must be an integer'.format(index, component))
                 if source == target and all(int(float(value)) == 0 for value in cell_offset if _is_integer_value(value)) and all(_is_integer_value(value) for value in cell_offset):
                     errors.append('bond[{0}] cannot be an on-site zero-cell-offset bond; use site epsilon instead'.format(index))
-            if 'add_hermitian_conjugate' in bond and not isinstance(bond.get('add_hermitian_conjugate'), bool):
-                errors.append('bond[{0}].add_hermitian_conjugate must be boolean'.format(index))
 
-    return errors
+    return list(dict.fromkeys(errors))
 
 
 def normalize_solver_name(value: Any) -> str:

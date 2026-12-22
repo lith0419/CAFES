@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
 import importlib.metadata
 import importlib.resources
@@ -37,7 +38,7 @@ CONDA_DEPENDENCIES = (
     ('matplotlib>=3.7', 'matplotlib'),
 )
 PIP_PACKAGES = (
-    'setuptools>=61',
+    'setuptools>=77',
     'wheel',
     'build>=1.2,<2',
     'langgraph>=0.6.11,<1.0',
@@ -72,15 +73,13 @@ class EnvironmentCheck:
         return self.status in ('ok', 'info')
 
 
-def is_conda_environment(
-    *,
-    prefix: Optional[str] = None,
-    environ: Optional[Mapping[str, str]] = None,
-) -> bool:
-    values = environ if environ is not None else os.environ
-    active_prefix = str(values.get('CONDA_PREFIX') or '').strip()
-    candidate = Path(prefix or sys.prefix).expanduser()
-    return bool(active_prefix or (candidate / 'conda-meta').is_dir())
+def is_conda_environment(*, prefix: Optional[str] = None) -> bool:
+    """Whether the running interpreter itself belongs to a Conda environment.
+
+    CONDA_PREFIX describes the shell. It stays set inside a venv created from an
+    active Conda environment, where Conda packages must not be installed.
+    """
+    return (Path(prefix or sys.prefix).expanduser() / 'conda-meta').is_dir()
 
 
 def conda_executable(
@@ -93,12 +92,23 @@ def conda_executable(
 
 
 def missing_conda_packages() -> Tuple[str, ...]:
+    """Packages that are absent or outside the version range of this project."""
+    from packaging.requirements import Requirement
+
+    ranges = {}
+    for declaration in _project_metadata()[1]:
+        requirement = Requirement(declaration)
+        ranges[requirement.name.lower()] = requirement.specifier
     missing = []
     for specification, distribution in CONDA_DEPENDENCIES:
+        supported = ranges.get(distribution.lower())
         try:
-            importlib.metadata.version(distribution)
+            installed = importlib.metadata.version(distribution)
         except importlib.metadata.PackageNotFoundError:
-            missing.append(specification)
+            installed = None
+        if installed is None or (supported and installed not in supported):
+            name = Requirement(specification).name
+            missing.append('{0}{1}'.format(name, supported) if supported else specification)
     return tuple(missing)
 
 
@@ -607,14 +617,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             write_verification_report,
         )
 
-        report = (
-            verify_clean_install(
-                str(SOURCE_ROOT),
-                wheelhouse=args.wheelhouse,
+        if SOURCE_ROOT is None and args.wheelhouse:
+            print('--wheelhouse applies to a source checkout; an installed package can only '
+                  'verify itself. Run this command from the unpacked source instead.', file=sys.stderr)
+            return 2
+        # Numerical progress goes to stderr, so stdout is one JSON document.
+        with contextlib.redirect_stdout(sys.stderr):
+            report = (
+                verify_clean_install(
+                    str(SOURCE_ROOT),
+                    wheelhouse=args.wheelhouse,
+                )
+                if SOURCE_ROOT is not None
+                else verify_installed_package()
             )
-            if SOURCE_ROOT is not None
-            else verify_installed_package()
-        )
         if args.output:
             write_verification_report(report, args.output)
         print(json.dumps(report, ensure_ascii=False, indent=2))

@@ -405,6 +405,7 @@ assert.equal(periodicFormSeed.embedding.approved,false);
 applyTaskSpecToForm({task_type:'model_hamiltonian',model_hamiltonian:{spec:{sites:[]}},
  embedding:{provider:'libdmet2'},solver:{name:'dmet',options:{impurity_solver:'fci'}}});
 let submitted;
+globalThis.AgentUI={appUrl:path=>path};
 fetch=async(url, options)=>{
  assert.equal(url,'/api/model-hamiltonian-preview');
  submitted=JSON.parse(options.body);

@@ -94,8 +94,8 @@ class WikiPageTests(unittest.TestCase):
     def test_template_loads_packaged_assets_and_has_workspace_navigation(self):
         html = render_wiki_page()
         self.assertIn('lang="en"', html)
-        self.assertIn('href="/"', html)
-        self.assertIn('href="/computational-study/"', html)
+        self.assertIn('href="../"', html)
+        self.assertIn('href="../computational-study/"', html)
         self.assertRegex(html, r'/assets/wiki\.js\?v=[a-f0-9]{12}')
         self.assertRegex(html, r'/assets/wiki\.css\?v=[a-f0-9]{12}')
         self.assertIn('aria-live="polite"', html)
@@ -127,7 +127,7 @@ assert.equal(nodes.filter(node => node.tagName === 'TD').length, 2);
 assert.equal(nodes.filter(node => node.tagName === 'STRONG')[0].textContent, 'FCI');
 assert.equal(nodes.filter(node => node.tagName === 'CODE')[0].textContent, 'U=4');
 const links = nodes.filter(node => node.tagName === 'A'); assert.equal(links.length, 4);
-assert.equal(links[0].href, '/wiki/?page=builtin%3Aknown');
+assert.equal(links[0].href, '../wiki/?page=builtin%3Aknown');
 await links[0].fire('click', {preventDefault() {}}); assert.deepEqual(navigated, ['builtin:known']);
 assert.equal(links[1].rel, 'noopener noreferrer');
 assert(!nodes.some(node => ['SCRIPT','IMG','IFRAME'].includes(node.tagName)));

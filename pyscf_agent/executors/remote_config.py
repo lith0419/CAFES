@@ -50,11 +50,21 @@ class SshRemoteProfile:
 
 
 def resolve_remote_config_path(path: Optional[str] = None) -> Path:
+    """Return the remote.ini to read.
+
+    An explicit path or ``PYSCF_AGENT_REMOTE_CONFIG`` wins. Otherwise a
+    ``.pyscf-agent/remote.ini`` in the current directory (a per-worktree
+    binding) comes before ``~/.pyscf-agent/remote.ini``, which is where
+    ``pyscf-agent-configure init-config remote`` writes.
+    """
     configured = str(
         path or os.environ.get('PYSCF_AGENT_REMOTE_CONFIG') or ''
     ).strip()
-    candidate = Path(configured) if configured else DEFAULT_REMOTE_CONFIG_PATH
-    return candidate.expanduser().resolve()
+    if configured:
+        return Path(configured).expanduser().resolve()
+    local = DEFAULT_REMOTE_CONFIG_PATH.resolve()
+    user = (Path.home() / DEFAULT_REMOTE_CONFIG_PATH).resolve()
+    return local if local.is_file() or not user.is_file() else user
 
 
 def _required(
@@ -143,12 +153,21 @@ def load_remote_profile(
 ) -> SshRemoteProfile:
     source = resolve_remote_config_path(path)
     if not source.is_file():
+        searched = '' if path or os.environ.get('PYSCF_AGENT_REMOTE_CONFIG') else (
+            ' (also looked for {0}; create one with '
+            'pyscf-agent-configure init-config remote)'.format(Path.home() / DEFAULT_REMOTE_CONFIG_PATH)
+        )
         raise RemoteConfigurationError(
-            'Remote configuration file was not found: {0}'.format(source)
+            'Remote configuration file was not found: {0}{1}'.format(source, searched)
         )
     normalized_profile = str(profile_id or '').strip()
     if not normalized_profile:
         raise RemoteConfigurationError('A remote profile name is required')
+    if normalized_profile.lower() == 'local':
+        raise RemoteConfigurationError(
+            'The remote profile name "local" is reserved for calculations on this '
+            'computer; rename the [remote:{0}] section'.format(normalized_profile)
+        )
     section = 'remote:{0}'.format(normalized_profile)
     parser = configparser.ConfigParser(interpolation=None)
     try:

@@ -3,14 +3,18 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from pyscf_agent.executors import (
     JOB_HANDLE_SCHEMA,
     JOB_STATUS_SCHEMA,
     ExecutorContractError,
+    JobConflictError,
     JobNotReadyError,
     JobState,
     LocalExecutor,
+    LocalProcessExecutor,
+    SlurmExecutor,
     TaskExecutor,
 )
 
@@ -137,6 +141,43 @@ class LocalExecutorTests(unittest.TestCase):
             self.assertIn('calculation process stopped', status.message)
             with self.assertRaises(JobNotReadyError):
                 executor.fetch(handle)
+
+
+class RunOwnershipTests(unittest.TestCase):
+    """Two submissions must never share a run directory, whichever executors they use."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = directory.name
+        self.executors = {
+            'local': LocalExecutor(request_runner=lambda *_args, **_kwargs: {'task_report': {}}),
+            'process': LocalProcessExecutor(popen_factory=mock.Mock(side_effect=OSError('no worker'))),
+            'slurm': SlurmExecutor(command_runner=lambda _args: mock.Mock(stdout='100', stderr='', returncode=0)),
+        }
+
+    def submit(self, name, run_id):
+        return self.executors[name].submit_task('{}', run_id=run_id, work_dir=self.root)
+
+    def test_a_submitted_run_is_closed_to_every_executor(self):
+        for first in self.executors:
+            try:
+                self.submit(first, first)
+            except OSError:
+                pass  # The worker did not start, but the failed job is on record.
+            for second in self.executors:
+                with self.subTest(first=first, second=second), self.assertRaises(JobConflictError):
+                    self.submit(second, first)
+        with self.assertRaises(JobConflictError):
+            self.executors['local'].execute_task('{}', run_id='slurm', work_dir=self.root)
+
+    def test_a_submission_that_fails_before_starting_can_be_repeated(self):
+        for name, module in (('local', 'local'), ('process', 'local'), ('slurm', 'slurm')):
+            with self.subTest(name), mock.patch(
+                'pyscf_agent.executors.{0}._write_json_atomic'.format(module), side_effect=OSError('disk full'),
+            ), self.assertRaisesRegex(Exception, 'disk full'):
+                self.submit(name, name)
+            self.submit('slurm', name)
 
 
 if __name__ == '__main__':  # pragma: no cover

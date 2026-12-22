@@ -586,23 +586,13 @@ class Block2ProviderContractTests(unittest.TestCase):
         self.assertEqual(threading['n_threads_source'], 'solver_options')
         self.assertTrue(threading['nested_mkl'])
 
-    def test_runtime_threads_fall_back_to_pyscf_configuration(self):
-        options, threading = resolve_block2_runtime_options(
-            {},
-            environ={'OMP_NUM_THREADS': '9'},
-            pyscf_thread_reader=lambda: 5,
-        )
-        self.assertEqual(options['n_threads'], 5)
-        self.assertEqual(threading['n_threads_source'], 'pyscf.lib.num_threads')
-
-    def test_runtime_threads_use_blas_environment_without_pyscf_value(self):
-        options, threading = resolve_block2_runtime_options(
-            {},
-            environ={'OMP_NUM_THREADS': '7'},
-            pyscf_thread_reader=lambda: None,
-        )
-        self.assertEqual(options['n_threads'], 7)
-        self.assertEqual(threading['n_threads_source'], 'OMP_NUM_THREADS')
+    def test_runtime_threads_prefer_pyscf_over_the_blas_environment(self):
+        for pyscf_threads, expected in ((5, (5, 'pyscf.lib.num_threads')), (None, (7, 'OMP_NUM_THREADS'))):
+            with self.subTest(pyscf_threads=pyscf_threads):
+                options, threading = resolve_block2_runtime_options(
+                    {}, environ={'OMP_NUM_THREADS': '7'}, pyscf_thread_reader=lambda: pyscf_threads,
+                )
+                self.assertEqual((options['n_threads'], threading['n_threads_source']), expected)
 
     def test_provider_configuration_preserves_automatic_thread_resolution(self):
         options = normalized_block2_provider_options({'preset': 'screening'})
@@ -1043,58 +1033,24 @@ class Block2ProviderContractTests(unittest.TestCase):
         }
         self.assertIn('orbital_ordering_requires_block2', codes)
 
-    def test_probe_defers_target_block2_orbital_ordering_validation(self):
-        task_spec = task_spec_from_dict({
-            'task_type': 'molecular',
-            'method': {'name': 'hf', 'restricted': False},
+    def test_only_the_registered_probe_defers_block2_orbital_validation(self):
+        request = {
+            'task_type': 'molecular', 'method': {'name': 'hf', 'restricted': False},
             'active_space': {
-                'enabled': True,
-                'selection_method': 'occupation_window',
-                'target_method': 'casscf',
-                'target_solver': 'block2_dmrg',
-                'approved': False,
+                'enabled': True, 'selection_method': 'occupation_window', 'target_method': 'casscf',
+                'target_solver': 'block2_dmrg', 'approved': False,
             },
             'orbital_processing': {
-                'enabled': True,
-                'localization_method': 'pipek_mezey',
-                'localization_scope': 'active_space',
-                'orbital_ordering': 'fiedler',
+                'enabled': True, 'localization_method': 'pipek_mezey',
+                'localization_scope': 'active_space', 'orbital_ordering': 'fiedler',
             },
-            'workflow': {'modules': ['molecular.active_space_probe']},
-        })
-
-        codes = {
-            item['code']
-            for item in _validate_strong_correlation_spec(task_spec)
         }
-        self.assertNotIn('orbital_ordering_requires_block2', codes)
-        self.assertNotIn('active_space_localization_requires_block2_casci', codes)
-
-    def test_unregistered_hf_request_cannot_bypass_block2_orbital_validation(self):
-        task_spec = task_spec_from_dict({
-            'task_type': 'molecular',
-            'method': {'name': 'hf', 'restricted': False},
-            'active_space': {
-                'enabled': True,
-                'selection_method': 'occupation_window',
-                'target_method': 'casscf',
-                'target_solver': 'block2_dmrg',
-                'approved': False,
-            },
-            'orbital_processing': {
-                'enabled': True,
-                'localization_method': 'pipek_mezey',
-                'localization_scope': 'active_space',
-                'orbital_ordering': 'fiedler',
-            },
-        })
-
-        codes = {
-            item['code']
-            for item in _validate_strong_correlation_spec(task_spec)
-        }
-        self.assertIn('orbital_ordering_requires_block2', codes)
-        self.assertIn('active_space_localization_requires_block2_casci', codes)
+        checks = {'orbital_ordering_requires_block2', 'active_space_localization_requires_block2_casci'}
+        for workflow, expected in (({'modules': ['molecular.active_space_probe']}, set()), (None, checks)):
+            with self.subTest(workflow=workflow):
+                payload = {**request, 'workflow': workflow} if workflow else request
+                errors = _validate_strong_correlation_spec(task_spec_from_dict(payload))
+                self.assertEqual(checks & {item['code'] for item in errors}, expected)
 
     def test_block2_only_outputs_and_restart_reject_other_solvers(self):
         task_spec = task_spec_from_dict({

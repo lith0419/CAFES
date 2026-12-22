@@ -17,9 +17,10 @@ The PyPI project page shows `docs/pypi-description.md`, not `README.md`, because
 PyPI cannot resolve the README's repository-relative links. Keep its links
 absolute and pointing at the release tag, and update the tag in each release.
 
-Source snapshots and offline bundles omit private configuration, Git metadata,
-environments, caches, build outputs, local QM9 upload packages, and manuscript
-material (`docs/si/`, `manuscript/`). Run data are omitted by default.
+Source snapshots and offline bundles omit private configuration in any folder,
+files that Git ignores, Git metadata, environments, caches, build outputs, local
+QM9 upload packages, and manuscript material (`docs/si/`, `manuscript/`). Run
+data are omitted by default.
 
 ## Offline bundles
 
@@ -61,6 +62,7 @@ including renamed wheels. Check a formal release before publishing:
 
 ```sh
 python distribution/check_optional_payloads.py dist/pyscf_agent-*.whl dist/pyscf_agent-*.tar.gz
+python distribution/check_sdist.py dist/pyscf_agent-*.tar.gz   # every file is tracked by Git
 ```
 
 The check accepts wheels, source archives, staged source trees and wheelhouse

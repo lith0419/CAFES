@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from pyscf_agent.contracts import RuntimeSpec
 from pyscf_agent.backend.artifacts import retry_artifact_filename
 from pyscf_agent.backend.execution import result_analyst
 from pyscf_agent.backend.parsing import intent_parser, spec_builder, spec_validator
@@ -601,14 +602,14 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
     def test_model_fci_solver_requests_single_root(self):
         from pyscf import fci  # pylint: disable=import-outside-toplevel
 
-        original_kernel = fci.direct_spin1.kernel
+        original_kernel = fci.direct_spin1.FCISolver.kernel
         requested_roots = []
 
         def wrapped_kernel(*args, **kwargs):
             requested_roots.append(kwargs.get('nroots'))
             return original_kernel(*args, **kwargs)
 
-        with mock.patch('pyscf.fci.direct_spin1.kernel', side_effect=wrapped_kernel):
+        with mock.patch.object(fci.direct_spin1.FCISolver, 'kernel', autospec=True, side_effect=wrapped_kernel):
             run_model_hamiltonian_solver(hubbard_dimer_spec(), solver_name='fci', outputs=['energy'])
 
         self.assertEqual(requested_roots, [1])
@@ -949,6 +950,113 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
         self.assertTrue(any('Holstein-Hubbard' in message for message in errors))
         self.assertTrue(any('design_only' in message for message in errors))
         self.assertTrue(any('phonon Hilbert spaces' in message for message in errors))
+
+
+class ModelConsistencyTests(unittest.TestCase):
+    """A changed or reported model property must match the Hamiltonian that is solved."""
+
+    def test_boundary_and_spin_changes_reach_the_solved_hamiltonian(self):
+        from pyscf_agent.backend.model_hamiltonian.operations import set_boundary, set_spin_multiplicity
+
+        chain = hubbard_chain_spec(4, 2, 2)
+        ring = json.loads(json.dumps(chain))
+        ring['boundary'] = 'periodic'
+        ring['bonds'].append({'id': 99, 'source': 3, 'target': 0, 't': -1, 'V': 0, 'effective_t': -1,
+                              'periodic': True, 'offset': {'x': 4, 'y': 0}})
+        opened, triplet, direct = json.loads(json.dumps(ring)), json.loads(json.dumps(chain)), hubbard_chain_spec(4, 3, 1)
+        set_boundary(opened, 'open')
+        set_spin_multiplicity(triplet, 3)
+
+        def energy(spec):
+            return run_model_hamiltonian_solver(normalize_model_spec(spec), 'fci', ['energy'])['energy']
+
+        self.assertAlmostEqual(energy(opened), energy(chain), places=8)
+        self.assertAlmostEqual(energy(triplet), energy(direct), places=8)
+        self.assertGreater(energy(chain) - energy(ring), 0.1)
+        for change, value in ((set_boundary, 'periodic'), (set_spin_multiplicity, 2), (set_spin_multiplicity, 7)):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                change(json.loads(json.dumps(chain)), value)
+
+    def test_impossible_electron_counts_are_rejected(self):
+        for nelec in ([1.9, 1], [3, 0], [True, 1]):
+            with self.subTest(nelec=nelec):
+                self.assertTrue(validate_model_hamiltonian_spec({**hubbard_dimer_spec(), 'nelec': nelec}, 'fci'))
+
+    def test_text_values_mean_the_same_as_typed_values(self):
+        from pyscf_agent.backend.model_hamiltonian.operations import apply_model_operations
+
+        typed = hubbard_chain_spec(4, 2, 2)
+        typed['boundary'] = 'periodic'
+        typed['bonds'] = [{**bond, 'periodic': False, 'add_hermitian_conjugate': True} for bond in typed['bonds']]
+        typed['bonds'].append({'id': 3, 'source': 3, 'target': 0, 't': -1, 'V': 0, 'effective_t': -1, 'effective_V': 0,
+                               'periodic': True, 'add_hermitian_conjugate': True})
+        text = {**typed, 'nelec': [str(count) for count in typed['nelec']]}
+        for name in ('sites', 'bonds'):
+            text[name] = [{key: str(value).lower() for key, value in item.items()} for item in typed[name]]
+        self.assertEqual(validate_model_hamiltonian_spec(text, 'fci'), [])
+        for operations in ([], [{'op': 'change_boundary', 'boundary': 'open'}],
+                           [{'op': 'set_global_parameter', 'parameter': 'spin_multiplicity', 'value': 3}]):
+            with self.subTest(operations=operations):
+                results = [
+                    normalize_model_spec(apply_model_operations(spec, operations) if operations else spec)
+                    for spec in (typed, text)
+                ]
+                self.assertEqual(results[0]['bonds'], results[1]['bonds'])
+                energies = [run_model_hamiltonian_solver(spec, 'fci', ['energy'])['energy'] for spec in results]
+                self.assertAlmostEqual(energies[0], energies[1], places=9)
+        for name, field, value in (('bonds', 'periodic', 'maybe'), ('sites', 'U', 'large'), ('bonds', 'source', 0.5)):
+            invalid = json.loads(json.dumps(typed))
+            invalid[name][0][field] = value
+            with self.subTest(field=field):
+                self.assertIn(field, ' '.join(validate_model_hamiltonian_spec(invalid, 'fci')))
+
+    def test_geometric_selectors_need_site_positions(self):
+        from pyscf_agent.backend.model_hamiltonian.operations import apply_model_operations
+
+        chain = hubbard_chain_spec(4, 2, 2)
+        chain['sites'] = [{key: value for key, value in site.items() if key != 'y'} for site in chain['sites']]
+        operation = {'op': 'set_site_parameter', 'selector': {'kind': 'boundary_sites'}, 'parameter': 'U', 'value': 9}
+        changed = apply_model_operations(chain, [operation])
+        self.assertEqual([site['id'] for site in changed['sites'] if site['U'] == 9], [0, 3])
+        for site in chain['sites']:
+            del site['x']
+        with self.assertRaisesRegex(ValueError, 'coordinates'):
+            apply_model_operations(chain, [operation])
+
+    def test_fci_reports_the_settings_it_used(self):
+        for max_cycle, conv_tol in ((17, 1e-8), (400, 1e-12)):
+            result = run_model_hamiltonian_solver(
+                hubbard_dimer_spec(), 'fci', ['energy'], runtime=RuntimeSpec(max_cycle=max_cycle, conv_tol=conv_tol))
+            used = result['fci_solver_settings']
+            with self.subTest(max_cycle=max_cycle):
+                self.assertEqual(used, {'max_cycle': max(100, max_cycle), 'conv_tol': min(1e-10, conv_tol)})
+
+    def test_correlation_on_an_unconverged_reference_is_not_converged(self):
+        spec = hubbard_chain_spec()
+        spec['sites'][0]['epsilon'] = 0.3
+        for method in ('mp2', 'ccsd'):
+            for max_cycle, expected in ((1, False), (50, True)):
+                with self.subTest(method=method, max_cycle=max_cycle):
+                    result = run_model_hamiltonian_solver(
+                        normalize_model_spec(spec), method, ['energy'], runtime=RuntimeSpec(max_cycle=max_cycle))
+                    self.assertEqual(result['converged'], expected)
+
+    def test_task_report_names_every_requested_output_the_solver_did_not_return(self):
+        from pyscf_agent.backend.workflow import execute_request
+
+        site_outputs = ['density', 'double_occupancy']
+        for solver, outputs, status, missing in (
+            ('fci', None, 'succeeded', []), ('fci', site_outputs, 'succeeded', []),
+            ('mp2', site_outputs, 'succeeded', site_outputs), ('fci', ['dipole'], 'blocked', None),
+        ):
+            request = {'task_type': 'model_hamiltonian', 'solver': solver,
+                       'model_hamiltonian': {'spec': hubbard_dimer_spec()}}
+            if outputs is not None:
+                request['outputs'] = ['energy', *outputs]
+            with self.subTest(solver=solver, outputs=outputs):
+                report = execute_request(json.dumps(request), channel='test')['task_report']
+                self.assertEqual(report['execution_status'], status)
+                self.assertEqual((report['structured_results'] or {}).get('missing_requested_outputs'), missing)
 
 
 if __name__ == '__main__':

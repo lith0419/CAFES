@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import importlib.resources as importlib_resources
 import json
 import logging
 import mimetypes
 import os
 import pathlib
+import re
+import secrets
+import sys
 import webbrowser
 from functools import partial
 from http import HTTPStatus
@@ -21,6 +25,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from pyscf_agent.application import CalculationApplicationService, ExecutionTargetRegistry
 from pyscf_agent.executors import LocalProcessExecutor, add_executor_arguments, create_task_executor_from_args
+from pyscf_agent.executors.factory import execution_config_from_args
 from pyscf_agent import request_builder as llm_request_builder
 from pyscf_agent.web.api import (
     handle_capabilities_request,
@@ -40,6 +45,7 @@ from pyscf_agent.web.api import (
     handle_task_view_request,
     handle_run_submit_request,
 )
+from pyscf_agent.web.access import cookie_name, cookie_token, is_loopback, is_same_origin, token_matches
 from pyscf_agent.web.ui import build_index_html
 from pyscf_agent.web.wiki_api import handle_wiki_request
 from computational_study_agent.web_api import (
@@ -71,6 +77,7 @@ STUDY_WEB_ASSETS_PACKAGE = 'computational_study_agent.web_assets'
 
 
 LOGGER = logging.getLogger(__name__)
+_TOKEN_IN_URL = re.compile(r'token=[^&\s"]+')
 
 
 def _safe_resource_parts(relative_path: str) -> Optional[Sequence[str]]:
@@ -143,6 +150,35 @@ class AgentWebHandler(BaseHTTPRequestHandler):
     execution_targets = None
     study_work_dir = None
     workbench_id = None
+    access_token = None
+    access_cookie = ''
+    loopback_only = False
+
+    def _refuse(self, message: str) -> None:
+        if urlparse(self.path).path.startswith('/api/'):
+            content_type, body = 'application/json', json.dumps({'error': message})
+        else:
+            content_type, body = 'text/plain', message
+        self._write_response(
+            HTTPStatus.FORBIDDEN, {'Content-Type': content_type + '; charset=utf-8'}, body.encode('utf-8'),
+        )
+
+    def _redirect(self, location: str, headers: Optional[Dict[str, str]] = None) -> None:
+        # Relative locations stay below the prefix of a proxy such as JupyterHub's.
+        self._write_response(HTTPStatus.FOUND, {'Location': location, **(headers or {})}, b'')
+
+    def _request_allowed(self) -> bool:
+        if self.access_token is not None:
+            if token_matches(cookie_token(self.headers, self.access_cookie), self.access_token):
+                return True
+            self._refuse('This CAFES server needs its access token. Open the address, including ?token=..., '
+                         'that was shown when the server started.')
+            return False
+        if self.loopback_only and not is_loopback(self.headers.get('Host')):
+            self._refuse('This CAFES server only answers to local addresses such as 127.0.0.1. '
+                         'To use it through a proxy, start pyscf-agent-web with --require-token.')
+            return False
+        return True
 
     def _write_response(self, status: HTTPStatus, headers: Dict[str, str], body: bytes) -> None:
         try:
@@ -159,12 +195,6 @@ class AgentWebHandler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def _serve_model_hamiltonian_builder(self, path: str) -> None:
-        if path == '/model-hamiltonian-builder':
-            self.send_response(HTTPStatus.FOUND)
-            self.send_header('Location', '/model-hamiltonian-builder/')
-            self.end_headers()
-            return
-
         route_prefix = '/model-hamiltonian-builder/'
         relative_path = unquote(path[len(route_prefix):]) or 'index.html'
         asset = _read_model_hamiltonian_builder_asset(relative_path)
@@ -229,6 +259,24 @@ class AgentWebHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         parsed_url = urlparse(self.path)
         path = parsed_url.path
+        if path == '/' and self.access_token is not None:
+            offered = (parse_qs(parsed_url.query).get('token') or [None])[0]
+            if offered is not None and token_matches(offered, self.access_token):
+                # Without a Path attribute the browser limits the cookie to the
+                # address of this application, also below a shared hub domain.
+                # Lax: the first visit usually follows a link from another page.
+                self._redirect('./', {
+                    'Set-Cookie': '{0}={1}; HttpOnly; SameSite=Lax'.format(self.access_cookie, self.access_token),
+                    'Referrer-Policy': 'no-referrer',
+                    'Cache-Control': 'no-store',
+                })
+                return
+        if not self._request_allowed():
+            return
+        page = path.strip('/')
+        if path == '/' + page and page in ('computational-study', 'model-hamiltonian-builder', 'wiki', 'task-monitor'):
+            self._redirect(page + '/' + ('?' + parsed_url.query if parsed_url.query else ''))
+            return
         if path == '/api/capabilities':
             status, headers, body = handle_capabilities_request()
             self._write_response(status, headers, body)
@@ -260,24 +308,19 @@ class AgentWebHandler(BaseHTTPRequestHandler):
                 _read_study_web_asset,
             )
             return
-        if path == '/model-hamiltonian-builder' or path.startswith('/model-hamiltonian-builder/'):
+        if path.startswith('/model-hamiltonian-builder/'):
             self._serve_model_hamiltonian_builder(path)
-            return
-        if path == '/computational-study':
-            self.send_response(HTTPStatus.FOUND)
-            self.send_header('Location', '/computational-study/')
-            self.end_headers()
             return
         if path == '/computational-study/':
             body = build_study_index_html(work_dir=self.study_work_dir).encode('utf-8')
             self._write_response(HTTPStatus.OK, {'Content-Type': 'text/html; charset=utf-8'}, body)
             return
-        if path in ('/wiki', '/wiki/'):
+        if path == '/wiki/':
             from pyscf_agent.web.wiki_ui import render_wiki_page
             self._write_response(HTTPStatus.OK, {'Content-Type': 'text/html; charset=utf-8'},
                                  render_wiki_page().encode('utf-8'))
             return
-        if path in ('/task-monitor', '/task-monitor/'):
+        if path == '/task-monitor/':
             from pyscf_agent.task_monitor import task_monitor_html
             self._write_response(HTTPStatus.OK, {'Content-Type': 'text/html; charset=utf-8'},
                                  task_monitor_html().encode('utf-8'))
@@ -296,14 +339,12 @@ class AgentWebHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         content_length = int(self.headers.get('Content-Length', '0'))
         request_body = self.rfile.read(content_length)
+        if not is_same_origin(self.headers):
+            self._refuse('Requests must originate from this application')
+            return
+        if not self._request_allowed():
+            return
         if path.startswith('/api/wiki/'):
-            origin = self.headers.get('Origin')
-            if (self.headers.get('Sec-Fetch-Site') == 'cross-site' or
-                    (origin and (urlparse(origin).scheme not in ('http', 'https')
-                                 or urlparse(origin).netloc != self.headers.get('Host')))):
-                self._write_response(HTTPStatus.FORBIDDEN, {'Content-Type': 'application/json'},
-                                     b'{"error":"Wiki requests must originate from this application"}')
-                return
             status, headers, body = handle_wiki_request(
                 request_body, action=path[len('/api/wiki/'):], llm_request_builder=llm_request_builder,
             )
@@ -374,8 +415,8 @@ class AgentWebHandler(BaseHTTPRequestHandler):
             'event': 'web.http_access',
             'details': {
                 'client': self.address_string(),
-                'path': self.path,
-                'message': format % args,
+                'path': _TOKEN_IN_URL.sub('token=...', self.path),
+                'message': _TOKEN_IN_URL.sub('token=...', format % args),
             },
         }, ensure_ascii=False, sort_keys=True))
 
@@ -383,7 +424,14 @@ class AgentWebHandler(BaseHTTPRequestHandler):
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description='Serve the PySCF agent web frontend')
     parser.add_argument('--host', default='127.0.0.1')
-    parser.add_argument('--port', type=int, default=8000)
+    parser.add_argument('--port', type=int, default=8000, help='Port to listen on; 0 picks a free one')
+    parser.add_argument(
+        '--require-token',
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help='Admit only browsers that open the printed address with its random access token. '
+             'Use it on shared nodes and behind proxies (default: on inside JupyterHub, else off)',
+    )
     parser.add_argument('--work-dir', help='Study output root; use the same directory as the MCP server')
     parser.add_argument('--workbench-state', help=argparse.SUPPRESS)
     parser.add_argument('--workbench-id', help=argparse.SUPPRESS)
@@ -425,17 +473,18 @@ def serve(argv: Optional[Sequence[str]] = None) -> int:
     )
     set_study_application_services(
         {
-            target_id: StudyApplicationService(task_executor=executor, execution_config={
-                'execution_target': 'local' if target_id == 'local' else args.executor,
-                'slurm_config': args.slurm_config, 'slurm_profile': args.slurm_profile,
-                'remote_config': args.remote_config, 'remote_profile': args.remote,
-                'local_wall_time_seconds': args.local_wall_time_seconds,
-            })
+            target_id: StudyApplicationService(
+                task_executor=executor,
+                execution_config=execution_config_from_args(args, local=target_id == 'local'),
+            )
             for target_id, executor in execution_targets.services().items()
         },
         default_target=execution_targets.default_target,
     )
     task_executor = execution_targets.resolve()
+    hub_prefix = os.environ.get('JUPYTERHUB_SERVICE_PREFIX') if not args.workbench_id else None
+    require_token = bool(hub_prefix) if args.require_token is None else args.require_token
+    access_token = secrets.token_urlsafe(32) if require_token else None
     handler_class = type(
         'ConfiguredAgentWebHandler',
         (AgentWebHandler,),
@@ -444,17 +493,38 @@ def serve(argv: Optional[Sequence[str]] = None) -> int:
             'execution_targets': execution_targets,
             'study_work_dir': str(pathlib.Path(args.work_dir).expanduser().resolve()) if args.work_dir else None,
             'workbench_id': args.workbench_id,
+            'access_token': access_token,
+            'loopback_only': is_loopback(args.host),
         },
     )
-    server = ThreadingHTTPServer((args.host, args.port), handler_class)
-    url = 'http://{0}:{1}'.format(args.host, server.server_port)
+    try:
+        server = ThreadingHTTPServer((args.host, args.port), handler_class)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        parser.exit(1, 'Port {0} is already in use. Use --port 0 to pick a free port.\n'.format(args.port))
+    handler_class.access_cookie = cookie_name(server.server_port)
+    query = '/?token=' + access_token if access_token else ''
+    url = 'http://{0}:{1}{2}'.format(args.host, server.server_port, query)
     if args.workbench_state:
         state_path = pathlib.Path(args.workbench_state)
         temporary = state_path.with_suffix('.tmp')
-        temporary.write_text(json.dumps({'port': server.server_port, 'pid': os.getpid()}), encoding='utf-8')
+        state = {'port': server.server_port, 'pid': os.getpid()}
+        if access_token:
+            state['token'] = access_token
+        # The token admits its reader, so only the owner may read the file.
+        temporary.unlink(missing_ok=True)
+        with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as stream:
+            json.dump(state, stream)
         temporary.replace(state_path)
-    print('Serving on {0}'.format(url))
-    if not args.no_open_browser:
+    print('Serving on {0}'.format(url), flush=True)
+    if hub_prefix:
+        print('On JupyterHub, open this path on the hub address (needs jupyter-server-proxy):\n  {0}proxy/{1}{2}'.format(
+            hub_prefix, server.server_port, query or '/'), flush=True)
+    if access_token is None and not is_loopback(args.host):
+        print('Warning: anyone who can reach {0} can run calculations as you. Use --require-token.'.format(args.host),
+              file=sys.stderr)
+    if not args.no_open_browser and not hub_prefix:
         webbrowser.open(url)
     try:
         server.serve_forever()

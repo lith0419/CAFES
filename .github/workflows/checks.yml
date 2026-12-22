@@ -32,7 +32,8 @@ jobs:
         with:
           node-version: '22'
       - run: node agent_knowledge/curate_wiki.js --check
-      - run: python -m pip install -e '.[${{ matrix.extras }}]' 'build>=1.2,<2' 'setuptools>=77' wheel
+      # The documented command alone must provide every development tool.
+      - run: python -m pip install -e '.[${{ matrix.extras }}]'
       - run: python -m pyscf_agent.configure check
       - run: python -m pyscf_agent.configure verify-install
       - run: python -m ruff check .
@@ -41,3 +42,42 @@ jobs:
         if: matrix.python == '3.12'
       - run: python -m unittest discover -s tests -t . -p 'test*.py'
         if: matrix.python == '3.12'
+
+  packages:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14']
+    timeout-minutes: 20
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      MPLCONFIGDIR: /tmp/pyscf-agent-matplotlib
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install 'build>=1.2,<2'
+      # Builds the sdist, then the wheel from the unpacked sdist.
+      - run: python -m build
+      - run: python distribution/check_sdist.py dist/pyscf_agent-*.tar.gz
+      - run: python distribution/check_optional_payloads.py dist/pyscf_agent-*
+      - name: Install the locked dependencies and the wheel outside the checkout
+        run: |
+          version='${{ matrix.python }}'
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --no-deps \
+            -r "distribution/offline/requirements-linux-x86_64-py${version/./}.lock"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --no-deps dist/pyscf_agent-*.whl
+          "$RUNNER_TEMP/venv/bin/python" -m pip check
+          cd "$RUNNER_TEMP"
+          venv/bin/pyscf-agent-configure verify-install
+      - name: Install the offline bundle
+        if: matrix.python == '3.12'
+        run: |
+          ./distribution/offline/package.sh --python-version 3.12 \
+            --output-dir "$RUNNER_TEMP/bundle" --name offline
+          cd "$RUNNER_TEMP/bundle"
+          tar -xzf offline.tar.gz
+          PIP_NO_INDEX=1 ./offline/install_offline.sh --prefix "$RUNNER_TEMP/offline env"

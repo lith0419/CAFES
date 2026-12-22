@@ -19,6 +19,8 @@ from pyscf_agent.executors import (
     BatchTask,
     BatchTaskExecutor,
     ExecutorContractError,
+    JobConflictError,
+    SubmissionIncompleteError,
     TaskExecutor,
     get_local_executor,
 )
@@ -48,6 +50,8 @@ from .execution_receipts import (
     load_receipt,
     new_receipt,
     receipt_path,
+    receipt_subset,
+    same_executor,
     write_receipt,
 )
 from .gates.runtime import evaluate_study_gates
@@ -109,6 +113,7 @@ MODEL_POSTPROCESSING_METRICS = tuple(
 )
 
 STUDY_STATE_SCHEMA = 'pyscf-agent.study-state.v1'
+AWAITING_RESULTS_SUMMARY = 'Awaiting updated task results.'
 RETRYABLE_CASE_STATUSES = {'failed', 'unconverged'}
 def _serialized_execution(function):
     @wraps(function)
@@ -154,13 +159,21 @@ def _study_fingerprint(plan: StudyPlan) -> str:
 
 
 def _sanitize_run_token(value: str) -> str:
-    token = ''.join(character if character.isalnum() or character in ('-', '_') else '-' for character in value)
+    token = ''.join(
+        character if character.isascii() and character.isalnum() or character in ('-', '_') else '-'
+        for character in value
+    )
     token = token.strip('-_')
     return token or 'case'
 
 
 def _case_run_id(case_id: str) -> str:
-    return _sanitize_run_token(case_id)
+    """A directory name for one case, with room for an attempt suffix."""
+    token = _sanitize_run_token(case_id)
+    if len(token) <= 80 and case_id.isascii():
+        return token
+    # Distinct names must stay distinct after shortening or transliteration.
+    return '{0}-{1}'.format(token[:71].rstrip('-_'), json_fingerprint(case_id)[:8])
 
 
 def _write_json(
@@ -637,7 +650,7 @@ def _collect_receipt(executor, path: Path, state, contexts, state_path, *, wait:
     if receipt.get('study_id') != state['study_id']:
         raise ValueError('Execution receipt belongs to a different study')
     # Validate the target before querying or fetching a persisted handle.
-    if receipt.get('executor') != executor_identity(executor):
+    if not same_executor(receipt.get('executor'), executor):
         raise ValueError('Execution receipt belongs to a different executor')
     batches = batches_from_receipt(receipt)
     if not wait and receipt.get('status') != 'collected':
@@ -666,6 +679,9 @@ def _collect_receipt(executor, path: Path, state, contexts, state_path, *, wait:
         receipt['last_error'] = '{0}: {1}'.format(type(exc).__name__, exc)
         write_receipt(path, receipt)
         raise StudyExecutionInterrupted('Collect the persisted execution without resubmitting tasks.', receipt) from exc
+    if receipt.get('status') != 'collected':
+        # Record how each job ended while the scheduler still knows it.
+        receipt['status_summary'] = inspect_receipt(receipt, executor).get('status_summary')
     receipt['status'] = 'collected'
     receipt['last_error'] = None
     receipt['collected_task_ids'] = sorted(result.reports)
@@ -702,6 +718,7 @@ def _finish_cases(state, contexts, result, state_path, *, expected_runs=None):
         execution = copy.deepcopy(previous['execution'])
         task_report = copy.deepcopy(result.reports[case.case_id])
         execution['pending'] = False
+        execution.pop('previous', None)
         checkpoint = _checkpoint_case_report(
             case, task_report, case_fingerprint=context['fingerprint'],
             attempt_count=execution['attempt_count'], execution_source='executed',
@@ -714,6 +731,58 @@ def _finish_cases(state, contexts, result, state_path, *, expected_runs=None):
     return result
 
 
+def _settle_submission(receipt, path, state, state_path, *, submitted, unknown):
+    """Separate the outcomes of one incomplete submission.
+
+    Accepted jobs keep the receipt and can be collected. Tasks with an unknown
+    outcome move to their own receipt and stay blocked. All others were never
+    submitted, so their cases return to the state before this attempt.
+    """
+
+    submitted, unknown = set(submitted), set(unknown)
+    unknown_path = path
+    if unknown and submitted:
+        unknown_path = path.parent / 'execution-receipts' / ('batch-' + uuid4().hex) / 'execution-receipt.json'
+    if unknown:
+        blocked = receipt_subset(receipt, unknown)
+        blocked.update(status='submission_unknown', batches=[])
+        blocked.pop('jobs', None)
+        write_receipt(unknown_path, blocked)
+    if submitted:
+        accepted = receipt_subset(receipt, submitted)
+        accepted.update(status='submitted')
+        write_receipt(path, accepted)
+    for case_id in receipt['task_ids']:
+        checkpoint = state['cases'][case_id]
+        execution = checkpoint['execution']
+        if case_id in submitted:
+            checkpoint['attempt_count'] = execution['attempt_count']
+        elif case_id in unknown:
+            execution['receipt_path'] = str(unknown_path)
+        elif execution.get('previous'):
+            state['cases'][case_id] = execution['previous']
+        else:
+            del state['cases'][case_id]
+    _save_state(state_path, state)
+    if not submitted and not unknown:
+        path.unlink(missing_ok=True)
+    return accepted if submitted else blocked if unknown else None
+
+
+def _raise_incomplete_submission(message, receipt, *, submitted, unknown, unsubmitted):
+    if receipt is None:
+        raise ValueError('No job was submitted: {0}'.format(message))
+    parts = ['{0} submitted'.format(len(submitted))] if submitted else []
+    parts += ['{0} with an unknown outcome'.format(len(unknown))] if unknown else []
+    parts += ['{0} not submitted'.format(len(unsubmitted))] if unsubmitted else []
+    raise StudyExecutionInterrupted(
+        'Submission stopped early ({0}): {1}. {2}'.format(
+            ', '.join(parts), str(message).rstrip('.'),
+            'Reconcile the unknown submission before starting another execution.' if unknown
+            else 'Run the Study again to collect these jobs and submit the rest.',
+        ), receipt)
+
+
 def _execute_contexts(plan, executor, contexts, study_work_dir, state, *, locale,
                       resource_profile, independent):
     state_path = study_work_dir / 'study-state.json'
@@ -722,7 +791,8 @@ def _execute_contexts(plan, executor, contexts, study_work_dir, state, *, locale
         case = context['execution_case']
         attempt = context['previous_attempts'] + 1
         run_id = _case_run_id(case.case_id)
-        if attempt > 1 or (study_work_dir / 'cases' / run_id).exists():
+        if (attempt > 1 or (study_work_dir / 'cases' / run_id).exists()
+                or any(run_id == task.run_id for task in tasks)):
             run_id += '-attempt-{0}-{1}'.format(attempt, uuid4().hex[:8])
         request = case.request
         if plan.system_type == 'molecular':
@@ -752,6 +822,8 @@ def _execute_contexts(plan, executor, contexts, study_work_dir, state, *, locale
             'attempt_count': context['previous_attempts'] + 1,
             'receipt_path': str(path) if path else None,
         }
+        if context['checkpoint']:
+            checkpoint['execution']['previous'] = copy.deepcopy(context['checkpoint'])
         state['cases'][task.task_id] = checkpoint
     _save_state(state_path, state)
     kwargs = {'resource_profile': resource_profile} if resource_profile else {}
@@ -761,6 +833,8 @@ def _execute_contexts(plan, executor, contexts, study_work_dir, state, *, locale
             task_fingerprints={t.task_id: json_fingerprint({'request': t.request, 'channel': t.channel,
                                                       'locale': t.locale, 'run_id': t.run_id}) for t in tasks},
             executor=executor, batches=[], resource_profile=resource_profile,
+            case_fingerprints={context['execution_case'].case_id: context['fingerprint']
+                               for context in contexts},
         )
         # Persist intent BEFORE crossing the transport boundary. If submission
         # raises or the process dies before handle persistence, do not resubmit.
@@ -774,11 +848,24 @@ def _execute_contexts(plan, executor, contexts, study_work_dir, state, *, locale
                 receipt['batches'] = [batch.to_dict() for batch in batches]
             else:
                 receipt['jobs'] = {}
-                for task in tasks:
-                    handle = executor.submit_task(task.request, channel=task.channel, locale=task.locale,
-                                                  work_dir=task.work_dir, run_id=task.run_id, **kwargs)
+                for index, task in enumerate(tasks):
+                    try:
+                        handle = executor.submit_task(task.request, channel=task.channel, locale=task.locale,
+                                                      work_dir=task.work_dir, run_id=task.run_id, **kwargs)
+                    except (ValueError, TypeError, JobConflictError) as exc:
+                        # The local executor checks these before starting a process.
+                        raise SubmissionIncompleteError(
+                            str(exc), unsubmitted=[item.task_id for item in tasks[index:]],
+                        ) from exc
                     receipt['jobs'][task.task_id] = handle.to_dict()
                     write_receipt(path, receipt)
+        except SubmissionIncompleteError as exc:
+            receipt['last_error'] = str(exc)
+            if exc.submitted:
+                receipt['batches'] = [batch.to_dict() for batch in exc.submitted]
+            outcome = {'submitted': list(jobs_from_receipt(receipt)), 'unknown': exc.unknown}
+            settled = _settle_submission(receipt, path, state, state_path, **outcome)
+            _raise_incomplete_submission(exc, settled, unsubmitted=exc.unsubmitted, **outcome)
         except Exception as exc:
             receipt['last_error'] = '{0}: {1}'.format(type(exc).__name__, exc)
             write_receipt(path, receipt)
@@ -824,7 +911,7 @@ def _adopt_legacy_receipts(plan, executor, state, study_work_dir):
             resolved, error = _resolve_case_initial_state(case, state)
             finished = isinstance(checkpoint.get('task_report'), dict)
             if not finished and (error or receipt.get('study_fingerprint') != _study_fingerprint(plan)
-                                 or receipt.get('executor') != executor_identity(executor)):
+                                 or not same_executor(receipt.get('executor'), executor)):
                 raise ValueError('Legacy pending receipt does not match the execution request')
             attempt = checkpoint.get('attempt_count', 1)
             checkpoint.update(case_id=case.case_id, attempt_count=attempt)
@@ -1407,19 +1494,36 @@ def reconcile_study_execution(plan: StudyPlan, *, submission_path: str, work_dir
     receipt = load_receipt(path)
     if receipt is None or receipt.get('study_id') != plan.study_id:
         raise ValueError('Execution receipt does not belong to this study')
-    if (receipt.get('study_fingerprint') != _study_fingerprint(plan)
-            or receipt.get('executor') != executor_identity(task_executor)):
+    # A retry submits a subset plan, while the saved plan holds every case. The
+    # per-case fingerprints below then tie the receipt to this Study.
+    case_fingerprints = receipt.get('case_fingerprints') or {}
+    if (not case_fingerprints and receipt.get('study_fingerprint') != _study_fingerprint(plan)
+            or not set(case_fingerprints) <= {case.case_id for case in plan.cases}
+            or not same_executor(receipt.get('executor'), task_executor)):
         raise ValueError('Execution receipt does not match the plan or executor')
     recover = getattr(task_executor, 'recover_submission', None)
     if not callable(recover):
         raise ValueError('Executor cannot read persisted submission evidence')
     evidence = recover(submission_path)
-    if evidence.get('task_fingerprints') != receipt.get('task_fingerprints'):
+    expected = receipt['task_fingerprints']
+    known = evidence.get('task_fingerprints') or {}
+    if {key: known.get(key) for key in expected} != expected:
         raise ValueError('Server submission requests do not match the local execution intent')
+    # One server submission can span several receipts after a partial failure.
+    evidence['batches'] = [
+        batch.to_dict() for batch in batches_from_receipt(evidence)
+        if len(known) == len(expected)
+        or any(job.job_id.split(':', 1)[-1] in expected for job in batch.jobs)
+    ]
     batches = batches_from_receipt(evidence)
     jobs = [job for batch in batches for job in batch.jobs]
     task_ids = [job.job_id.split(':', 1)[-1] for job in jobs]
-    if len(task_ids) != len(set(task_ids)) or set(task_ids) != set(receipt['task_fingerprints']):
+    incomplete = evidence.get('incomplete') or {}
+    unknown, unsubmitted = (
+        [key for key in incomplete.get(name) or [] if key in expected]
+        for name in ('unknown', 'unsubmitted')
+    )
+    if sorted([*task_ids, *unknown, *unsubmitted]) != sorted(expected):
         raise ValueError('Server submission contains missing, duplicate, or unexpected cases')
     if receipt.get('batches'):
         if receipt['batches'] == evidence['batches']:
@@ -1431,10 +1535,16 @@ def reconcile_study_execution(plan: StudyPlan, *, submission_path: str, work_dir
     for task_id, job in zip(task_ids, jobs):
         execution = (state['cases'].get(task_id) or {}).get('execution') or {}
         if (not execution.get('pending') or execution.get('run_id') != job.run_id
-                or execution.get('receipt_path') != str(path)):
+                or execution.get('receipt_path') != str(path)
+                or case_fingerprints and case_fingerprints.get(task_id)
+                != state['cases'][task_id].get('case_fingerprint')):
             raise ValueError('Server job does not match the pending case attempt')
     receipt.update(batches=evidence['batches'], status='submitted', last_error=None,
                    reconciled_submission_path=submission_path)
+    if incomplete:
+        settled = _settle_submission(receipt, path, state, study_root / 'study-state.json',
+                                     submitted=task_ids, unknown=unknown)
+        return settled or {**receipt, 'status': 'not_submitted'}
     return write_receipt(path, receipt)
 
 
@@ -1544,7 +1654,8 @@ def _run_study(
             if checkpoint.get('case_fingerprint') != context['fingerprint']:
                 raise ValueError('Collect inputs differ from the executed plan')
             associated = (checkpoint.get('execution') or {}).get('receipt_path')
-            if collect_only and associated and load_receipt(Path(associated)).get('executor') != executor_identity(executor):
+            if collect_only and associated and not same_executor(
+                    load_receipt(Path(associated)).get('executor'), executor):
                 raise ValueError('Collection target differs from the submitted execution')
             context.update(should_execute=False, execution_source='resumed')
         return context
@@ -1574,7 +1685,7 @@ def _run_study(
     if pending_execution and previous_report:
         _save_state(state_path, study_state)
         previous_report['status'] = 'completed_with_issues'
-        previous_report['summary'] = 'Awaiting updated task results.'
+        previous_report['summary'] = AWAITING_RESULTS_SUMMARY
         _write_json_atomic(report_path, previous_report, kind=report_path.stem)
     artifacts: List[Dict[str, Any]] = []
     artifacts.append(_write_json(

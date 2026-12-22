@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import tempfile
 import unittest
@@ -203,6 +204,19 @@ class PeriodicBackendTests(unittest.TestCase):
         self.assertIn('GAMMA', seekpath_preview['point_coords'])
         self.assertEqual(seekpath_preview['warnings'], [])
 
+    def test_poscar_scale_factors_follow_the_vasp_convention(self):
+        from ase.io import read
+
+        source = ZNSE_POSCAR.splitlines()
+        for scale in ('1.1', '-60', '1.1 0.9 1.2', '1.1 a comment'):
+            for coordinates in ('Direct', 'Cartesian'):
+                with self.subTest(scale=scale, coordinates=coordinates):
+                    text = '\n'.join([source[0], scale, *source[2:7], coordinates, *source[8:]]) + '\n'
+                    lattice, atoms = parse_periodic_structure(text, 'poscar')
+                    expected = read(io.StringIO(text.replace(' a comment', '')), format='vasp')
+                    np.testing.assert_allclose(lattice, expected.cell.array, atol=1e-9)
+                    np.testing.assert_allclose([position for _, position in atoms], expected.positions, atol=1e-9)
+
     def test_poscar_parser_rejects_nonfinite_coordinates(self):
         invalid_poscar = HE_POSCAR.replace('0.0 0.0 0.0 T T T', 'nan 0.0 0.0 T T T')
 
@@ -233,6 +247,9 @@ class PeriodicBackendTests(unittest.TestCase):
             periodic_structure_summary(PARTIAL_OCCUPANCY_CIF, 'cif')
 
     def test_periodic_parser_rejects_left_handed_lattice(self):
+        for scale in ('0 1 1', '1 1', '-1 1 1'):
+            with self.subTest(scale=scale), self.assertRaises(ValueError):
+                parse_periodic_structure(HE_POSCAR.replace('\n1.0\n', '\n{0}\n'.format(scale), 1), 'poscar')
         left_handed = HE_POSCAR.replace('0.0 0.0 5.0', '0.0 0.0 -5.0')
 
         with self.assertRaisesRegex(ValueError, 'right-handed'):

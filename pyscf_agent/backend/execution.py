@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import io
+import math
 import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -43,7 +44,7 @@ from .result_artifacts import (
     write_result_artifacts,
 )
 from .runtime_context import discard_runtime_context, store_runtime_context
-from .script_helpers import _collect_result_payload, _extract_homo_lumo as _extract_homo_lumo, _format_script_output as _format_script_output, _safe_to_list as _safe_to_list
+from .script_helpers import _collect_result_payload, _extract_homo_lumo as _extract_homo_lumo, _format_script_output as _format_script_output, _safe_to_list as _safe_to_list, solver_converged
 from .state import (
     _append_attempt,
     _append_errors_to_state,
@@ -457,6 +458,14 @@ def _run_pyscf_task(
             task_spec.solver.options,
             default_nroots=default_nroots,
         )
+        orbitals = mf.mo_coeff if mf.mo_coeff[0].ndim == 1 else mf.mo_coeff[0]
+        state_count = math.prod(math.comb(orbitals.shape[1], count) for count in mol.nelec)
+        if requested_nroots > state_count:
+            raise ValueError(
+                'nroots={0} exceeds the {1} states of this particle and spin sector'.format(
+                    requested_nroots, state_count,
+                )
+            )
         configure_fci_solver(post_hf, requested_nroots)
         raw_energy, _civec = post_hf.kernel()
         raw_state_energies = (
@@ -565,7 +574,7 @@ def _run_pyscf_task(
     if triples_correction is not None:
         result['triples_correction'] = float(triples_correction)
     if post_hf is not None:
-        result['solver_converged'] = bool(getattr(post_hf, 'converged', True))
+        result['solver_converged'] = solver_converged(post_hf)
         result['converged'] = _molecular_task_converged(
             task_spec,
             reference_converged=bool(mf.converged),

@@ -110,5 +110,44 @@ expected_cluster_id = secondary
                     os.environ['PYSCF_AGENT_REMOTE_CONFIG'] = previous
 
 
+class DefaultConfigurationLocationTests(unittest.TestCase):
+    """init-config writes under the home directory; the readers must find it."""
+
+    def _isolated(self, home, cwd):
+        from unittest.mock import patch
+        environment = {key: value for key, value in os.environ.items()
+                       if key not in ('PYSCF_AGENT_REMOTE_CONFIG', 'PYSCF_AGENT_SLURM_CONFIG')}
+        environment['HOME'] = str(home)
+        previous = os.getcwd()
+        os.chdir(cwd)
+        self.addCleanup(os.chdir, previous)
+        patcher = patch.dict(os.environ, environment, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_init_config_output_is_the_default_read_location(self):
+        from pyscf_agent.configure import main
+        from pyscf_agent.executors.slurm_config import resolve_slurm_config_path
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as work:
+            home, work = Path(home).resolve(), Path(work).resolve()
+            self._isolated(home, work)
+            with self.assertRaisesRegex(RemoteConfigurationError, 'init-config remote'):
+                load_remote_profile('amarel')
+            self.assertEqual(main(['init-config', 'remote']), 0)
+            self.assertEqual(main(['init-config', 'server-slurm']), 0)
+            self.assertEqual(resolve_remote_config_path(), home / '.pyscf-agent' / 'remote.ini')
+            self.assertEqual(resolve_slurm_config_path(), home / '.pyscf-agent' / 'server-slurm.ini')
+
+    def test_configuration_in_the_current_directory_comes_first(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as work:
+            home, work = Path(home).resolve(), Path(work).resolve()
+            self._isolated(home, work)
+            for root in (home, work):
+                (root / '.pyscf-agent').mkdir()
+                (root / '.pyscf-agent' / 'remote.ini').write_text(_remote_config_text(), encoding='utf-8')
+            self.assertEqual(resolve_remote_config_path(), work / '.pyscf-agent' / 'remote.ini')
+            self.assertEqual(load_remote_profile('amarel').host, 'amarel.example.edu')
+
+
 if __name__ == '__main__':
     unittest.main()

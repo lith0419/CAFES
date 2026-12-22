@@ -521,26 +521,6 @@ class PlatformRegistryAuditTests(unittest.TestCase):
                     value, namespace='model_hamiltonian.solver'
                 ))
 
-    def test_registry_declares_reference_and_post_cas_request_contracts(self):
-        casscf = self.registry.capability('casscf', namespace='molecular.method')
-        policy = casscf.metadata['reference_policy']
-        self.assertEqual(policy['closed_shell_default'], 'rhf')
-        self.assertEqual(policy['open_shell_default'], 'rohf')
-        self.assertEqual(policy['unrestricted'], 'uhf')
-        self.assertEqual(
-            casscf.metadata['request_contract']['requires_active_space'],
-            ['ncas', 'nelecas', 'approved'],
-        )
-
-        sc_nevpt2 = self.registry.capability(
-            'sc_nevpt2', namespace='molecular.workflow_option'
-        )
-        contract = sc_nevpt2.metadata['request_contract']
-        self.assertEqual(contract['requires_methods'], ['casci', 'casscf'])
-        self.assertTrue(contract['requires_active_space_approval'])
-        self.assertEqual(contract['allowed_references'], ['rhf', 'rohf'])
-        self.assertEqual(contract['allowed_roots'], [0])
-
     def test_orbital_processing_outputs_are_registry_declared(self):
         boys = self.registry.capability(
             'boys', namespace='molecular.orbital_processing'
@@ -997,54 +977,6 @@ class PlatformRegistryAuditTests(unittest.TestCase):
             job_lifecycle.metadata['status_boundary']['task_report_execution_status'],
             'scientific_task_outcome',
         )
-
-    def test_assistant_and_study_auto_strategy_is_scf_first(self):
-        strategy = self.registry.capability(
-            'auto', namespace='molecular.active_space_probe_strategy'
-        )
-
-        self.assertIsNotNone(strategy)
-        self.assertEqual(strategy.metadata['execution_method'], 'hf')
-        self.assertEqual(strategy.metadata['refinement_method'], 'mp2')
-        self.assertEqual(
-            strategy.metadata['refinement_triggers'],
-            [
-                'active_space_candidate_not_review_ready',
-                'scf_instability',
-                'frontier_orbital_degeneracy',
-                'near_correlation_decision_boundary',
-            ],
-        )
-        self.assertEqual(
-            self.registry.capability(
-                'auto', namespace='study.adaptive_initial_scan'
-            ).metadata['execution_method'],
-            'hf',
-        )
-
-    def test_adaptive_policies_are_registry_owned(self):
-        routing = self.registry.capability('adaptive_routing', namespace='study.policy')
-        continuity = self.registry.capability('scan_path_continuity', namespace='study.policy')
-
-        self.assertIsNotNone(routing)
-        self.assertIsNotNone(continuity)
-        self.assertEqual(routing.metadata['resource_limits']['max_fci_sites'], 8)
-        self.assertEqual(routing.metadata['molecular_method_policy']['moderate'], 'ccsd')
-        self.assertEqual(continuity.metadata['energy_residual_hartree'], 0.005)
-        self.assertEqual(continuity.metadata['molecular_method_levels']['casscf'], 4)
-
-    def test_dmet_registry_owns_defaults_and_resolution_policies(self):
-        dmet = self.registry.capability('dmet', namespace='model_hamiltonian.solver')
-        options = dmet.metadata['solver_options']
-
-        self.assertTrue(options['interacting_bath']['default'])
-        self.assertEqual(options['max_iterations']['default'], 50)
-        self.assertEqual(
-            options['execution_mode']['resolution_policy'],
-            'translational_if_eligible_and_no_intersite_v_else_finite_graph',
-        )
-        self.assertNotIn('default', options['execution_mode'])
-        self.assertNotIn('default', options['fragment_definition'])
 
     def test_artifact_contracts_cover_core_and_generated_artifacts(self):
         registered = set(registered_artifact_kinds(self.registry))

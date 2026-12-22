@@ -10,6 +10,8 @@ from .base import (
     JobError,
     JobNotFoundError,
     JobNotReadyError,
+    SubmissionIncompleteError,
+    SubmissionRejectedError,
     TaskExecutor,
 )
 from .contracts import (
@@ -98,6 +100,8 @@ __all__ = [
     'SlurmRemoteConfig',
     'SshRemoteProfile',
     'SshSlurmExecutor',
+    'SubmissionIncompleteError',
+    'SubmissionRejectedError',
     'TaskExecutor',
     'add_executor_arguments',
     'create_task_executor',

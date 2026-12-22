@@ -652,7 +652,7 @@ def task_spec_to_dict(task_spec: TaskSpec) -> Dict[str, Any]:
     method_name = str(task_spec.method.name or '').strip().lower()
     solver_applies = (
         task_spec.task_type == 'model_hamiltonian'
-        or (task_spec.task_type == 'molecular' and method_name in ('casci', 'casscf'))
+        or (task_spec.task_type == 'molecular' and method_name in ('fci', 'casci', 'casscf'))
         or (
             task_spec.task_type == 'periodic'
             and str(task_spec.solver.name or '').strip().lower().replace('-', '_')

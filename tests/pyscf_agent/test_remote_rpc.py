@@ -184,7 +184,7 @@ class RemoteRpcTests(unittest.TestCase):
                     'channel': 'study',
                     'locale': 'en',
                     'work_dir': '/client/path/that/must/not/be-used',
-                    'run_id': '../../escape',
+                    'run_id': 'MoS2.9x9-attempt-2-',
                 }]},
                 executor=executor,
                 work_root=directory,
@@ -194,8 +194,18 @@ class RemoteRpcTests(unittest.TestCase):
 
             self.assertTrue(resolved_work_dir.is_relative_to(Path(directory).resolve()))
             self.assertNotIn('/client/path', task.work_dir)
-            self.assertNotIn('..', task.run_id)
+            self.assertEqual(task.run_id, 'MoS2.9x9-attempt-2-')
             self.assertEqual(data['batches'][0]['jobs'][0]['executor_id'], 'slurm')
+
+            # An unusable run ID is refused, not rewritten into another name.
+            refused = dispatch_rpc(
+                'submit-independent',
+                {'tasks': [{'task_id': 'case-0001', 'request': {}, 'run_id': '../../escape'}]},
+                executor=mock.Mock(submit_independent_tasks=mock.Mock(side_effect=AssertionError)),
+                work_root=directory,
+            )
+            self.assertEqual(refused['batches'], [])
+            self.assertEqual(refused['incomplete']['unsubmitted'], ['case-0001'])
 
     def test_server_forwards_selected_resource_profile(self):
         executor = _FakeSlurmExecutor()

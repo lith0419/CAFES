@@ -13,18 +13,20 @@ file paths, and user data retain their original Unicode characters.
 
 ### Install
 
-CAFES requires Python 3.10 or newer. Install from a source checkout with Conda.
+CAFES requires Python 3.10 or newer on Linux or macOS (Windows: WSL2). Install
+it with pip into a virtual environment:
 
 ```bash
-export CONDA_SOLVER=classic
-conda env create --file config/environments/conda.yml
-conda activate pyscf-agent
-python -m pyscf_agent.configure install
+python3 -m venv ~/.venvs/pyscf-agent
+source ~/.venvs/pyscf-agent/bin/activate
+python -m pip install pyscf-agent
 pyscf-agent-configure check
 ```
 
-The [installation guide](docs/guides/installation.md) covers other environments,
-offline bundles, and separate installation of the optional libDMET2 runtime.
+For development, install a source checkout with `python -m pip install -e '.[dev]'`.
+The [installation guide](docs/guides/installation.md) covers source checkouts,
+locked Linux dependencies, Conda, offline bundles, and separate installation of
+the optional libDMET2 runtime.
 
 ### Run
 
@@ -34,6 +36,11 @@ Start the Web application:
 pyscf-agent-web --port 8000
 ```
 
+On a shared machine, add `--require-token` and `--port 0`: the server then picks a
+free port and admits only browsers that open the address it prints. Inside
+JupyterHub the token is on by default, and the page opens through
+[`jupyter-server-proxy`](https://github.com/jupyterhub/jupyter-server-proxy).
+
 Inspect the command-line interfaces:
 
 ```bash
@@ -42,7 +49,7 @@ pyscf-computational-study --help
 pyscf-agent-benchmark --help
 ```
 
-Run a structured study:
+Run a structured study (from a source checkout):
 
 ```bash
 pyscf-computational-study \
@@ -97,8 +104,10 @@ for supported methods and their limits.
 ## Examples and reproducibility
 
 - [Report examples](examples/README.md): saved Studies with results, plots,
-  and provenance (lutein, and earlier 32-site honeycomb scans). In the Web app,
-  expand **Open a saved Study or example**, select an example and choose **Open**.
+  and provenance (lutein, and earlier 32-site honeycomb scans). They come with
+  the source, not with `pip install`: start `pyscf-agent-web` in a
+  [clone or source archive](https://github.com/lith0419/CAFES), expand
+  **Open a saved Study or example**, select an example and choose **Open**.
 - [reproduction/](reproduction/README.md): version-pinned inputs, commands, and
   checks against archived results for the lutein DMRG-CASSCF study and the
   extended honeycomb Hubbard model (lattice-size test and adaptive DMET scans).

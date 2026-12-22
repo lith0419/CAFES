@@ -2,6 +2,16 @@
 globalThis.AgentUI = (() => {
   'use strict';
 
+  // The application may be mounted below a prefix (e.g. /user/ada/proxy/8123/
+  // on JupyterHub). This file is always served from <root>/assets/.
+  const script = typeof document === 'undefined' ? null : document.currentScript;
+  const applicationRoot = script && script.src ? new URL('..', script.src) : null;
+
+  // Turn an application path such as '/api/run' into a URL below that root.
+  function appUrl(path) {
+    return applicationRoot ? new URL(path.replace(/^\/+/, ''), applicationRoot).href : path;
+  }
+
   function escapeHtml(value) {
     return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;')
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -38,5 +48,5 @@ globalThis.AgentUI = (() => {
     return `<table${className ? ` class="${escapeHtml(className)}"` : ''}>${head}<tbody>${body}</tbody></table>`;
   }
 
-  return Object.freeze({escapeHtml, makeRunId, makeSessionId, findSession, sessionOptions, tableMarkup});
+  return Object.freeze({appUrl, escapeHtml, makeRunId, makeSessionId, findSession, sessionOptions, tableMarkup});
 })();

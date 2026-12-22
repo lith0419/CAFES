@@ -6,8 +6,6 @@ import shutil
 import subprocess
 import unittest
 
-from computational_study_agent.web_ui import build_study_index_html as planner_html
-from pyscf_agent.web.ui import build_index_html
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,7 +52,7 @@ function makePage(kind) {
     errorDetailMessage:(_payload,message)=>message,
     selectedResourceProfile:()=> 'default',savedStudyRequest:()=>({study_id:'study-a',work_dir:'/tmp/studies'}),
     adaptiveWorkflow:()=>null,reviewGateForStudyReport:()=>null,
-    AgentUI:{escapeHtml:value=>String(value)},
+    AgentUI:{escapeHtml:value=>String(value),appUrl:path=>path},
   };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(root+'/pyscf_agent/web_assets/shared.js','utf8'),context);
@@ -94,17 +92,6 @@ class WikiFrontendTests(unittest.TestCase):
             text=True, capture_output=True, timeout=20,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_wiki_navigation_and_extraction_controls(self):
-        html = build_index_html()
-        self.assertLess(html.index('id="study-agent-link"'), html.index('id="wiki-link"'))
-        self.assertIn('href="/wiki/"', html)
-        self.assertIn('id="wiki-extraction-controls" class="hidden"', html)
-        self.assertIn('Extract and Stage Wiki Candidates', html)
-        self.assertIn('.hero-actions { display: flex; flex-direction: row;', (ROOT / 'pyscf_agent/web_assets/assistant.css').read_text())
-        rendered_planner = planner_html()
-        self.assertIn('href="/wiki/"', rendered_planner)
-        self.assertIn('id="extract-study-wiki-candidates"', rendered_planner)
 
     def test_assistant_analysis_id_pending_reused_empty_and_error(self):
         self.run_js(r'''

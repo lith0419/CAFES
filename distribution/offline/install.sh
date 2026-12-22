@@ -9,7 +9,7 @@ CHECKSUMS="$ROOT_DIR/WHEELHOUSE_SHA256SUMS.txt"
 TARGET_METADATA="$ROOT_DIR/BUNDLE_TARGET.env"
 PAYLOAD_CHECK="$ROOT_DIR/check_optional_payloads.py"
 DEFAULT_PREFIX="${HOME}/.venvs/pyscf-agent"
-PREFIX="$DEFAULT_PREFIX"
+PREFIX=""
 PYTHON_COMMAND="${PYTHON:-python3}"
 USE_CURRENT=0
 CHECK_SLURM=0
@@ -74,6 +74,11 @@ if [[ "$ROLE" != "local" && "$ROLE" != "server" ]]; then
   echo "[offline-install] --role must be local or server" >&2
   exit 2
 fi
+if [[ "$USE_CURRENT" -eq 1 && -n "$PREFIX" ]]; then
+  echo "[offline-install] choose either --current or --prefix" >&2
+  exit 2
+fi
+PREFIX="${PREFIX:-$DEFAULT_PREFIX}"
 if [[ "$ROLE" == "server" ]]; then
   CHECK_SLURM=1
 fi
@@ -107,6 +112,21 @@ if [[ -z "$TARGET_PYTHON_VERSION" || -z "$TARGET_MACHINE" || -z "$TARGET_MIN_GLI
   exit 2
 fi
 
+# The checksum list must name exactly the wheels that are present, including
+# one CAFES wheel, before anything is installed.
+LISTED_WHEELS="$(awk '{ sub(/^[^ ]+ [ *]/, ""); sub(/^\.\//, ""); print }' "$CHECKSUMS" | LC_ALL=C sort)"
+PRESENT_WHEELS="$(cd "$WHEELHOUSE" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort)"
+if [[ -z "$LISTED_WHEELS" || "$LISTED_WHEELS" != "$PRESENT_WHEELS" ]]; then
+  echo "[offline-install] wheelhouse files do not match $CHECKSUMS" >&2
+  diff <(printf '%s\n' "$LISTED_WHEELS") <(printf '%s\n' "$PRESENT_WHEELS") >&2 || true
+  exit 2
+fi
+PROJECT_WHEELS=("$WHEELHOUSE"/pyscf_agent-*.whl)
+if [[ "${#PROJECT_WHEELS[@]}" -ne 1 || ! -f "${PROJECT_WHEELS[0]}" ]]; then
+  echo "[offline-install] expected exactly one pyscf-agent wheel in $WHEELHOUSE" >&2
+  exit 2
+fi
+
 echo "[offline-install] verifying wheelhouse SHA-256 checksums"
 if command -v sha256sum >/dev/null 2>&1; then
   (
@@ -132,7 +152,7 @@ command -v "$PYTHON_COMMAND" >/dev/null 2>&1 || {
 # was manually extended after the bundle was produced.
 "$PYTHON_COMMAND" "$PAYLOAD_CHECK" --requirements "$REQUIREMENTS" "$WHEELHOUSE"
 
-PLATFORM="$($PYTHON_COMMAND -c 'import platform, sys; libc = platform.libc_ver(); print("{}|{}|{}.{}|{}|{}".format(sys.platform, platform.machine().lower(), sys.version_info[0], sys.version_info[1], libc[0], libc[1]))')"
+PLATFORM="$("$PYTHON_COMMAND" -c 'import platform, sys; libc = platform.libc_ver(); print("{}|{}|{}.{}|{}|{}".format(sys.platform, platform.machine().lower(), sys.version_info[0], sys.version_info[1], libc[0], libc[1]))')"
 IFS='|' read -r SYSTEM_NAME MACHINE PYTHON_VERSION LIBC_NAME LIBC_VERSION <<< "$PLATFORM"
 if [[ "$SYSTEM_NAME" != "linux" || ! "$MACHINE" =~ ^(x86_64|amd64)$ || "$PYTHON_VERSION" != "$TARGET_PYTHON_VERSION" ]]; then
   echo "[offline-install] this bundle requires Linux $TARGET_MACHINE and CPython $TARGET_PYTHON_VERSION" >&2
@@ -146,7 +166,7 @@ if [[ "$LIBC_NAME" != "glibc" ]] || ! "$PYTHON_COMMAND" -c 'import sys; parse = 
 fi
 
 if [[ "$USE_CURRENT" -eq 1 ]]; then
-  TARGET_PYTHON="$($PYTHON_COMMAND -c 'import sys; print(sys.executable)')"
+  TARGET_PYTHON="$("$PYTHON_COMMAND" -c 'import sys; print(sys.executable)')"
   echo "[offline-install] installing into current environment: $TARGET_PYTHON"
 else
   if [[ -e "$PREFIX" && ! -f "$PREFIX/pyvenv.cfg" ]]; then
@@ -166,12 +186,6 @@ echo "[offline-install] installing bundled dependencies"
   --only-binary=:all: \
   --requirement "$REQUIREMENTS"
 
-PROJECT_WHEELS=("$WHEELHOUSE"/pyscf_agent-*.whl)
-if [[ "${#PROJECT_WHEELS[@]}" -ne 1 || ! -f "${PROJECT_WHEELS[0]}" ]]; then
-  echo "[offline-install] expected exactly one pyscf-agent wheel in $WHEELHOUSE" >&2
-  exit 2
-fi
-
 echo "[offline-install] installing pyscf-agent"
 "$TARGET_PYTHON" -m pip install \
   --no-index \
@@ -184,8 +198,9 @@ echo "[offline-install] installing pyscf-agent"
 "$TARGET_PYTHON" -m pip check
 "$TARGET_PYTHON" -c 'import ase, h5py, langgraph, matplotlib, PIL, pyscf, pyscf_agent, seekpath, spglib; print("[offline-install] runtime imports: OK")'
 
-SCRIPTS_DIR="$($TARGET_PYTHON -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
-for entry_point in pyscf-agent pyscf-agent-configure pyscf-agent-web pyscf-agent-rpc pyscf-computational-study; do
+SCRIPTS_DIR="$("$TARGET_PYTHON" -c 'import sysconfig; print(sysconfig.get_path("scripts"))')"
+ENTRY_POINTS="$("$TARGET_PYTHON" -c 'from pyscf_agent.verification import REQUIRED_ENTRY_POINTS; print(*REQUIRED_ENTRY_POINTS)')"
+for entry_point in $ENTRY_POINTS; do
   if [[ ! -x "$SCRIPTS_DIR/$entry_point" ]]; then
     echo "[offline-install] missing console command: $SCRIPTS_DIR/$entry_point" >&2
     exit 1
@@ -211,6 +226,6 @@ fi
 
 echo "[offline-install] installation complete"
 if [[ "$USE_CURRENT" -ne 1 ]]; then
-  echo "[offline-install] activate with: source $PREFIX/bin/activate"
+  echo "[offline-install] activate with: source $(printf '%q' "$PREFIX/bin/activate")"
 fi
-echo "[offline-install] verify with: $SCRIPTS_DIR/pyscf-agent-configure check --role $ROLE"
+echo "[offline-install] verify with: $(printf '%q' "$SCRIPTS_DIR/pyscf-agent-configure") check --role $ROLE"

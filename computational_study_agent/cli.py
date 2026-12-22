@@ -16,6 +16,8 @@ from computational_study_agent.datasets.hamiltonian.contracts import (
     HamiltonianDatasetSpec,
     MolecularGeometry,
 )
+from .adaptive import normalize_adaptive_options
+from .normalization import normalize_study_mode
 from .schema import StudyPlan, StudySpec
 
 
@@ -70,6 +72,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if (args.collect_only or args.reconcile_submission) and not args.saved_plan:
         parser.error('Recovery actions require --saved-plan to retain the original study identity')
+    if args.execution_receipt and not args.reconcile_submission:
+        parser.error('--execution-receipt requires --reconcile-submission')
 
     try:
         task_executor = create_task_executor_from_args(args)
@@ -94,13 +98,20 @@ def main(argv=None) -> int:
     else:
         if not args.study_spec:
             parser.error('study_spec is required unless dataset input options are provided')
-        spec = StudySpec.from_dict(_load_json(args.study_spec))
+        raw_spec = _load_json(args.study_spec)
+        spec = StudySpec.from_dict(raw_spec)
+        if normalize_study_mode(spec.study_mode) == 'adaptive':
+            if args.postprocess or args.postprocess_spec:
+                parser.error('Postprocessing options apply to static Studies only')
+            options = normalize_adaptive_options(raw_spec.get('adaptive') or {})
+            result = (service.build_adaptive_plan(spec, options=options) if args.plan_only else
+                      service.run_adaptive_study(spec, options=options, work_dir=args.work_dir))
+            print(json.dumps(result, ensure_ascii=False, indent=2, default=json_default, allow_nan=False))
+            return 0
         plan = service.build_plan(spec)
     if args.plan_only:
         print(json.dumps(plan.to_dict(), ensure_ascii=False, indent=2, default=json_default, allow_nan=False))
         return 0
-    if args.execution_receipt and not args.reconcile_submission:
-        parser.error('--execution-receipt requires --reconcile-submission')
     if args.reconcile_submission:
         result = service.reconcile_execution(
             plan, submission_path=args.reconcile_submission, work_dir=args.work_dir,

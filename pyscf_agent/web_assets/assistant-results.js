@@ -836,7 +836,7 @@ function renderWikiExtractionControls() {
   if (!available || !state) return;
   (state.candidates || []).forEach((candidate) => {
     const link = document.createElement('a');
-    link.href = `/wiki/?candidate=${encodeURIComponent(candidate.candidate_id)}`;
+    link.href = AgentUI.appUrl(`/wiki/?candidate=${encodeURIComponent(candidate.candidate_id)}`);
     link.textContent = `${t('wikiReviewCandidate')}: ${candidate.title || candidate.candidate_id}`;
     links.appendChild(link);
   });
@@ -851,7 +851,7 @@ async function extractWikiCandidates() {
   wikiExtractionState = state;
   renderWikiExtractionControls();
   try {
-    const response = await fetch('/api/wiki/extract', {
+    const response = await fetch(AgentUI.appUrl('/api/wiki/extract'), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ analysis_id: analysisId }),
     });

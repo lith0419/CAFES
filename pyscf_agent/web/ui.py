@@ -374,7 +374,7 @@ UI_STRINGS = {
     'labelWorkDir': 'Work Directory',
     'labelExecutionTarget': 'Execution',
     'labelResourceProfile': 'Resource Profile',
-    'workDirPlaceholder': 'Leave empty to use runs/ under the current directory',
+    'workDirPlaceholder': 'Leave empty to use the default directory shown below',
     'effectiveWorkDirLabel': 'Using',
     'labelModelSolver': 'Model Solver',
     'previewModelHamiltonian': 'Preview Structure',

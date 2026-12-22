@@ -16,6 +16,8 @@ from typing import Any, Dict, Iterator, Optional, Sequence
 from ..executors import BatchHandle, BatchTask, JobHandle, SlurmExecutor
 from ..executors.slurm_config import load_slurm_executor_config
 from ..executors.local import _write_json_atomic
+from ..executors.base import SubmissionIncompleteError
+from ..identifiers import validate_run_id
 from ..pyscf_i18n import require_english
 from ..schema_contracts import public_schema_manifest
 from ..runtime_identity import load_runtime_identity
@@ -181,6 +183,40 @@ def _materialize_attachments(
     return _replace_attached_paths(request, replacements)
 
 
+def _submission_tasks(sources: Sequence[BatchTask], attachments: Any, submission_root: Path):
+    if attachments is None:
+        attachments = {}
+    if not isinstance(attachments, dict):
+        raise TypeError('attachments must be an object keyed by task_id')
+    tasks = []
+    used_run_ids = set()
+    for index, source in enumerate(sources):
+        # An explicit run ID is the caller's record of this run; never alter it.
+        if source.run_id:
+            validate_run_id(source.run_id)
+        run_id = source.run_id or _safe_run_id(
+            source.task_id, fallback='case-{0:04d}'.format(index + 1),
+        )
+        if run_id in used_run_ids:
+            if source.run_id:
+                raise ValueError('Duplicate run_id in one submission: {0}'.format(run_id))
+            run_id = '{0}-{1:04d}'.format(run_id, index + 1)
+        used_run_ids.add(run_id)
+        tasks.append(BatchTask(
+            task_id=source.task_id,
+            request=_materialize_attachments(
+                source.request,
+                attachments.get(source.task_id),
+                submission_root / 'inputs' / run_id,
+            ),
+            channel=source.channel,
+            locale=source.locale,
+            work_dir=str(submission_root / 'cases'),
+            run_id=run_id,
+        ))
+    return tasks
+
+
 def dispatch_rpc(
     operation: str,
     payload: Dict[str, Any],
@@ -209,10 +245,8 @@ def dispatch_rpc(
     if operation == 'submit-task':
         require_english(payload.get('locale', 'en'))
         submission_root = _submission_root(work_root)
-        run_id = _safe_run_id(
-            payload.get('run_id'),
-            fallback='task-{0}'.format(uuid.uuid4().hex[:12]),
-        )
+        run_id = str(payload.get('run_id') or '') or 'task-{0}'.format(uuid.uuid4().hex[:12])
+        validate_run_id(run_id)
         submit_kwargs = {
             'channel': str(payload.get('channel') or 'remote'),
             'locale': 'en',
@@ -245,55 +279,41 @@ def dispatch_rpc(
         raw_tasks = payload.get('tasks')
         if not isinstance(raw_tasks, list) or not raw_tasks:
             raise ValueError('tasks must be a non-empty list')
+        sources = [BatchTask.from_dict(item) for item in raw_tasks]
         submission_root = _submission_root(work_root)
-        cases_root = submission_root / 'cases'
-        attachment_map = payload.get('attachments')
-        if attachment_map is None:
-            attachment_map = {}
-        if not isinstance(attachment_map, dict):
-            raise TypeError('attachments must be an object keyed by task_id')
-        tasks = []
-        used_run_ids = set()
-        for index, item in enumerate(raw_tasks):
-            source = BatchTask.from_dict(item)
-            run_id = _safe_run_id(
-                source.run_id or source.task_id,
-                fallback='case-{0:04d}'.format(index + 1),
-            )
-            if run_id in used_run_ids:
-                run_id = '{0}-{1:04d}'.format(run_id, index + 1)
-            used_run_ids.add(run_id)
-            tasks.append(BatchTask(
-                task_id=source.task_id,
-                request=_materialize_attachments(
-                    source.request,
-                    attachment_map.get(source.task_id),
-                    submission_root / 'inputs' / run_id,
-                ),
-                channel=source.channel,
-                locale=source.locale,
-                work_dir=str(cases_root),
-                run_id=run_id,
-            ))
+        try:
+            tasks = _submission_tasks(sources, payload.get('attachments'), submission_root)
+        except (TypeError, ValueError) as exc:
+            return {'batches': [], 'incomplete': {
+                'message': str(exc), 'unknown': [],
+                'unsubmitted': [source.task_id for source in sources],
+            }}
         submit_kwargs = {}
         if payload.get('resource_profile'):
             submit_kwargs['resource_profile'] = payload.get('resource_profile')
-        result = {
-            'batches': [
-                batch.to_dict()
-                for batch in executor.submit_independent_tasks(tasks, **submit_kwargs)
-            ],
-        }
-        # Persist server-owned evidence before returning the SSH acknowledgement.
-        # Hash the original request, before attachment paths are rebased.
-        evidence = {**result, 'task_fingerprints': {
+        # Persist server-owned evidence before submitting and again before the
+        # SSH acknowledgement. Hash the original request, before attachment
+        # paths are rebased.
+        fingerprints = {
             task.task_id: hashlib.sha256(json.dumps({
                 'request': task.request, 'channel': task.channel,
                 'locale': task.locale, 'run_id': task.run_id,
             }, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=json_default, allow_nan=False).encode('utf-8')).hexdigest()
-            for task in (BatchTask.from_dict(item) for item in raw_tasks)
-        }}
-        _write_json_atomic(submission_root / 'submission.json', evidence, kind='execution-receipt')
+            for task in sources
+        }
+        evidence_path = submission_root / 'submission.json'
+        _write_json_atomic(evidence_path, {'batches': [], 'task_fingerprints': fingerprints},
+                           kind='execution-receipt')
+        result: Dict[str, Any] = {}
+        try:
+            batches = executor.submit_independent_tasks(tasks, **submit_kwargs)
+        except SubmissionIncompleteError as exc:
+            batches = exc.submitted
+            result['incomplete'] = {'message': str(exc), 'unknown': exc.unknown,
+                                    'unsubmitted': exc.unsubmitted}
+        result['batches'] = [batch.to_dict() for batch in batches]
+        _write_json_atomic(evidence_path, {**result, 'task_fingerprints': fingerprints},
+                           kind='execution-receipt')
         return result
     if operation == 'recover-submission':
         root = (Path(work_root).expanduser().resolve() / 'remote-submissions').resolve()
@@ -302,7 +322,20 @@ def dispatch_rpc(
         if path.name != 'submission.json':
             raise ValueError('Expected the server submission.json evidence file')
         evidence = json.loads(path.read_text(encoding='utf-8'))
-        if not evidence.get('batches') or not evidence.get('task_fingerprints'):
+        if not evidence.get('batches') and 'incomplete' not in evidence:
+            # The server stopped between the arrays and the final record. Each
+            # accepted array saved its own handle; the other tasks stay unknown.
+            evidence['batches'] = [
+                json.loads(item.read_text(encoding='utf-8'))
+                for item in sorted(path.parent.glob('cases/slurm-batches/*/batch-handle.json'))
+            ]
+            accepted = {job['job_id'].split(':', 1)[1]
+                        for batch in evidence['batches'] for job in batch['jobs']}
+            missing = sorted(set(evidence.get('task_fingerprints') or {}) - accepted)
+            if evidence['batches'] and missing:
+                evidence['incomplete'] = {'message': 'The server stopped during submission.',
+                                          'unknown': missing, 'unsubmitted': []}
+        if not (evidence.get('batches') or 'incomplete' in evidence) or not evidence.get('task_fingerprints'):
             raise ValueError('Submission evidence is incomplete; do not resubmit automatically')
         for raw in evidence['batches']:
             batch = BatchHandle.from_dict(raw)

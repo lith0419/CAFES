@@ -6,7 +6,7 @@
     "name": "Tenghui Li",
     "url": "https://github.com/lith0419"
   },
-  "repository": "https://github.com/lith0419/pyscf-agent",
+  "repository": "https://github.com/lith0419/CAFES",
   "license": "Apache-2.0",
   "skills": "./skills/",
   "interface": {

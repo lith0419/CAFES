@@ -3,7 +3,9 @@
 This directory contains developer/environment inputs, not runtime templates or
 private configuration.
 
-- `environments/conda.yml` defines the tested Conda environment.
+- `environments/conda.yml` defines the optional Conda environment for a
+  source checkout; the recommended installation uses pip (see
+  [installation](../docs/guides/installation.md)).
 
 Runtime templates are distributed once under `pyscf_agent/resources/templates`
 and created with `pyscf-agent-configure init-llm` or

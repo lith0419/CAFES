@@ -110,6 +110,7 @@ EXCLUDES=(
   './docs/guides/qm9_500_ccsdt'
   './docs/guides/qm9_500_dft_aimd'
   './docs/si'
+  './output'
   './manuscript'
   './node_modules'
   './agent_knowledge/node_modules'
@@ -121,6 +122,11 @@ EXCLUDES=(
   './agent_knowledge/.llmwiki/review-export'
   './agent_knowledge/.llmwiki/state.json'
   './agent_knowledge/.llmwiki/last-lint.json'
+  './agent_knowledge/.llmwiki/embeddings.json'
+  './agent_knowledge/.llmwiki/lock'
+  './agent_knowledge/.llmwiki/eval/*.jsonl'
+  './agent_knowledge/log.md'
+  './remote-*-job.json'
   './.pytest_cache'
   './.mypy_cache'
   './.ruff_cache'
@@ -160,13 +166,38 @@ echo "[package] staging current working tree"
   tar -xf -
 )
 
-# Keep the private root-level environment out of the source snapshot.
-rm -f -- "$STAGING_ROOT/llm.env"
+# Private configuration and results can sit anywhere in a used checkout. Only
+# the packaged templates carry these configuration names.
+find "$STAGING_ROOT" -type f \
+  \( -name llm.env -o -name remote.ini -o -name server-slurm.ini \) \
+  ! -path "$STAGING_ROOT/pyscf_agent/resources/templates/*" -delete
+find "$STAGING_ROOT" -mindepth 2 -type d \
+  \( -name .pyscf-agent -o -name .venv -o -name venv -o -name node_modules \
+     -o -name .ipynb_checkpoints -o -name runs -o -name output \) \
+  ! -path "$STAGING_ROOT/runs/*" -prune -exec rm -rf -- {} +
+# A virtual environment can have any name; this file identifies it.
+find "$STAGING_ROOT" -mindepth 2 -type f -name pyvenv.cfg | while IFS= read -r config; do
+  rm -rf -- "$(dirname "$config")"
+done
+if [[ "$TREE_STATE" != "unknown" ]]; then
+  # Whatever Git ignores is local, not source. Requested run data are kept.
+  git -C "$ROOT_DIR" ls-files --others --ignored --exclude-standard --directory -z |
+    while IFS= read -r -d '' ignored; do
+      [[ "$INCLUDE_RUNS" -eq 1 && "$ignored" == runs/* ]] && continue
+      rm -rf -- "${STAGING_ROOT:?}/${ignored%/}"
+    done
+fi
 
 # The optional runtimes are user-built dependencies, not CAFES payloads.
 # Check staging so ordinary dist/build exclusions remain effective. Refuse
 # unexpected vendored sources or renamed wheels before publishing an archive.
 "$PYTHON_COMMAND" "$SCRIPT_DIR/check_optional_payloads.py" "$STAGING_ROOT"
+
+# A saved notebook output can hold the access link of a Web server.
+if grep -rElI '[?&]token=[A-Za-z0-9_-]{16,}' "$STAGING_ROOT" >&2; then
+  echo "[package] the files above contain a Web access link" >&2
+  exit 1
+fi
 
 cat > "$STAGING_ROOT/DISTRIBUTION_MANIFEST.txt" <<EOF
 Package: pyscf-agent
@@ -206,15 +237,22 @@ fi
 
 echo "[package] verifying exclusions"
 ARCHIVE_LIST="$(tar -tzf "$ARCHIVE_PATH")"
-for forbidden in '/.git/' '/.pyscf-agent/' '/__pycache__/' '/runs/' '/._'; do
+for forbidden in '/.git/' '/.pyscf-agent/' '/__pycache__/' '/.venv/' '/runs/' '/._'; do
   if [[ "$INCLUDE_RUNS" -eq 1 && "$forbidden" == '/runs/' ]]; then
     continue
   fi
-  if printf '%s\n' "$ARCHIVE_LIST" | grep -Fq "$forbidden"; then
+  # A here-string, because grep -q can end a pipeline early and hide a match.
+  if grep -Fq -- "$forbidden" <<< "$ARCHIVE_LIST"; then
     echo "[package] archive contains excluded path: $forbidden" >&2
     exit 1
   fi
 done
+
+if grep -E '/(llm\.env|remote\.ini|server-slurm\.ini)$' <<< "$ARCHIVE_LIST" |
+    grep -Fv "$PACKAGE_NAME/pyscf_agent/resources/templates/" >&2; then
+  echo "[package] archive contains private configuration" >&2
+  exit 1
+fi
 
 echo "[package] archive: $ARCHIVE_PATH"
 if [[ -n "$CHECKSUM_PATH" ]]; then

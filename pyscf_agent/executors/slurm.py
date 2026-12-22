@@ -1,14 +1,13 @@
 from __future__ import annotations
 
-from .job_paths import job_directory
-
-from .job_paths import collectable_status as _collectable_status
+from .job_paths import claim_runs, collectable_status as _collectable_status, job_directory, release_runs
 
 from pyscf_agent.executors.commands import run_bounded, command_timeout
 
 from pyscf_agent.timestamps import utc_timestamp as _utc_timestamp
 
 import copy
+import getpass
 import json
 import re
 import shlex
@@ -17,18 +16,22 @@ import sys
 import time
 import uuid
 from collections import OrderedDict
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from pyscf_agent.identifiers import make_run_id
 from pyscf_agent.paths import resolve_work_dir
 from ..contracts import TaskReport
-from ..runtime_identity import load_runtime_identity
+from ..runtime_identity import RuntimeIdentity, load_runtime_identity
 from .base import (
     ExecutorContractError,
     JobCancellationUnsupportedError,
+    JobConflictError,
     JobNotFoundError,
     JobNotReadyError,
+    SubmissionIncompleteError,
+    SubmissionRejectedError,
 )
 from .contracts import (
     SLURM_BATCH_MANIFEST_SCHEMA,
@@ -49,6 +52,7 @@ from .slurm_config import load_slurm_executor_config
 
 
 SLURM_BATCH_HANDLE_FILENAME = 'batch-handle.json'
+SLURM_CANCEL_REQUEST_FILENAME = 'cancel-request.json'
 REPORT_PROPAGATION_TIMEOUT_SECONDS = 120.0
 
 _SLURM_MEMORY_MULTIPLIERS = {
@@ -95,16 +99,26 @@ def _memory_mb_from_sbatch_args(args: Sequence[str]) -> Optional[int]:
     return _slurm_memory_mb(value)
 
 
-def _read_scheduler_output(path: Path, *, max_chars: int = 65536) -> str:
+def _read_scheduler_output(path: Path, *, max_bytes: int = 65536) -> str:
     """Read a bounded tail of scheduler output for failure evidence."""
 
-    if not path.is_file():
-        return ''
     try:
-        text = path.read_text(encoding='utf-8', errors='replace')
+        with path.open('rb') as stream:
+            size = stream.seek(0, 2)
+            stream.seek(max(0, size - max_bytes))
+            raw = stream.read(max_bytes)
     except OSError:
         return ''
-    return text[-max_chars:].strip()
+    if size <= max_bytes:
+        return raw.decode('utf-8', errors='replace').strip()
+    # The window can start inside a line or a multi-byte character.
+    tail = raw.partition(b'\n')[2] or raw
+    return '[earlier output omitted]\n' + tail.decode('utf-8', errors='replace').strip()
+
+
+def _run_directories(tasks: Sequence[BatchTask]) -> List[Path]:
+    return [Path(task.work_dir) / str(task.run_id) for task in tasks]
+
 
 _QUEUED_STATES = {
     'PENDING',
@@ -393,11 +407,11 @@ class SlurmExecutor:
         batch_id: str,
         profile_id: str,
         submitted_at: str,
+        runtime_identity: Optional[RuntimeIdentity],
     ) -> Tuple[Path, Path]:
         batch_root = self._batch_root(tasks, batch_id)
         manifest_path = batch_root / 'batch-manifest.json'
         script_path = batch_root / 'run-array.sh'
-        runtime_identity = load_runtime_identity()
         from ..artifacts.arrays import compact_request
         task_records = []
         for task in tasks:
@@ -412,6 +426,7 @@ class SlurmExecutor:
             'submitted_at': submitted_at,
             'work_dir': str(resolve_work_dir(tasks[0].work_dir)),
             'tasks': task_records,
+            'runs_claimed': True,
             'runtime_identity': (
                 runtime_identity.to_dict() if runtime_identity is not None else None
             ),
@@ -461,13 +476,33 @@ class SlurmExecutor:
             normalized_profile = 'default'
         batch_id = 'batch-{0}'.format(uuid.uuid4().hex[:12])
         submitted_at = _utc_timestamp()
-        manifest_path, script_path = self._write_batch_files(
-            normalized_tasks,
-            batch_id=batch_id,
-            profile_id=normalized_profile,
-            submitted_at=submitted_at,
-        )
-        runtime_identity = load_runtime_identity()
+        # The worker rebuilds each handle from the manifest, so it must see the
+        # same resolved paths and run IDs as the handles returned here.
+        normalized_tasks = [
+            replace(
+                task,
+                work_dir=str(resolve_work_dir(task.work_dir)),
+                run_id=str(task.run_id or task.task_id),
+            )
+            for task in normalized_tasks
+        ]
+        run_directories = _run_directories(normalized_tasks)
+        claim_runs(run_directories, batch_id)
+        try:
+            runtime_identity = load_runtime_identity()
+            manifest_path, script_path = self._write_batch_files(
+                normalized_tasks,
+                batch_id=batch_id,
+                profile_id=normalized_profile,
+                submitted_at=submitted_at,
+                runtime_identity=runtime_identity,
+            )
+        except BaseException as exc:
+            # The scheduler has not been called, so nothing can run.
+            release_runs(run_directories)
+            if isinstance(exc, OSError):
+                raise SubmissionRejectedError('Could not prepare the batch: {0}'.format(exc)) from exc
+            raise
         array_value = '0-{0}'.format(len(normalized_tasks) - 1)
         if self._max_parallel is not None:
             array_value = '{0}%{1}'.format(array_value, self._max_parallel)
@@ -486,17 +521,33 @@ class SlurmExecutor:
             *self._profile_sbatch_args.get(normalized_profile, ()),
             str(script_path),
         ]
-        result = self._run_command(command, operation='sbatch')
-        stdout = str(getattr(result, 'stdout', '') or '').strip()
-        backend_job_id = stdout.splitlines()[0].split(';', 1)[0].strip() if stdout else ''
+        try:
+            result = self._run_command(command, operation='sbatch')
+        except (ExecutorContractError, FileNotFoundError, PermissionError) as exc:
+            # sbatch can fail after the controller accepted the job, so ask the
+            # queue. Without an answer the outcome stays unknown and the runs
+            # stay claimed.
+            backend_job_id = ''
+            if isinstance(exc, ExecutorContractError):
+                try:
+                    backend_job_id = self._queued_job_id(script_path)
+                except (ExecutorContractError, OSError):
+                    raise exc
+            if not backend_job_id:
+                # A job that still appears later finds no claim and does not run.
+                release_runs(run_directories)
+                raise SubmissionRejectedError(str(exc)) from exc
+        else:
+            stdout = str(getattr(result, 'stdout', '') or '').strip()
+            backend_job_id = stdout.splitlines()[0].split(';', 1)[0].strip() if stdout else ''
         if not backend_job_id:
             raise ExecutorContractError('sbatch did not return a job id')
         jobs = [
             JobHandle(
                 job_id='{0}:{1}'.format(batch_id, task.task_id),
                 executor_id=self.executor_id,
-                run_id=str(task.run_id or task.task_id),
-                work_dir=str(resolve_work_dir(task.work_dir)),
+                run_id=task.run_id,
+                work_dir=task.work_dir,
                 submitted_at=submitted_at,
                 backend_job_id='{0}_{1}'.format(backend_job_id, index),
                 runtime_release_id=(
@@ -520,6 +571,18 @@ class SlurmExecutor:
             kind='slurm-batch-handle',
         )
         return handle
+
+    def _queued_job_id(self, script_path: Path) -> str:
+        """Find a batch by its script, whose path is unique to one submission."""
+        result = self._run_command(
+            ('squeue', '--noheader', '--user', getpass.getuser(), '--format=%F|%o'),
+            operation='squeue',
+        )
+        for line in str(getattr(result, 'stdout', '') or '').splitlines():
+            job_id, _, command = line.strip().partition('|')
+            if command.strip() == str(script_path):
+                return job_id
+        return ''
 
     def _scheduler_state(self, backend_job_id: str) -> Tuple[Optional[JobState], str]:
         queue = self._run_command(
@@ -582,6 +645,11 @@ class SlurmExecutor:
                 )
             )
         state, raw_state = self._scheduler_state(normalized.backend_job_id)
+        cancel_requested = (
+            self._job_dir(normalized) / SLURM_CANCEL_REQUEST_FILENAME
+        ).is_file()
+        if state is None and cancel_requested and persisted_error is None:
+            state, raw_state = JobState.CANCELLED, 'no longer known after scancel'
         if state is None:
             if persisted_error is not None:
                 raise ExecutorContractError(
@@ -608,6 +676,8 @@ class SlurmExecutor:
                 (
                     '; persisted job state was temporarily unreadable.'
                     if persisted_error is not None
+                    else '; cancellation requested.'
+                    if cancel_requested and state in (JobState.QUEUED, JobState.RUNNING)
                     else ''
                 ),
             ),
@@ -626,20 +696,18 @@ class SlurmExecutor:
             ('scancel', normalized.backend_job_id),
             operation='scancel',
         )
-        now = _utc_timestamp()
-        cancelled = JobStatus(
-            handle=normalized,
-            state=JobState.CANCELLED,
-            updated_at=now,
-            completed_at=now,
-            message='Cancellation requested through scancel.',
+        # scancel only acknowledges the request. The job may still be running or
+        # may finish first, so the scheduler or worker reports the final state.
+        directory = self._job_dir(normalized)
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / SLURM_CANCEL_REQUEST_FILENAME).write_text(
+            json.dumps({'job_id': normalized.job_id, 'requested_at': _utc_timestamp()}),
+            encoding='utf-8',
         )
-        _write_json_atomic(
-            self._status_path(normalized),
-            cancelled.to_dict(),
-            kind='job-state',
-        )
-        return cancelled
+        try:
+            return self.status(normalized)
+        except (ExecutorContractError, OSError):
+            return replace(current, message='Cancellation requested through scancel.')
 
     def fetch(self, handle: Any) -> Dict[str, Any]:
         normalized = self._coerce_handle(handle)
@@ -827,16 +895,35 @@ class SlurmExecutor:
         for task in normalized_tasks:
             if not isinstance(task, BatchTask):
                 raise TypeError('tasks must contain BatchTask objects')
-            profile_id = self._requested_or_automatic_profile(task, resource_profile)
+            try:
+                profile_id = self._requested_or_automatic_profile(task, resource_profile)
+            except ValueError as exc:
+                raise SubmissionIncompleteError(
+                    str(exc), unsubmitted=[item.task_id for item in normalized_tasks],
+                ) from exc
             groups.setdefault(profile_id or 'default', []).append(task)
 
+        arrays = [
+            (profile_id, profile_tasks[offset:offset + self._max_array_size])
+            for profile_id, profile_tasks in groups.items()
+            for offset in range(0, len(profile_tasks), self._max_array_size)
+        ]
         submitted: List[BatchHandle] = []
-        for profile_id, profile_tasks in groups.items():
-            for offset in range(0, len(profile_tasks), self._max_array_size):
-                submitted.append(self.submit_batch(
-                    profile_tasks[offset:offset + self._max_array_size],
-                    profile_id=profile_id,
-                ))
+        for index, (profile_id, array_tasks) in enumerate(arrays):
+            try:
+                submitted.append(self.submit_batch(array_tasks, profile_id=profile_id))
+            except Exception as exc:
+                current = [task.task_id for task in array_tasks]
+                # Nothing reaches the scheduler before the run claims succeed.
+                refused = isinstance(exc, (SubmissionRejectedError, JobConflictError, ValueError))
+                raise SubmissionIncompleteError(
+                    str(exc),
+                    submitted=submitted,
+                    unknown=[] if refused else current,
+                    unsubmitted=(current if refused else []) + [
+                        task.task_id for _, later in arrays[index + 1:] for task in later
+                    ],
+                ) from exc
         return submitted
 
     def fetch_independent_tasks(

@@ -386,3 +386,13 @@ class RetryActionTests(unittest.TestCase):
                             'choices': [{'message': {'content': json.dumps(result)}}]
                         },
                     )
+
+    def test_prepared_retry_starts_only_with_its_own_selection(self):
+        preview = self.prepare()
+        for selection in ({'rerun_case_ids': ['case-0001']}, {'rerun_statuses': ['failed']}, {'resource_profile': 'gpu'}):
+            with self.subTest(selection), self.assertRaisesRegex(ValueError, 'prepared retry'):
+                self.service.start_study(self.plan.study_id, work_dir=str(self.root), **selection)
+        self.assertEqual(self.executor.submit_count, 1)
+        self.service.start_study(
+            self.plan.study_id, work_dir=str(self.root), rerun_case_ids=preview['execution_case_ids'])
+        self.assertEqual(self.executor.submit_count, 2)

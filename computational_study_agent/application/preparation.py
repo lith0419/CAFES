@@ -42,6 +42,11 @@ def _execution_resource_policy(
 
     if self._task_executor is None:
         return {}
+    selected_profile = str(resource_profile or 'auto').strip() or 'auto'
+    # Keep an explicit selection even when its limits cannot be read now.
+    selection = (
+        {} if selected_profile.lower() == 'auto' else {'resource_profile': selected_profile}
+    )
     try:
         remote_capabilities = getattr(self._task_executor, 'remote_capabilities', None)
         metadata = (
@@ -53,10 +58,11 @@ def _execution_resource_policy(
         # Planning remains available when a remote capability probe is
         # temporarily unreachable. Submission will still validate the
         # selected profile through the executor.
-        return {}
+        return selection
     if not isinstance(metadata, dict):
-        return {}
-    selected_profile = str(resource_profile or 'auto').strip() or 'auto'
+        return selection
+    if not metadata.get('supports_resource_profiles'):
+        selection = {}
     limits = metadata.get('default_resource_limits')
     limits = copy.deepcopy(limits) if isinstance(limits, dict) else {}
     if selected_profile.lower() != 'auto':
@@ -73,12 +79,23 @@ def _execution_resource_policy(
     except (TypeError, ValueError):
         memory_limit_mb = 0
     if memory_limit_mb <= 0:
-        return {}
+        return selection
     return {
         'memory_limit_mb': memory_limit_mb,
         'memory_limit_source': 'slurm_profile',
         'resource_profile': selected_profile,
     }
+
+
+def _merge_resource_policy(policy: Dict[str, Any], envelope: Dict[str, Any]) -> Dict[str, Any]:
+    merged = {**copy.deepcopy(policy), **envelope}
+    if ('resource_profile' in envelope and 'memory_limit_mb' not in envelope
+            and policy.get('memory_limit_source') == 'slurm_profile'
+            and policy.get('resource_profile') != envelope['resource_profile']):
+        # These limits belong to the previously selected profile.
+        merged.pop('memory_limit_mb', None)
+        merged.pop('memory_limit_source', None)
+    return merged
 
 
 def _bind_spec_resources(
@@ -94,10 +111,9 @@ def _bind_spec_resources(
         and bound.resource_policy.get('resource_profile') == selected_profile
     ):
         return bound
-    bound.resource_policy = {
-        **copy.deepcopy(bound.resource_policy),
-        **self._execution_resource_policy(resource_profile),
-    }
+    bound.resource_policy = _merge_resource_policy(
+        bound.resource_policy, self._execution_resource_policy(resource_profile),
+    )
     return bound
 
 
@@ -108,10 +124,7 @@ def _bind_plan_resources(
 ) -> StudyPlan:
     envelope = self._execution_resource_policy(resource_profile)
     if envelope:
-        plan.resource_policy = {
-            **copy.deepcopy(plan.resource_policy),
-            **envelope,
-        }
+        plan.resource_policy = _merge_resource_policy(plan.resource_policy, envelope)
     ensure_plan_cost_estimate(plan)
     return plan
 

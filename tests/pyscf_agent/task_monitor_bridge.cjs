@@ -48,7 +48,7 @@ function environment(embedded, initial = data(), capabilities = {serverTools: {}
 async function main() {
   const browser = environment(false); await browser.init();
   assert.equal(browser.requests.length, 1);
-  assert.equal(browser.requests[0].url, '/api/task-view');
+  assert.equal(browser.requests[0].url, '../api/task-view');
   assert.equal(browser.nodes.elapsed.textContent, '0m 0s');
   assert.equal(browser.nodes['sweep-energy'].textContent, '');
   await browser.runTimer(15000); assert.equal(browser.requests.length, 2);

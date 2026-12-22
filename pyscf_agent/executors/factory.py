@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import argparse
 import os
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from .base import TaskExecutor
 from .local import LocalExecutor
 from .local_process import LocalProcessExecutor
+from .remote_config import resolve_remote_config_path
 from .slurm import SlurmExecutor
+from .slurm_config import resolve_slurm_config_path
 from .ssh_slurm import SshSlurmExecutor
 
 
@@ -76,6 +78,25 @@ def create_task_executor(
     )
 
 
+def execution_config_from_args(args: argparse.Namespace, *, local: bool = False) -> Dict[str, Any]:
+    """Describe the selected target with resolved paths.
+
+    Every entry point must build the same description of one target, because
+    saved Study actions compare it before they start.
+    """
+    target = 'local' if local else args.executor
+    config: Dict[str, Any] = {'execution_target': target}
+    if target == 'local':
+        config['local_wall_time_seconds'] = args.local_wall_time_seconds
+    elif target == 'slurm':
+        config.update(slurm_config=str(resolve_slurm_config_path(args.slurm_config)),
+                      slurm_profile=args.slurm_profile)
+    else:
+        config.update(remote_config=str(resolve_remote_config_path(args.remote_config)),
+                      remote_profile=str(args.remote or '').strip())
+    return config
+
+
 def create_task_executor_from_args(
     args: argparse.Namespace,
 ) -> TaskExecutor:
@@ -94,4 +115,5 @@ __all__ = [
     'add_executor_arguments',
     'create_task_executor',
     'create_task_executor_from_args',
+    'execution_config_from_args',
 ]

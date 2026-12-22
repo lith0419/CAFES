@@ -63,6 +63,7 @@ from .validation import (
     _validate_basis_format,
     _validate_embedding_spec,
     _validate_initial_state_spec,
+    _validate_model_outputs,
     _validate_model_solver_spec,
     _validate_molecular_dynamics_spec,
     _validate_runtime,
@@ -536,8 +537,8 @@ def task_spec_from_partial(raw_spec: Dict[str, Any]) -> TaskSpec:
     explicit_outputs = 'outputs' in raw_spec or (
         isinstance(raw_spec.get('analysis'), dict) and 'outputs' in raw_spec['analysis']
     )
-    if task_spec.task_type == 'periodic' and not explicit_outputs:
-        task_spec.analysis.outputs = ['energy', 'band_gap', 'fermi_energy']
+    if not explicit_outputs:
+        task_spec.analysis.outputs = _default_outputs(task_spec.task_type)
 
     task_spec.method.name = _normalize_method_name(task_spec.method.name)
     task_spec.solver.name = normalize_solver_name(task_spec.solver.name)
@@ -545,6 +546,14 @@ def task_spec_from_partial(raw_spec: Dict[str, Any]) -> TaskSpec:
         task_spec.solver.name = task_spec.method.name
 
     return task_spec
+
+
+def _default_outputs(task_type: str) -> List[str]:
+    """Outputs of a request that names none; each task type has its own quantities."""
+    return {
+        'periodic': ['energy', 'band_gap', 'fermi_energy'],
+        'model_hamiltonian': ['energy'],
+    }.get(task_type, list(DEFAULT_ANALYSIS))
 
 
 def spec_builder(state: Dict[str, Any]) -> Dict[str, Any]:
@@ -711,7 +720,11 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
                     'invalid_model_hamiltonian',
                     message,
                 )
-            for option_error in _validate_model_solver_spec(task_spec, model_spec):
+            for option_error in (
+                *_validate_runtime(task_spec),
+                *_validate_model_outputs(task_spec),
+                *_validate_model_solver_spec(task_spec, model_spec),
+            ):
                 errors.append(option_error)
                 validation_errors.append(option_error['message'])
             task_spec.model_hamiltonian.spec = normalize_model_spec(model_spec)
@@ -879,7 +892,7 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
             normalized_outputs.append(output)
 
     if not normalized_outputs:
-        normalized_outputs = list(DEFAULT_ANALYSIS)
+        normalized_outputs = _default_outputs(task_spec.task_type)
         applied_defaults.append({
             'field': 'analysis.outputs',
             'value': list(normalized_outputs),

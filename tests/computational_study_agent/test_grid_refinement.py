@@ -354,13 +354,6 @@ class GridRefinementTests(unittest.TestCase):
         self.assertEqual(len(executor.calls), 2)
         self.assertFalse(report.grid_refinement)
 
-    def test_disabled_policy_preserves_static_execution(self):
-        spec = grid_spec()
-        spec['grid_refinement'] = {'enabled': False}
-        _, executor, report, _ = self.run_grid(spec, lambda s: s['sites'][0]['U'] ** 2)
-        self.assertEqual(len(executor.calls), 2)
-        self.assertFalse(report.grid_refinement)
-
 
 if __name__ == '__main__':
     unittest.main()

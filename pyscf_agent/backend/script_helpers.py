@@ -96,3 +96,10 @@ def _format_script_output(result: Dict[str, Any]) -> str:
 
 
 __all__ = ['_collect_result_payload', '_compose_raw_stdout', '_extract_homo_lumo', '_format_script_output', '_safe_to_list']
+
+
+def solver_converged(solver: Any) -> bool:
+    """Require every requested root; PySCF reports one flag or one per root."""
+    import numpy as np  # pylint: disable=import-outside-toplevel
+
+    return bool(np.all(getattr(solver, 'converged', True)))

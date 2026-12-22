@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from .base import SubmissionIncompleteError
 from .contracts import (
     BatchExecutionResult,
     BatchHandle,
@@ -423,9 +424,7 @@ class SshSlurmExecutor:
         run_id: Optional[str] = None,
         resource_profile: Optional[str] = None,
     ) -> JobHandle:
-        self._refresh_profile()
-        if self._profile.require_runtime_match:
-            self.remote_capabilities()
+        self._verify_destination()
         _validate_remote_restart_manifest(request)
         payload = {
             'request': request,
@@ -464,9 +463,14 @@ class SshSlurmExecutor:
         return data
 
     def status(self, handle: Any) -> JobStatus:
-        return JobStatus.from_dict(
-            self._rpc('status', self._handle_payload(handle))
-        )
+        return self._status_rpc('status', handle)
+
+    def _status_rpc(self, operation: str, handle: Any) -> JobStatus:
+        payload = self._handle_payload(handle)
+        status = JobStatus.from_dict(self._rpc(operation, payload))
+        if status.handle != JobHandle.from_dict(payload['handle']):
+            raise RemoteProtocolError('Remote status does not match the requested job')
+        return status
 
     def status_many(self, handles: Sequence[Any]) -> List[JobStatus]:
         jobs = []
@@ -485,12 +489,13 @@ class SshSlurmExecutor:
         raw_statuses = data.get('statuses') if isinstance(data, dict) else None
         if not isinstance(raw_statuses, list) or len(raw_statuses) != len(jobs):
             raise RemoteProtocolError('Remote batch status response is invalid')
-        return [JobStatus.from_dict(item) for item in raw_statuses]
+        statuses = {status.handle: status for status in map(JobStatus.from_dict, raw_statuses)}
+        if set(statuses) != set(jobs):
+            raise RemoteProtocolError('Remote batch status does not match the requested jobs')
+        return [statuses[job] for job in jobs]
 
     def cancel(self, handle: Any) -> JobStatus:
-        return JobStatus.from_dict(
-            self._rpc('cancel', self._handle_payload(handle))
-        )
+        return self._status_rpc('cancel', handle)
 
     def fetch(self, handle: Any) -> Dict[str, Any]:
         data = self._rpc('fetch', self._handle_payload(handle))
@@ -563,9 +568,7 @@ class SshSlurmExecutor:
 
         if not isinstance(request, dict):
             raise TypeError('Dataset generation request must be a dictionary')
-        self._refresh_profile()
-        if self._profile.require_runtime_match:
-            self.remote_capabilities()
+        self._verify_destination()
         data = self._rpc('generate-hamiltonian-dataset', request)
         if not isinstance(data, dict):
             raise RemoteProtocolError('Remote dataset generation response is invalid')
@@ -632,27 +635,39 @@ class SshSlurmExecutor:
         normalized = list(tasks)
         if not normalized:
             return []
-        self._refresh_profile()
-        if self._profile.require_runtime_match:
-            self.remote_capabilities()
         if any(not isinstance(task, BatchTask) for task in normalized):
             raise TypeError('tasks must contain BatchTask objects')
-        for task in normalized:
-            _validate_remote_restart_manifest(task.request)
-        payload = {
-            'tasks': [task.to_dict() for task in normalized],
-            'attachments': {
-                task.task_id: _request_attachments(task.request)
-                for task in normalized
-            },
-        }
+        try:
+            self._verify_destination()
+            for task in normalized:
+                _validate_remote_restart_manifest(task.request)
+            payload = {
+                'tasks': [task.to_dict() for task in normalized],
+                'attachments': {
+                    task.task_id: _request_attachments(task.request)
+                    for task in normalized
+                },
+            }
+        except Exception as exc:
+            raise SubmissionIncompleteError(
+                str(exc), unsubmitted=[task.task_id for task in normalized],
+            ) from exc
         if resource_profile:
             payload['resource_profile'] = resource_profile
         data = self._rpc('submit-independent', payload)
         batches = data.get('batches') if isinstance(data, dict) else None
         if not isinstance(batches, list):
             raise RemoteProtocolError('Remote batch submission response is invalid')
-        return [BatchHandle.from_dict(item) for item in batches]
+        submitted = [BatchHandle.from_dict(item) for item in batches]
+        incomplete = data.get('incomplete')
+        if incomplete:
+            raise SubmissionIncompleteError(
+                str(incomplete.get('message') or 'Remote submission is incomplete'),
+                submitted=submitted,
+                unknown=incomplete.get('unknown') or [],
+                unsubmitted=incomplete.get('unsubmitted') or [],
+            )
+        return submitted
 
     def recover_submission(self, submission_path: str) -> Dict[str, Any]:
         """Read persisted server evidence; this operation never submits work."""
@@ -700,6 +715,12 @@ class SshSlurmExecutor:
             'batches': [batch.to_dict() for batch in normalized],
         })
         return BatchExecutionResult.from_dict(data)
+
+    def _verify_destination(self) -> None:
+        """Check the configured release and cluster before starting remote work."""
+        self._refresh_profile()
+        if self._profile.require_runtime_match or self._profile.expected_cluster_id:
+            self.remote_capabilities()
 
     def remote_capabilities(self) -> Dict[str, Any]:
         data = self._rpc('capabilities')

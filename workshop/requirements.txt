@@ -1,0 +1,10 @@
+# CAFES workshop: CAFES itself plus JupyterLab, all as prebuilt wheels from PyPI.
+#
+#   python3 -m venv cafes-workshop
+#   source cafes-workshop/bin/activate
+#   python -m pip install -r workshop/requirements.txt
+#
+# Needs Python 3.10 or newer on Linux or macOS (Windows: WSL2).
+pyscf-agent==0.3.1rc5
+jupyterlab>=4
+ipykernel

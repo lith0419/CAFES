@@ -21,6 +21,15 @@ configure = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(configure)
 
 
+class CodexPluginManifestTests(unittest.TestCase):
+    def test_manifest_points_at_the_package_source_repository(self):
+        import re
+        manifest = json.loads((PLUGIN / '.codex-plugin' / 'plugin.json').read_text(encoding='utf-8'))
+        pyproject = (PLUGIN.parents[1] / 'pyproject.toml').read_text(encoding='utf-8')
+        source = re.search(r'(?m)^Source = "([^"]+)"$', pyproject).group(1)
+        self.assertEqual(manifest['repository'], source)
+
+
 class CodexPluginLauncherTests(unittest.TestCase):
     def test_cached_launcher_preserves_quoted_paths_and_protocol_stdout(self):
         with tempfile.TemporaryDirectory() as directory:

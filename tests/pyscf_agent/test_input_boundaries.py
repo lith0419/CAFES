@@ -63,6 +63,18 @@ class ScientificInputBoundaryTests(unittest.TestCase):
                 self.assertIn('invalid_block2_options', [error['code'] for error in result['errors']])
         self.assertFalse(normalize_block2_options({'adaptive_schedule': 'false'}).adaptive_schedule)
 
+    def test_active_electrons_must_exist_in_the_molecule(self):
+        lih = {'atom': 'Li 0 0 0; H 0 0 1.6', 'basis': '6-31g', 'method': 'casscf'}
+        for restricted, nelecas, valid in (
+            (True, 2, True), (True, 4, True), (True, 3, False), (True, 6, False),
+            (False, 2, True), (False, 4, True), (False, 6, False), (False, [3, 1], False),
+        ):
+            space = {'ncas': 6, 'nelecas': nelecas, 'approved': True}
+            with self.subTest(restricted=restricted, nelecas=nelecas):
+                result = self.service.validate_task_spec({**lih, 'restricted': restricted, 'active_space': space})
+                codes = [error['code'] for error in result['errors']]
+                self.assertEqual('invalid_active_space_electrons' in codes, not valid, result['errors'])
+
     def test_md_profile_is_explicit(self):
         result = self.service.validate_task_spec({**self.base, 'job': 'molecular_dynamics'})
         self.assertFalse(result['valid'])

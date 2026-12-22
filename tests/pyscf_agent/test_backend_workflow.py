@@ -372,24 +372,26 @@ class BackendWorkflowTests(unittest.TestCase):
             'case-0001',
         )
 
-    def test_molecular_post_hf_methods_support_closed_shell(self):
-        for method_name in ('mp2', 'ccsd', 'ccsd_t', 'fci'):
-            with self.subTest(method=method_name):
-                request = (
-                    '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", '
-                    '"method": "%s", "outputs": ["energy"]}'
-                ) % method_name
-                report = backend_workflow.execute_request(request, channel='test')['task_report']
+    def test_molecular_post_hf_methods_support_closed_and_open_shells(self):
+        for reference, system, methods in (
+            ('rhf', {'atom': 'H 0 0 0; H 0 0 0.74'}, ('mp2', 'ccsd', 'ccsd_t', 'fci')),
+            ('uhf', {'atom': 'H 0 0 0', 'spin': 1}, ('mp2', 'ccsd', 'fci')),
+        ):
+            for method_name in methods:
+                with self.subTest(reference=reference, method=method_name):
+                    report = backend_workflow.execute_request(json.dumps({
+                        **system, 'basis': 'sto-3g', 'method': method_name, 'outputs': ['energy'],
+                    }), channel='test')['task_report']
+                    results = report['structured_results']
 
-                self.assertEqual(report['execution_status'], 'succeeded')
-                self.assertEqual(report['structured_results']['method'], method_name)
-                self.assertEqual(report['structured_results']['reference'], 'rhf')
-                self.assertIsInstance(report['structured_results']['energy'], float)
-                self.assertIsInstance(report['structured_results']['reference_energy'], float)
-                self.assertNotIn('correlation_energy', report['structured_results'])
-                self.assertNotIn('correlation_energy=', report['analysis_summary'])
-                if method_name == 'ccsd_t':
-                    self.assertIsInstance(report['structured_results']['triples_correction'], float)
+                    self.assertEqual(report['execution_status'], 'succeeded')
+                    self.assertEqual((results['method'], results['reference']), (method_name, reference))
+                    self.assertIsInstance(results['energy'], float)
+                    self.assertIsInstance(results['reference_energy'], float)
+                    self.assertNotIn('correlation_energy', results)
+                    self.assertNotIn('correlation_energy=', report['analysis_summary'])
+                    if method_name == 'ccsd_t':
+                        self.assertIsInstance(results['triples_correction'], float)
 
     def test_molecular_fci_supports_requested_low_energy_roots(self):
         request = json.dumps({
@@ -414,17 +416,33 @@ class BackendWorkflowTests(unittest.TestCase):
             'fixed_particle_spin_projection_sector',
         )
 
-    def test_cisd_is_rejected_outside_the_registered_method_boundary(self):
-        request = (
-            '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", '
-            '"method": "cisd", "outputs": ["energy"]}'
-        )
+    def test_unsupported_method_requests_are_blocked_with_the_reason(self):
+        hydrogen, h2 = {'atom': 'H 0 0 0', 'spin': 1, 'restricted': False}, {'atom': 'H 0 0 0; H 0 0 0.74'}
 
-        report = backend_workflow.execute_request(request, channel='test')['task_report']
+        def space(**fields):
+            return {'enabled': True, 'selection_method': 'manual', 'approved': True, **fields}
 
-        self.assertEqual(report['execution_status'], 'blocked')
-        self.assertTrue(any('Unsupported method "cisd"' in item for item in report['validation_errors']))
-        self.assertEqual(report['errors'][0]['code'], 'unsupported_method')
+        def nevpt2(root):
+            return {'sc_nevpt2': {'enabled': True, 'root': root, 'density_fit': True}}
+
+        for request, reasons in (
+            ({**h2, 'method': 'cisd'}, ['Unsupported method "cisd"']),
+            ({**h2, 'method': 'casci'}, ['active_space.ncas', 'active_space.nelecas']),
+            ({**hydrogen, 'method': 'casci', 'post_cas': nevpt2(0),
+              'active_space': space(ncas=1, nelecas=[1, 0], orbital_indices=[0])},
+             ['unrestricted CAS is not supported']),
+            ({**h2, 'method': 'casscf', 'post_cas': nevpt2(2),
+              'active_space': space(ncas=2, nelecas=2, orbital_indices=[0, 1])}, ['supports root=0 only']),
+            ({**h2, 'method': 'casscf', 'restricted': True,
+              'active_space': space(ncas=1, nelecas=[1, 0], orbital_indices={'alpha': [0], 'beta': [0]})},
+             ['restricted=false']),
+        ):
+            with self.subTest(reasons=reasons):
+                report = backend_workflow.execute_request(
+                    json.dumps({'basis': 'sto-3g', 'outputs': ['energy'], **request}), channel='test')['task_report']
+                self.assertEqual(report['execution_status'], 'blocked')
+                for reason in reasons:
+                    self.assertTrue(any(reason in message for message in report['validation_errors']))
 
     def test_post_hf_methods_ignore_blank_xc_field(self):
         request = (
@@ -495,11 +513,12 @@ class BackendWorkflowTests(unittest.TestCase):
         self.assertEqual(parsed['job'], 'molecular_dynamics')
         self.assertEqual(parsed['outputs'], ['trajectory'])
 
-    def test_cc_basis_name_does_not_imply_coupled_cluster(self):
-        parsed = backend_parsing.parse_user_request('calculate H2 with cc-pvdz')
-
-        self.assertEqual(parsed['basis'], 'cc-pvdz')
-        self.assertNotEqual(parsed.get('method'), 'ccsd')
+    def test_common_basis_names_are_parsed_from_request_text(self):
+        for basis in ('6-311++g**', 'cc-pVDZ', 'cc-pVTZ', 'aug-cc-pVTZ', 'def2-TZVP', 'ANO-RCC', 'LANL2DZ'):
+            with self.subTest(basis=basis):
+                parsed = backend_parsing.parse_user_request('calculate H2 with ' + basis)
+                self.assertEqual(parsed.get('basis'), basis.lower())
+                self.assertNotEqual(parsed.get('method'), 'ccsd')
 
     def test_generic_coupled_cluster_text_does_not_imply_ccsd(self):
         parsed = backend_parsing.parse_user_request('calculate H2 with a coupled-cluster method')
@@ -515,42 +534,11 @@ class BackendWorkflowTests(unittest.TestCase):
         self.assertEqual(uhf['method'], 'hf')
         self.assertFalse(uhf['restricted'])
 
-    def test_common_basis_names_are_parsed_from_request_text(self):
-        cases = {
-            'calculate H2 with 6-311++g**': '6-311++g**',
-            'calculate H2 with cc-pVTZ': 'cc-pvtz',
-            'calculate H2 with aug-cc-pVTZ': 'aug-cc-pvtz',
-            'calculate H2 with def2-TZVP': 'def2-tzvp',
-            'calculate H2 with ANO-RCC': 'ano-rcc',
-            'calculate H2 with LANL2DZ': 'lanl2dz',
-        }
-        for text, expected_basis in cases.items():
-            with self.subTest(text=text):
-                parsed = backend_parsing.parse_user_request(text)
-                self.assertEqual(parsed.get('basis'), expected_basis)
-
     def test_perturbative_triples_request_spellings(self):
         for spelling in ('CCSD(T)', 'CCSDT'):
             with self.subTest(spelling=spelling):
                 parsed = backend_parsing.parse_user_request(f'calculate H2 with {spelling} sto-3g')
                 self.assertEqual(parsed['method'], 'ccsd_t')
-
-    def test_molecular_post_hf_methods_support_open_shell(self):
-        for method_name in ('mp2', 'ccsd', 'fci'):
-            with self.subTest(method=method_name):
-                request = (
-                    '{"atom": "H 0 0 0", "basis": "sto-3g", "spin": 1, '
-                    '"method": "%s", "outputs": ["energy"]}'
-                ) % method_name
-                report = backend_workflow.execute_request(request, channel='test')['task_report']
-
-                self.assertEqual(report['execution_status'], 'succeeded')
-                self.assertEqual(report['structured_results']['method'], method_name)
-                self.assertEqual(report['structured_results']['reference'], 'uhf')
-                self.assertIsInstance(report['structured_results']['energy'], float)
-                self.assertIsInstance(report['structured_results']['reference_energy'], float)
-                self.assertNotIn('correlation_energy', report['structured_results'])
-                self.assertNotIn('correlation_energy=', report['analysis_summary'])
 
     def test_orbital_processing_is_independent_of_cas_methods(self):
         request = (
@@ -710,14 +698,6 @@ class BackendWorkflowTests(unittest.TestCase):
             [item['method'] for item in audit['candidate_active_spaces']],
         )
 
-    def test_cas_methods_require_active_space_contract(self):
-        request = '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", "method": "casci"}'
-        report = backend_workflow.execute_request(request, channel='test')['task_report']
-
-        self.assertEqual(report['execution_status'], 'blocked')
-        self.assertTrue(any('active_space.ncas' in message for message in report['validation_errors']))
-        self.assertTrue(any('active_space.nelecas' in message for message in report['validation_errors']))
-
     def test_unapproved_cas_contract_is_preserved_for_web_approval(self):
         request = (
             '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", '
@@ -811,99 +791,32 @@ class BackendWorkflowTests(unittest.TestCase):
         self.assertIn('sc_nevpt2', artifact_kinds)
         self.assertIn('SC-NEVPT2 correction=', report['analysis_summary'])
 
-    def test_sc_nevpt2_blocks_unrestricted_cas_reference(self):
-        request = (
-            '{"atom": "H 0 0 0", "basis": "sto-3g", "spin": 1, '
-            '"restricted": false, "method": "casci", "outputs": ["energy"], '
-            '"active_space": {"enabled": true, "selection_method": "manual", '
-            '"ncas": 1, "nelecas": [1, 0], "orbital_indices": [0], "approved": true}, '
-            '"post_cas": {"sc_nevpt2": {"enabled": true, "root": 0, "density_fit": true}}}'
-        )
-        report = backend_workflow.execute_request(request, channel='test')['task_report']
-
-        self.assertEqual(report['execution_status'], 'blocked')
-        self.assertTrue(any('unrestricted CAS is not supported' in message for message in report['validation_errors']))
-
-    def test_sc_nevpt2_blocks_excited_state_root_until_multistate_cas_supported(self):
-        request = (
-            '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", '
-            '"method": "casscf", "outputs": ["energy"], '
-            '"active_space": {"enabled": true, "selection_method": "manual", '
-            '"ncas": 2, "nelecas": 2, "orbital_indices": [0, 1], "approved": true}, '
-            '"post_cas": {"sc_nevpt2": {"enabled": true, "root": 2, "density_fit": true}}}'
-        )
-        report = backend_workflow.execute_request(request, channel='test')['task_report']
-
-        self.assertEqual(report['execution_status'], 'blocked')
-        self.assertTrue(any('supports root=0 only' in message for message in report['validation_errors']))
-
-    def test_cas_methods_support_unrestricted_reference_with_shared_active_orbitals(self):
-        for method_name in ('casci', 'casscf'):
-            with self.subTest(method=method_name):
-                request = (
-                    '{"atom": "H 0 0 0", "basis": "sto-3g", "spin": 1, '
-                    '"restricted": false, "method": "%s", "outputs": ["energy"], '
-                    '"active_space": {"enabled": true, "selection_method": "manual", '
-                    '"ncas": 1, "nelecas": [1, 0], "orbital_indices": [0], "approved": true}}'
-                ) % method_name
-                report = backend_workflow.execute_request(request, channel='test')['task_report']
+    def test_unrestricted_cas_supports_shared_and_spin_resolved_active_orbitals(self):
+        resolved = {'alpha': [0], 'beta': [0]}
+        for method_name, requested, indices, policy in (
+            ('casci', [0], [0], 'shared_alpha_beta'), ('casscf', [0], [0], 'shared_alpha_beta'),
+            ('casci', resolved, resolved, 'spin_resolved_alpha_beta'),
+            ('casscf', resolved, resolved, 'spin_resolved_alpha_beta'),
+            ('casci', 'alpha:0; beta:0', resolved, 'spin_resolved_alpha_beta'),
+        ):
+            with self.subTest(method=method_name, requested=requested):
+                report = backend_workflow.execute_request(json.dumps({
+                    'atom': 'H 0 0 0', 'basis': 'sto-3g', 'spin': 1, 'restricted': False,
+                    'method': method_name, 'outputs': ['energy'],
+                    'active_space': {'enabled': True, 'selection_method': 'manual', 'ncas': 1,
+                                     'nelecas': [1, 0], 'orbital_indices': requested, 'approved': True},
+                }), channel='test')['task_report']
+                results = report['structured_results']
 
                 self.assertEqual(report['execution_status'], 'succeeded')
-                self.assertEqual(report['structured_results']['reference'], 'uhf')
-                self.assertEqual(report['structured_results']['method'], method_name)
-                cas_result = report['structured_results']['cas_result']
+                self.assertEqual((results['method'], results['reference']), (method_name, 'uhf'))
+                self.assertIsInstance(results['energy'], float)
+                self.assertEqual(results['active_space']['orbital_indices'], indices)
+                cas_result = results['cas_result']
                 self.assertEqual(cas_result['reference'], 'uhf')
-                self.assertEqual(cas_result['ncas'], 1)
-                self.assertEqual(cas_result['nelecas'], [1, 0])
-                self.assertEqual(cas_result['active_orbital_indices'], [0])
-                self.assertEqual(cas_result['active_orbital_index_spin_policy'], 'shared_alpha_beta')
-                self.assertIsInstance(report['structured_results']['energy'], float)
-
-    def test_cas_methods_support_unrestricted_spin_resolved_active_orbitals(self):
-        for method_name in ('casci', 'casscf'):
-            with self.subTest(method=method_name):
-                request = (
-                    '{"atom": "H 0 0 0", "basis": "sto-3g", "spin": 1, '
-                    '"restricted": false, "method": "%s", "outputs": ["energy"], '
-                    '"active_space": {"enabled": true, "selection_method": "manual", '
-                    '"ncas": 1, "nelecas": [1, 0], '
-                    '"orbital_indices": {"alpha": [0], "beta": [0]}, "approved": true}}'
-                ) % method_name
-                report = backend_workflow.execute_request(request, channel='test')['task_report']
-
-                self.assertEqual(report['execution_status'], 'succeeded')
-                cas_result = report['structured_results']['cas_result']
-                self.assertEqual(report['structured_results']['reference'], 'uhf')
-                self.assertEqual(cas_result['reference'], 'uhf')
-                self.assertEqual(cas_result['active_orbital_indices'], {'alpha': [0], 'beta': [0]})
-                self.assertEqual(cas_result['active_orbital_index_spin_policy'], 'spin_resolved_alpha_beta')
-                self.assertEqual(report['structured_results']['active_space']['orbital_indices'], {'alpha': [0], 'beta': [0]})
-
-    def test_spin_resolved_active_orbitals_require_unrestricted_reference(self):
-        request = (
-            '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", '
-            '"restricted": true, "method": "casscf", "outputs": ["energy"], '
-            '"active_space": {"enabled": true, "selection_method": "manual", '
-            '"ncas": 1, "nelecas": [1, 0], '
-            '"orbital_indices": {"alpha": [0], "beta": [0]}, "approved": true}}'
-        )
-        report = backend_workflow.execute_request(request, channel='test')['task_report']
-
-        self.assertEqual(report['execution_status'], 'blocked')
-        self.assertTrue(any('restricted=false' in message for message in report['validation_errors']))
-
-    def test_spin_resolved_active_orbitals_parse_from_text_form(self):
-        request = (
-            '{"atom": "H 0 0 0", "basis": "sto-3g", "spin": 1, '
-            '"restricted": false, "method": "casci", "outputs": ["energy"], '
-            '"active_space": {"enabled": true, "selection_method": "manual", '
-            '"ncas": 1, "nelecas": [1, 0], '
-            '"orbital_indices": "alpha:0; beta:0", "approved": true}}'
-        )
-        report = backend_workflow.execute_request(request, channel='test')['task_report']
-
-        self.assertEqual(report['execution_status'], 'succeeded')
-        self.assertEqual(report['structured_results']['cas_result']['active_orbital_indices'], {'alpha': [0], 'beta': [0]})
+                self.assertEqual((cas_result['ncas'], cas_result['nelecas']), (1, [1, 0]))
+                self.assertEqual(cas_result['active_orbital_indices'], indices)
+                self.assertEqual(cas_result['active_orbital_index_spin_policy'], policy)
 
     def test_append_message_ignores_blank_content(self):
         state = {'messages': []}

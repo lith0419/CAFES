@@ -44,6 +44,13 @@ def _read(directory, action_id):
     return read_json(_action_path(directory, action_id))
 
 
+def refresh_pending_retry(directory, pending):
+    """Show a saved retry with the current state of its action record."""
+    if (pending or {}).get('kind') == 'retry_cases':
+        record = _read(directory, pending['action_id'])
+        pending.update(retry_action=record, status=record['status'], can_run=record['status'] == 'prepared')
+
+
 def retry_context(self, study_id, *, work_dir=None):
     directory = self._study_directory(study_id, work_dir)
     with invocation_lock(directory):

@@ -16,11 +16,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from pyscf_agent.identifiers import make_run_id
+from pyscf_agent.identifiers import make_run_id, validate_run_id
 from pyscf_agent.paths import resolve_work_dir
 from ..contracts import TaskReport
-from .base import ExecutorContractError, JobConflictError, JobNotFoundError, JobNotReadyError
+from .base import ExecutorContractError, JobNotFoundError, JobNotReadyError
 from .contracts import JobHandle, JobState, JobStatus
+from .job_paths import claim_runs, release_runs
 from .local import (
     JOB_STATE_FILENAME,
     LocalExecutor,
@@ -99,6 +100,7 @@ class LocalProcessExecutor(LocalExecutor):
         if os.name != 'posix':
             raise ValueError('Supervised local execution requires POSIX process groups')
         normalized_run_id = str(run_id or '').strip() or make_run_id()
+        validate_run_id(normalized_run_id)
         submitted_at = _utc_timestamp()
         root = resolve_work_dir(work_dir, normalized_run_id)
         handle = JobHandle(
@@ -109,36 +111,33 @@ class LocalProcessExecutor(LocalExecutor):
             submitted_at=submitted_at,
         )
         run_dir = self._job_dir(handle)
-        from ..artifacts.arrays import compact_request
-        request = compact_request(request, run_dir / 'arrays')
-        status_path = run_dir / JOB_STATE_FILENAME
-        run_dir.mkdir(parents=True, exist_ok=True)
         token = uuid.uuid4().hex
         request_path = run_dir / LOCAL_PROCESS_REQUEST_FILENAME
-        # Exclusive creation also prevents two Web processes submitting the
-        # same run between a status-file check and worker launch.
-        if status_path.exists():
-            raise JobConflictError('Job already exists: {0}'.format(handle.job_id))
+        claim_runs([run_dir], token)
         try:
-            request_stream = request_path.open('x', encoding='utf-8')
-        except FileExistsError as exc:
-            raise JobConflictError('Job already exists: {0}'.format(handle.job_id)) from exc
-        with request_stream:
-            json.dump({
+            from ..artifacts.arrays import compact_request
+            payload = json.dumps({
                 'handle': handle.to_dict(),
-                'request': request,
+                'request': compact_request(request, run_dir / 'arrays'),
                 'channel': channel,
                 'locale': locale,
                 'worker_token': token,
                 'wall_time_seconds': self._wall_time_seconds,
                 'terminate_timeout': self._terminate_timeout,
-            }, request_stream, ensure_ascii=False, indent=2, default=json_default, allow_nan=False)
-        self._write_status(JobStatus(
-            handle=handle,
-            state=JobState.QUEUED,
-            updated_at=submitted_at,
-            message='Accepted by the local process executor.',
-        ))
+            }, ensure_ascii=False, indent=2, default=json_default, allow_nan=False)
+            request_path.write_text(payload, encoding='utf-8')
+            self._write_status(JobStatus(
+                handle=handle,
+                state=JobState.QUEUED,
+                updated_at=submitted_at,
+                message='Accepted by the local process executor.',
+            ))
+        except BaseException:
+            # No worker exists yet, so the same run can be submitted again.
+            for path in (request_path, run_dir / JOB_STATE_FILENAME):
+                path.unlink(missing_ok=True)
+            release_runs([run_dir])
+            raise
         stdout_path = run_dir / LOCAL_PROCESS_STDOUT_FILENAME
         stderr_path = run_dir / LOCAL_PROCESS_STDERR_FILENAME
         try:

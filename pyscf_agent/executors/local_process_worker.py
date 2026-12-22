@@ -37,7 +37,7 @@ def _execute_request_file(request_file: str, worker_token: str) -> Dict[str, Any
     if payload.get('worker_token') != worker_token:
         raise ValueError('Worker token does not match the task request')
     handle = JobHandle.from_dict(payload.get('handle'))
-    report = LocalExecutor().execute_task(
+    report = LocalExecutor(run_owner=worker_token).execute_task(
         payload.get('request'), channel=str(payload.get('channel') or 'web'),
         locale=str(payload.get('locale') or 'en'), work_dir=handle.work_dir, run_id=handle.run_id,
     )

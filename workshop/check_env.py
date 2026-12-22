@@ -52,7 +52,7 @@ def cafes_version():
     except PackageNotFoundError:
         return 'source checkout (no installed distribution)'
     from packaging.version import Version
-    if Version(installed) < Version('0.3.1rc1'):
+    if Version(installed) < Version('0.3.1rc5'):
         raise RuntimeError('CAFES {0} is installed; the workshop needs 0.3.1 or newer'.format(installed))
     return installed
 
@@ -60,7 +60,7 @@ def cafes_version():
 def threads():
     value = os.environ.get('OMP_NUM_THREADS')
     if value is None:
-        raise RuntimeError('OMP_NUM_THREADS is not set; set it to 1 or 2 on shared nodes')
+        raise RuntimeError('OMP_NUM_THREADS is not set; start with OMP_NUM_THREADS=1 as shown in README.md')
     return 'OMP_NUM_THREADS=' + value
 
 
@@ -91,9 +91,8 @@ def runs_dir():
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from cafes_workshop import runs_dir as resolve
     path = resolve()
-    probe = path / '.write-test'
-    probe.write_text('ok')
-    probe.unlink()
+    with tempfile.TemporaryFile(dir=path) as probe:
+        probe.write(b'ok')
     return os.path.relpath(path)
 
 

@@ -277,24 +277,27 @@ class WorkflowModuleCompilerTests(unittest.TestCase):
         self.assertIn('run_workflow_sequential', script)
         self.assertNotIn('_run_pyscf_task', script)
 
-    def test_active_space_probe_accepts_review_ready_chemical_valence_candidate(self):
-        decision = active_space_probe_refinement_decision({
-            'ncas': 6,
-            'nelecas': 6,
-            'audit': {
-                'selected_candidate_method': 'chemical_valence',
-                'candidate_active_spaces': [{
-                    'method': 'chemical_valence',
-                    'status': 'available',
-                    'evaluation': {'risk_flags': []},
-                }],
-                'ncas_nelecas_consistency': {'consistent': True},
-            },
-            'audit_summary': {'selection_confidence': 'high'},
-        })
-
-        self.assertFalse(decision['refinement_required'])
-        self.assertEqual(decision['status'], 'review_ready')
+    def test_active_space_probe_refines_only_ambiguous_candidates(self):
+        for flags in ([], ['orbital_mapping_ambiguous']):
+            with self.subTest(flags=flags):
+                decision = active_space_probe_refinement_decision({
+                    'ncas': 6,
+                    'nelecas': 6,
+                    'audit': {
+                        'selected_candidate_method': 'chemical_valence',
+                        'candidate_active_spaces': [{
+                            'method': 'chemical_valence', 'status': 'available',
+                            'evaluation': {'risk_flags': flags},
+                        }],
+                        'ncas_nelecas_consistency': {'consistent': True},
+                    },
+                    'audit_summary': None if flags else {'selection_confidence': 'high'},
+                })
+                self.assertEqual(decision['refinement_required'], bool(flags))
+                if flags:
+                    self.assertIn(flags[0], decision['reasons'])
+                else:
+                    self.assertEqual(decision['status'], 'review_ready')
 
     def test_active_space_probe_refines_review_ready_candidate_for_risky_scf_diagnostics(self):
         active_space = {
@@ -327,24 +330,6 @@ class WorkflowModuleCompilerTests(unittest.TestCase):
         self.assertIn('scf_instability', decision['reasons'])
         self.assertIn('frontier_orbital_degeneracy', decision['reasons'])
         self.assertIn('near_correlation_decision_boundary', decision['reasons'])
-
-    def test_active_space_probe_refines_ambiguous_scf_candidate(self):
-        decision = active_space_probe_refinement_decision({
-            'ncas': 6,
-            'nelecas': 6,
-            'audit': {
-                'selected_candidate_method': 'chemical_valence',
-                'candidate_active_spaces': [{
-                    'method': 'chemical_valence',
-                    'status': 'available',
-                    'evaluation': {'risk_flags': ['orbital_mapping_ambiguous']},
-                }],
-                'ncas_nelecas_consistency': {'consistent': True},
-            },
-        })
-
-        self.assertTrue(decision['refinement_required'])
-        self.assertIn('orbital_mapping_ambiguous', decision['reasons'])
 
     def test_active_space_probe_runtime_records_target_without_loading_solver(self):
         spec = self._spec({

@@ -10,12 +10,14 @@ pyscf-agent-configure verify-install --output reports/verification/installed-pac
 
 From a source checkout, `python -m pyscf_agent.configure verify-install` builds a
 wheel, installs it in a temporary environment and imports it outside the source
-tree; it needs `python -m pip install 'build>=1.2,<2' wheel` and reuses the
-current interpreter's scientific dependencies unless `--wheelhouse PATH` is
-given. From an installed wheel, `pyscf-agent-configure verify-install` checks
-that installation in place. Both modes check schemas, CLI entry points, Web
-assets, templates, the curated Wiki, benchmark data and small scientific smoke
-calculations; failed smoke results are kept in the report.
+tree. It needs the development tools (`python -m pip install -e '.[dev]'`) and
+reuses the current interpreter's scientific dependencies unless
+`--wheelhouse PATH` is given. From an installed wheel,
+`pyscf-agent-configure verify-install` checks that installation in place and
+does not accept `--wheelhouse`. Both modes check the installed files, schemas,
+CLI entry points, Web assets, templates, the curated Wiki, benchmark data and
+small scientific smoke calculations; failed smoke results are kept in the
+report. Standard output is the JSON report; progress goes to standard error.
 
 ## Scientific benchmarks
 

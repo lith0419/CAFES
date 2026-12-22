@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
-from pyscf_agent.input_validation import boolean, integer
+from pyscf_agent.input_validation import boolean, integer, integer_list
 
 from .active_space_contracts import active_space_solver_contract_from_request, request_method_name
 
@@ -88,6 +88,9 @@ def _cas_contract(request: Dict[str, Any], provider: Optional[str], options: Dic
         spin = integer(request.get('spin', system.get('spin', 0)))
         charge = integer(request.get('charge', system.get('charge', 0)))
         ncas = integer(active_space['ncas'])
+        orbitals = request.get('orbital_processing')
+        orbitals = orbitals if isinstance(orbitals, dict) else {}
+        frozen = tuple(sorted(integer_list(orbitals.get('frozen_orbital_indices') or [])))
     except ValueError:
         return None  # leave invalid input for task validation
     # An explicit target may differ from the lowest spin in the same M_s sector.
@@ -97,7 +100,7 @@ def _cas_contract(request: Dict[str, Any], provider: Optional[str], options: Dic
     basis = request.get('basis', system.get('basis'))
     nelecas = active_space.get('nelecas')
     nelecas = tuple(nelecas) if isinstance(nelecas, (list, tuple)) else nelecas
-    return ncas, nelecas, charge, spin, target, str(basis or '').strip().lower()
+    return ncas, nelecas, charge, spin, target, str(basis or '').strip().lower(), frozen
 
 
 class _PlanCase:

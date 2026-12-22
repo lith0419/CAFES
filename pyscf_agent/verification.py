@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ import venv
 from datetime import datetime, timezone
 from importlib import metadata, resources
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 from .serialization import json_default
 from .schema_contracts import (
@@ -22,13 +23,48 @@ from .schema_contracts import (
     validate_public_payload,
 )
 
-_REQUIRED_ENTRY_POINTS = {
+REQUIRED_ENTRY_POINTS = (
     'pyscf-agent',
     'pyscf-agent-benchmark',
     'pyscf-agent-configure',
     'pyscf-agent-mcp',
+    'pyscf-agent-rpc',
     'pyscf-agent-web',
+    'pyscf-computational-study',
+)
+_WEB_PACKAGES = {
+    'assets/': 'pyscf_agent.web_assets',
+    'computational-study/assets/': 'computational_study_agent.web_assets',
 }
+_ASSET_REFERENCE = re.compile(r'(?:src|href)="[./]*((?:computational-study/)?assets/)([\w.-]+)')
+
+
+def _unloadable_entry_points(distribution: metadata.Distribution) -> Dict[str, str]:
+    """Load every command, so that a missing module is found before first use."""
+    declared = {item.name: item for item in distribution.entry_points}
+    problems = {}
+    for name in REQUIRED_ENTRY_POINTS:
+        if name not in declared:
+            problems[name] = 'not declared'
+            continue
+        try:
+            declared[name].load()
+        except Exception as exc:
+            problems[name] = '{0}: {1}'.format(type(exc).__name__, exc)
+    return problems
+
+
+def _missing_web_assets() -> List[str]:
+    """Follow every script and stylesheet link in the packaged pages."""
+    missing = set()
+    for package in _WEB_PACKAGES.values():
+        for page in resources.files(package).iterdir():
+            if not page.name.endswith('.html'):
+                continue
+            for prefix, name in _ASSET_REFERENCE.findall(page.read_text(encoding='utf-8')):
+                if not resources.files(_WEB_PACKAGES[prefix]).joinpath(name).is_file():
+                    missing.add('{0}: {1}{2}'.format(page.name, prefix, name))
+    return sorted(missing)
 
 
 def _timestamp() -> str:
@@ -156,131 +192,28 @@ def verify_clean_install(
 
         smoke_root = workspace / 'outside-source-tree'
         smoke_root.mkdir()
-        smoke_script = '''
-import json
-import sys
-from pathlib import Path
-from importlib import metadata, resources
-import pyscf_agent
-from pyscf_agent.schema_contracts import public_schema_manifest
-from pyscf_agent.benchmarks import run_benchmark_suite
-from pyscf_agent.backend.runtime_integrity import runtime_integrity_report
-from computational_study_agent.wiki_retriever import load_wiki_pages
-
-manifest = public_schema_manifest()
-distribution = metadata.distribution("pyscf-agent")
-entry_points = sorted(item.name for item in distribution.entry_points)
-data = resources.files("pyscf_agent.benchmarks").joinpath(
-    "data/n2_contextual_vqe_comparison.tsv"
-)
-assistant_page = resources.files("pyscf_agent.web_assets").joinpath(
-    "assistant_index.html"
-)
-planner_page = resources.files("computational_study_agent.web_assets").joinpath(
-    "planner_index.html"
-)
-added_web_assets = all(
-    resources.files(package).joinpath(name).is_file()
-    for package, name in (
-        ("pyscf_agent.web_assets", "study-card.html"),
-        ("pyscf_agent.web_assets", "task-monitor.html"),
-        ("pyscf_agent.web_assets", "task-monitor.js"),
-        ("pyscf_agent.web_assets", "task-monitor.css"),
-        ("computational_study_agent.web_assets", "planner-saved-studies.js"),
-    )
-)
-wiki_export = resources.files("computational_study_agent.knowledge").joinpath(
-    "curated_wiki.json"
-)
-template_root = resources.files("pyscf_agent.resources").joinpath("templates")
-configuration_templates = all(
-    template_root.joinpath(name).is_file()
-    for name in ("llm.env", "remote.ini", "server-slurm.ini")
-)
-wiki_pages = load_wiki_pages()
-report = run_benchmark_suite(("n2-dissociation-sto3g", "hubbard-dimer-ed"))
-print(json.dumps({
-    "version": metadata.version("pyscf-agent"),
-    "runtime_integrity": runtime_integrity_report()["status"],
-    "import_from_wheel": Path(pyscf_agent.__file__).resolve().is_relative_to(
-        Path(sys.prefix).resolve()
-    ) and Path(pyscf_agent.__file__).resolve() == Path(
-        distribution.locate_file("pyscf_agent/__init__.py")
-    ).resolve(),
-    "contract_version": manifest["contract_version"],
-    "schema_count": len(manifest["schemas"]),
-    "benchmark_data": data.is_file(),
-    "web_assets": assistant_page.is_file() and planner_page.is_file() and added_web_assets,
-    "wiki_export": wiki_export.is_file(),
-    "configuration_templates": configuration_templates,
-    "wiki_page_count": len(wiki_pages),
-    "entry_points": entry_points,
-    "benchmark_statuses": [item["status"] for item in report["results"]],
-    "benchmark_failures": [item for item in report["results"] if item["status"] != "passed"],
-}))
-'''.strip()
-        completed = _run(
-            (str(environment_python), '-c', smoke_script),
-            cwd=smoke_root,
+        report_path = workspace / 'installed-report.json'
+        location = _run((
+            str(environment_python), '-c',
+            'import pyscf_agent, sys; print(pyscf_agent.__file__); print(sys.prefix)',
+        ), cwd=smoke_root).stdout.splitlines()
+        from_wheel = Path(location[-2]).resolve().is_relative_to(Path(location[-1]).resolve())
+        # The installed package checks itself; a failed check exits with status 1.
+        completed = subprocess.run(
+            (str(environment_python), '-m', 'pyscf_agent.configure', 'verify-install',
+             '--output', str(report_path)),
+            cwd=str(smoke_root), capture_output=True, check=False, text=True,
         )
-        try:
-            smoke = json.loads(completed.stdout.strip().splitlines()[-1])
-        except (IndexError, json.JSONDecodeError) as exc:
-            raise RuntimeError('Installed-package smoke output was not valid JSON') from exc
+        if not report_path.is_file():
+            raise RuntimeError('Installed-package verification did not finish:\n{0}'.format(
+                completed.stderr.strip()))
         checks = [
             {
                 'name': 'wheel_import_outside_source_tree',
-                'passed': bool(smoke.get('version')) and smoke.get('import_from_wheel') is True,
-                'value': smoke.get('version'),
+                'passed': from_wheel,
+                'value': location[-2],
             },
-            {
-                'name': 'runtime_integrity',
-                'passed': smoke.get('runtime_integrity') == 'unmodified',
-                'value': smoke.get('runtime_integrity'),
-            },
-            {
-                'name': 'public_contract_version',
-                'passed': smoke.get('contract_version') == PUBLIC_CONTRACT_VERSION,
-                'value': smoke.get('contract_version'),
-                'expected': PUBLIC_CONTRACT_VERSION,
-            },
-            {
-                'name': 'packaged_benchmark_data',
-                'passed': smoke.get('benchmark_data') is True,
-                'value': smoke.get('benchmark_data'),
-            },
-            {
-                'name': 'packaged_web_assets',
-                'passed': smoke.get('web_assets') is True,
-                'value': smoke.get('web_assets'),
-            },
-            {
-                'name': 'installed_entry_points',
-                'passed': _REQUIRED_ENTRY_POINTS.issubset(smoke.get('entry_points') or []),
-                'value': smoke.get('entry_points'),
-            },
-            {
-                'name': 'packaged_configuration_templates',
-                'passed': smoke.get('configuration_templates') is True,
-                'value': smoke.get('configuration_templates'),
-            },
-            {
-                'name': 'packaged_curated_wiki',
-                'passed': (
-                    smoke.get('wiki_export') is True
-                    and int(smoke.get('wiki_page_count') or 0) > 0
-                ),
-                'value': {
-                    'resource_present': smoke.get('wiki_export'),
-                    'page_count': smoke.get('wiki_page_count'),
-                },
-            },
-            {
-                'name': 'installed_smoke_benchmarks',
-                'passed': smoke.get('benchmark_statuses') == ['passed', 'passed'],
-                'value': smoke.get('benchmark_statuses'),
-                'failures': smoke.get('benchmark_failures'),
-            },
+            *json.loads(report_path.read_text(encoding='utf-8'))['checks'],
         ]
         return {
             'schema': INSTALL_VERIFICATION_SCHEMA,
@@ -306,7 +239,11 @@ def verify_installed_package() -> Dict[str, Any]:
 
     started = time.monotonic()
     distribution = metadata.distribution('pyscf-agent')
-    entry_points = {item.name for item in distribution.entry_points}
+    entry_point_problems = _unloadable_entry_points(distribution)
+    missing_files = sorted(
+        str(item) for item in distribution.files or () if not item.locate().is_file()
+    )
+    missing_assets = _missing_web_assets()
     manifest = public_schema_manifest()
     benchmark_data = resources.files('pyscf_agent.benchmarks').joinpath(
         'data/n2_contextual_vqe_comparison.tsv'
@@ -334,6 +271,11 @@ def verify_installed_package() -> Dict[str, Any]:
             'value': distribution.version,
         },
         {
+            'name': 'installed_files_present',
+            'passed': bool(distribution.files) and not missing_files,
+            'value': {'recorded': len(distribution.files or ()), 'missing': missing_files},
+        },
+        {
             'name': 'runtime_integrity',
             'passed': runtime == 'unmodified',
             'value': runtime,
@@ -350,20 +292,23 @@ def verify_installed_package() -> Dict[str, Any]:
                 benchmark_data.is_file()
                 and assistant_page.is_file()
                 and planner_page.is_file()
+                and not missing_assets
                 and templates_present
                 and wiki_pages
             ),
             'value': {
                 'benchmark_data': benchmark_data.is_file(),
                 'web_assets': assistant_page.is_file() and planner_page.is_file(),
+                'missing_web_assets': missing_assets,
                 'configuration_templates': templates_present,
                 'wiki_page_count': len(wiki_pages),
             },
         },
         {
             'name': 'installed_entry_points',
-            'passed': _REQUIRED_ENTRY_POINTS.issubset(entry_points),
-            'value': sorted(entry_points),
+            'passed': not entry_point_problems,
+            'value': list(REQUIRED_ENTRY_POINTS),
+            'problems': entry_point_problems,
         },
         {
             'name': 'installed_smoke_benchmarks',
@@ -372,6 +317,7 @@ def verify_installed_package() -> Dict[str, Any]:
                 for item in benchmark_report['results']
             ),
             'value': [item['status'] for item in benchmark_report['results']],
+            'failures': [item for item in benchmark_report['results'] if item['status'] != 'passed'],
         },
     ]
     return {

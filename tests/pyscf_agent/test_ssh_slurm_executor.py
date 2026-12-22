@@ -217,76 +217,59 @@ class SshSlurmExecutorTests(unittest.TestCase):
 
         self.assertEqual(captured['resource_profile'], 'cpu_intensive')
 
-    def test_remote_capabilities_accept_matching_cluster_identity(self):
-        def run_command(args, _input_text):
-            operation = args[-1].split()[-1]
-            return _CommandResult(success_response(operation, {
-                'cluster_id': 'amarel',
-            }))
-
-        executor = SshSlurmExecutor(
-            _profile(expected_cluster_id='amarel'),
-            command_runner=run_command,
-        )
-
-        self.assertEqual(executor.remote_capabilities()['cluster_id'], 'amarel')
-
-    def test_remote_capabilities_reject_mismatched_cluster_identity(self):
-        def run_command(args, _input_text):
-            operation = args[-1].split()[-1]
-            return _CommandResult(success_response(operation, {
-                'cluster_id': 'secondary',
-            }))
-
-        executor = SshSlurmExecutor(
-            _profile(expected_cluster_id='amarel'),
-            command_runner=run_command,
-        )
-
-        with self.assertRaisesRegex(
-            RemoteProtocolError,
-            'expected Slurm cluster amarel',
-        ):
-            executor.remote_capabilities()
-
-    def test_strict_runtime_binding_matches_before_submission(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / 'pyproject.toml').write_text('[project]\nname="demo"\n', encoding='utf-8')
-            (root / 'module.py').write_text('VALUE = 1\n', encoding='utf-8')
-            identity = build_runtime_identity(
-                root,
-                environment_id='worktree-5872',
-                release_id='release-001',
-            )
-            private = root / '.pyscf-agent'
-            private.mkdir()
-            identity_path = private / 'runtime-identity.json'
-            identity_path.write_text(json.dumps(identity.to_dict()), encoding='utf-8')
+    def test_remote_work_requires_the_configured_cluster(self):
+        for cluster_id in ('expected', 'other'):
             operations = []
 
             def run_command(args, _input_text):
                 operation = args[-1].split()[-1]
                 operations.append(operation)
-                data = (
-                    {'cluster_id': 'amarel', 'runtime_identity': identity.to_dict()}
-                    if operation == 'capabilities'
-                    else _job().to_dict()
+                return _CommandResult(success_response(
+                    operation, {'cluster_id': cluster_id} if operation == 'capabilities' else _job().to_dict()))
+
+            executor = SshSlurmExecutor(_profile(expected_cluster_id='expected'), command_runner=run_command)
+            with self.subTest(cluster_id=cluster_id):
+                if cluster_id == 'expected':
+                    executor.submit_task('request')
+                    self.assertEqual(operations, ['capabilities', 'submit-task'])
+                else:
+                    with self.assertRaisesRegex(RemoteProtocolError, 'expected Slurm cluster expected'):
+                        executor.submit_task('request')
+                    self.assertEqual(operations, ['capabilities'])
+
+    def test_strict_runtime_binding_is_checked_before_submission(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'pyproject.toml').write_text('[project]\nname="demo"\n', encoding='utf-8')
+            identity = build_runtime_identity(root, environment_id='worktree-5872', release_id='release-local')
+            identity_path = root / '.pyscf-agent' / 'runtime-identity.json'
+            identity_path.parent.mkdir()
+            identity_path.write_text(json.dumps(identity.to_dict()), encoding='utf-8')
+            for remote_release in ('release-local', 'release-remote'):
+                operations = []
+
+                def run_command(args, _input_text):
+                    operation = args[-1].split()[-1]
+                    operations.append(operation)
+                    data = _job().to_dict() if operation != 'capabilities' else {
+                        'cluster_id': 'cluster',
+                        'runtime_identity': {**identity.to_dict(), 'release_id': remote_release},
+                    }
+                    return _CommandResult(success_response(operation, data))
+
+                executor = SshSlurmExecutor(
+                    _profile(expected_cluster_id='cluster', runtime_identity_file=str(identity_path),
+                             require_runtime_match=True, local_source_root=str(root)),
+                    command_runner=run_command,
                 )
-                return _CommandResult(success_response(operation, data))
-
-            executor = SshSlurmExecutor(
-                _profile(
-                    expected_cluster_id='amarel',
-                    runtime_identity_file=str(identity_path),
-                    require_runtime_match=True,
-                    local_source_root=str(root),
-                ),
-                command_runner=run_command,
-            )
-            executor.submit_task('request')
-
-        self.assertEqual(operations, ['capabilities', 'submit-task'])
+                with self.subTest(remote_release=remote_release):
+                    if remote_release == identity.release_id:
+                        executor.submit_task('request')
+                        self.assertEqual(operations, ['capabilities', 'submit-task'])
+                    else:
+                        with self.assertRaisesRegex(RemoteProtocolError, 'does not match remote release'):
+                            executor.submit_task('request')
+                        self.assertEqual(operations, ['capabilities'])
 
     def test_running_executor_reloads_redeployed_worktree_profile(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -350,41 +333,6 @@ local_source_root = ..
             )
             for command in calls
         ))
-
-    def test_strict_runtime_binding_rejects_different_remote_release(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / 'pyproject.toml').write_text('[project]\nname="demo"\n', encoding='utf-8')
-            identity = build_runtime_identity(
-                root,
-                environment_id='worktree-5872',
-                release_id='release-local',
-            )
-            private = root / '.pyscf-agent'
-            private.mkdir()
-            identity_path = private / 'runtime-identity.json'
-            identity_path.write_text(json.dumps(identity.to_dict()), encoding='utf-8')
-            remote_payload = identity.to_dict()
-            remote_payload['release_id'] = 'release-remote'
-
-            def run_command(args, _input_text):
-                operation = args[-1].split()[-1]
-                return _CommandResult(success_response(operation, {
-                    'cluster_id': 'amarel',
-                    'runtime_identity': remote_payload,
-                }))
-
-            executor = SshSlurmExecutor(
-                _profile(
-                    expected_cluster_id='amarel',
-                    runtime_identity_file=str(identity_path),
-                    require_runtime_match=True,
-                    local_source_root=str(root),
-                ),
-                command_runner=run_command,
-            )
-            with self.assertRaisesRegex(RemoteProtocolError, 'does not match remote release'):
-                executor.submit_task('request')
 
     def test_ignores_login_banner_before_rpc_json(self):
         handle = _job()

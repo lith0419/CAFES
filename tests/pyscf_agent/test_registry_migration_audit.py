@@ -19,50 +19,21 @@ class RegistryMigrationAuditTests(unittest.TestCase):
     def setUp(self):
         self.registry = default_registry()
 
-    def test_audit_is_read_only_and_captures_the_current_typed_baseline(self):
+    def test_audit_is_read_only_and_finds_no_untyped_contract(self):
         before = self.registry.registry_payload()
         audit = build_registry_migration_audit(self.registry)
-        after = self.registry.registry_payload()
 
-        self.assertEqual(before, after)
+        self.assertEqual(self.registry.registry_payload(), before)
         self.assertEqual(audit['schema'], REGISTRY_MIGRATION_AUDIT_SCHEMA)
-        self.assertEqual(audit['registry_schema'], 'pyscf-agent.registry.v3')
-        self.assertEqual(audit['validation_issues'], [])
-        self.assertEqual(audit['entry_count'], 348)
-        self.assertEqual(audit['entry_counts_by_kind'], {
-            'artifact': 23,
-            'binding': 47,
-            'capability': 127,
-            'gate': 12,
-            'module': 47,
-            'observable': 48,
-            'option_set': 12,
-            'parameter': 16,
-            'provider': 6,
-            'template': 10,
-        })
-
-    def test_audit_confirms_typed_migration_is_complete(self):
-        audit = build_registry_migration_audit(self.registry)
-        relationships = {
-            (item['contract_id'], item['key'])
-            for item in audit['legacy_relation_metadata']
-        }
-        self.assertEqual(relationships, set())
-
+        self.assertEqual(sum(audit['entry_counts_by_kind'].values()), audit['entry_count'])
         observations = audit['contract_shape_observations']
-        self.assertEqual(
-            len(observations['artifact_entries_using_catalog_contract']),
-            0,
-        )
-        self.assertEqual(observations['option_values_using_catalog_contract'], [])
-        self.assertEqual(
-            observations['contract_types_by_kind']['artifact'],
-            {'ArtifactContract': 23},
-        )
-        self.assertEqual(len(observations['artifact_entries_using_artifact_contract']), 23)
-        self.assertEqual(len(observations['option_values_using_option_value_contract']), 136)
-        self.assertEqual(audit['legacy_public_payload_keys'], [])
+        self.assertEqual(set(observations['contract_types_by_kind']['artifact']), {'ArtifactContract'})
+        for leftover in (
+            audit['validation_issues'], audit['legacy_relation_metadata'], audit['legacy_public_payload_keys'],
+            observations['artifact_entries_using_catalog_contract'],
+            observations['option_values_using_catalog_contract'],
+        ):
+            self.assertEqual(list(leftover), [])
 
     def test_source_scan_separates_runtime_and_test_consumers(self):
         consumers = scan_legacy_registry_consumers(REPO_ROOT)

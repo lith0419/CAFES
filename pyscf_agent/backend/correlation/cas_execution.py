@@ -5,7 +5,7 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...contracts import ActiveSpaceSpec, DensityFittingSpec, OrbitalProcessingSpec
-from ..script_helpers import _safe_to_list
+from ..script_helpers import _safe_to_list, solver_converged
 
 
 CAS_METHODS = ('casci', 'casscf')
@@ -971,7 +971,7 @@ def run_cas_method(
     result = {
         'energy': float(energy),
         'density_fitting': cas_density_fitting,
-        'converged': bool(getattr(mc, 'converged', True)),
+        'converged': solver_converged(mc),
         'reference': effective_reference,
         'spin_adapted': not unrestricted,
         'ncas': int(active_space.ncas),
@@ -1032,7 +1032,7 @@ def run_cas_method(
             'ncas': int(active_space.ncas),
             'nelecas': _safe_to_list(getattr(mc, 'nelecas', nelecas)),
             'reference': effective_reference,
-            'converged': bool(getattr(mc, 'converged', True)),
+            'converged': solver_converged(mc),
             'molecular_basis_signature': molecular_basis_signature(mol),
             'molecule': mol.dumps(),
             'frozen_orbital_indices': list(frozen_orbitals),
@@ -1059,6 +1059,12 @@ def run_cas_method(
                 status='skipped',
                 reason_code='spin_state_mismatch',
                 reason='The CAS reference failed the requested total-spin check.',
+            )
+        elif not result['converged'] or not result['targeted_roots_complete']:
+            correction.update(
+                status='skipped',
+                reason_code='cas_unconverged',
+                reason='The CAS reference did not converge.',
             )
         else:
             from pyscf import mrpt  # pylint: disable=import-outside-toplevel

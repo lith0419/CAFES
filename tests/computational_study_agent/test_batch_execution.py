@@ -195,42 +195,15 @@ class _RecoverableBatchExecutor(_RecordingBatchExecutor):
 
 class BatchStudyExecutionTests(unittest.TestCase):
     def test_ready_independent_cases_use_one_batch_call(self):
-        executor = _RecordingBatchExecutor()
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            report = run_study(
-                _plan(),
-                work_dir=tmpdir,
-                resume=False,
-                task_executor=executor,
-            )
-
-        self.assertEqual(len(executor.batch_calls), 1)
-        self.assertEqual(len(executor.batch_calls[0]), 3)
-        self.assertEqual(executor.single_calls, [])
-        self.assertEqual(report.execution['strategy'], 'independent_batch')
-        self.assertEqual(report.execution['batching']['case_count'], 3)
-        self.assertEqual(
-            [row['status'] for row in report.comparison_table],
-            ['succeeded', 'succeeded', 'succeeded'],
-        )
-
-    def test_more_than_eight_independent_cases_still_use_one_batch_call(self):
-        executor = _RecordingBatchExecutor()
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            report = run_study(
-                _plan(11),
-                work_dir=tmpdir,
-                resume=False,
-                task_executor=executor,
-            )
-
-        self.assertEqual(len(executor.batch_calls), 1)
-        self.assertEqual(len(executor.batch_calls[0]), 11)
-        self.assertEqual(executor.single_calls, [])
-        self.assertEqual(report.execution['strategy'], 'independent_batch')
-        self.assertEqual(report.execution['batching']['case_count'], 11)
+        for count in (3, 11):
+            executor = _RecordingBatchExecutor()
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as tmpdir:
+                report = run_study(_plan(count), work_dir=tmpdir, resume=False, task_executor=executor)
+                self.assertEqual([len(call) for call in executor.batch_calls], [count])
+                self.assertEqual(executor.single_calls, [])
+                self.assertEqual(report.execution['strategy'], 'independent_batch')
+                self.assertEqual(report.execution['batching']['case_count'], count)
+                self.assertEqual({row['status'] for row in report.comparison_table}, {'succeeded'})
 
     def test_refinement_mode_keeps_cases_on_single_task_path(self):
         executor = _RecordingBatchExecutor()
@@ -303,7 +276,8 @@ class BatchStudyExecutionTests(unittest.TestCase):
         self.assertEqual(executor.submit_count, 1)
         self.assertEqual(executor.submitted_profiles, ['memory_intensive'])
         self.assertEqual(executor.wait_count, 2)
-        self.assertEqual(executor.status_many_count, 1)
+        # Once after the interruption and once to record the final job states.
+        self.assertEqual(executor.status_many_count, 2)
         self.assertEqual(
             receipt_payload['requested_resource_profile'],
             'memory_intensive',

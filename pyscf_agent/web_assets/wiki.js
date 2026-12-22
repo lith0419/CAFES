@@ -33,7 +33,7 @@ function wikiInline(doc, text, options = {}) {
       const page = known.get(target) || titles.get(target)
         || (!/^[a-z][a-z0-9+.-]*:/i.test(target) && known.get(slug));
       if (page) {
-        child = wikiElement(doc, 'a', label); child.href = '/wiki/?page=' + encodeURIComponent(page.page_id);
+        child = wikiElement(doc, 'a', label); child.href = '../wiki/?page=' + encodeURIComponent(page.page_id);
         if (options.onNavigate) child.addEventListener('click', event => {
           event.preventDefault(); options.onNavigate(page.page_id);
         });
@@ -164,7 +164,7 @@ function createWikiApp(environment) {
   const controls = [];
 
   async function api(action, payload = {}) {
-    const response = await fetchRequest('/api/wiki/' + action, {method: 'POST',
+    const response = await fetchRequest('../api/wiki/' + action, {method: 'POST',
       headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
     let data;
     try { data = await response.json(); }

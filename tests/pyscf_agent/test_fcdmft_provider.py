@@ -405,33 +405,21 @@ class FCDMFTProviderTests(unittest.TestCase):
         self.assertEqual('complex' in np.__dict__, had_complex)
         self.assertEqual('int' in np.__dict__, had_int)
 
-    def test_gamma_rhf_reference_is_exposed_with_kpoint_axes(self):
+    def test_gamma_reference_is_exposed_with_kpoint_axes(self):
         import numpy as np
 
-        reference = mock.Mock()
-        reference.mo_coeff = np.eye(2)
-        reference.mo_occ = np.asarray([2.0, 0.0])
-        reference.get_ovlp.return_value = np.eye(2)
+        for restricted, spin_axis in ((True, ()), (False, (2,))):
+            with self.subTest(restricted=restricted):
+                reference = mock.Mock()
+                reference.mo_coeff = np.broadcast_to(np.eye(2), (*spin_axis, 2, 2)).copy()
+                reference.mo_occ = np.broadcast_to([1.0, 0.0], (*spin_axis, 2)).copy()
+                reference.get_ovlp.return_value = np.eye(2)
 
-        view = _libdmet_kpoint_mean_field(reference, restricted=True)
+                view = _libdmet_kpoint_mean_field(reference, restricted=restricted)
 
-        self.assertEqual(view.mo_coeff.shape, (1, 2, 2))
-        self.assertEqual(view.mo_occ.shape, (1, 2))
-        self.assertEqual(view.get_ovlp().shape, (1, 2, 2))
-
-    def test_gamma_uhf_reference_is_exposed_with_spin_and_kpoint_axes(self):
-        import numpy as np
-
-        reference = mock.Mock()
-        reference.mo_coeff = np.stack((np.eye(2), np.eye(2)))
-        reference.mo_occ = np.asarray([[1.0, 0.0], [1.0, 0.0]])
-        reference.get_ovlp.return_value = np.eye(2)
-
-        view = _libdmet_kpoint_mean_field(reference, restricted=False)
-
-        self.assertEqual(view.mo_coeff.shape, (2, 1, 2, 2))
-        self.assertEqual(view.mo_occ.shape, (2, 1, 2))
-        self.assertEqual(view.get_ovlp().shape, (1, 2, 2))
+                self.assertEqual(view.mo_coeff.shape, (*spin_axis, 1, 2, 2))
+                self.assertEqual(view.mo_occ.shape, (*spin_axis, 1, 2))
+                self.assertEqual(view.get_ovlp().shape, (1, 2, 2))
 
     def test_selected_localized_coefficients_are_contiguous_for_pyscf_ao2mo(self):
         import numpy as np
@@ -545,48 +533,20 @@ class FCDMFTProviderTests(unittest.TestCase):
         })
         self.assertEqual(options['nbath'], 1)
 
-    def test_unapproved_hf_dmft_request_accepts_iao_preparation(self):
-        task = task_spec_from_dict({
-            'task_type': 'periodic',
-            'method': {'name': 'hf', 'restricted': True},
-            'solver': {'name': 'hf_dmft'},
-            'embedding': {
-                'enabled': True,
-                'provider': 'fcdmft',
-                'localization_method': 'iao',
-                'approved': False,
-            },
-            'periodic': {
-                'kmesh': [1, 1, 1],
-                'kpoint_scheme': 'gamma_centered',
-                'kpoint_shift': [0, 0, 0],
-                'smearing_method': 'none',
-            },
-        })
+    def test_unapproved_hf_dmft_request_allows_iao_preparation_on_an_unshifted_mesh(self):
+        def options(shift):
+            return validate_hf_dmft_preparation_request(task_spec_from_dict({
+                'task_type': 'periodic',
+                'method': {'name': 'hf', 'restricted': True},
+                'solver': {'name': 'hf_dmft'},
+                'embedding': {'enabled': True, 'provider': 'fcdmft', 'localization_method': 'iao', 'approved': False},
+                'periodic': {'kmesh': [2, 1, 1], 'kpoint_scheme': 'gamma_centered', 'kpoint_shift': shift,
+                             'smearing_method': 'none'},
+            }))
 
-        options = validate_hf_dmft_preparation_request(task)
-
-        self.assertIsNone(options['nval'])
-
-    def test_unapproved_hf_dmft_request_rejects_shifted_k_mesh(self):
-        task = task_spec_from_dict({
-            'task_type': 'periodic',
-            'method': {'name': 'hf', 'restricted': True},
-            'solver': {'name': 'hf_dmft'},
-            'embedding': {
-                'enabled': True,
-                'provider': 'fcdmft',
-                'localization_method': 'iao',
-            },
-            'periodic': {
-                'kmesh': [2, 1, 1],
-                'kpoint_scheme': 'gamma_centered',
-                'kpoint_shift': [0.5, 0, 0],
-            },
-        })
-
+        self.assertIsNone(options([0, 0, 0])['nval'])
         with self.assertRaisesRegex(ValueError, 'zero k-point shift'):
-            validate_hf_dmft_preparation_request(task)
+            options([0.5, 0, 0])
 
     def test_approved_artifacts_supply_local_hf_dmft_matrices(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1152,55 +1112,22 @@ class FCDMFTProviderTests(unittest.TestCase):
             2,
         )
 
-    def test_registry_compiles_hf_then_dmft_as_one_task(self):
+    def test_registry_compiles_reference_and_dmft_as_one_task(self):
         registry = default_registry()
-        task = {
-            'task_type': 'periodic',
-            'method': {'name': 'hf', 'restricted': True},
-            'solver': {'name': 'hf_dmft'},
-            'embedding': {'enabled': True, 'provider': 'fcdmft', 'approved': True},
-        }
-        workflow = compile_task_workflow(task, registry.modules_for(scope='task'))
-
         self.assertEqual(registry.registry_issues(), ())
-        self.assertLess(
-            workflow.execution_order.index('core.execution'),
-            workflow.execution_order.index('embedding.fcdmft.prepare_subspace'),
-        )
-        self.assertLess(
-            workflow.execution_order.index('embedding.fcdmft.prepare_subspace'),
-            workflow.execution_order.index('embedding.fcdmft.hf_dmft'),
-        )
-        self.assertEqual(
-            workflow.hooks['task.execute'],
-            (
-                'core.execution',
-                'embedding.fcdmft.prepare_subspace',
-                'embedding.fcdmft.hf_dmft',
-            ),
-        )
-
-    def test_registry_compiles_dft_gw_local_dc_then_dmft_as_one_task(self):
-        registry = default_registry()
-        task = {
-            'task_type': 'periodic',
-            'method': {'name': 'dft', 'restricted': True, 'xc': 'pbe'},
-            'solver': {'name': 'gw_dmft'},
-            'embedding': {'enabled': True, 'provider': 'fcdmft', 'approved': True},
-        }
-        workflow = compile_task_workflow(task, registry.modules_for(scope='task'))
-
-        self.assertEqual(
-            workflow.hooks['task.execute'],
-            (
-                'core.execution',
-                'embedding.fcdmft.periodic_gw',
-                'embedding.fcdmft.prepare_subspace',
-                'embedding.fcdmft.gw_double_counting',
-                'embedding.fcdmft.gw_dmft',
-            ),
-        )
-        self.assertEqual(registry.registry_issues(), ())
+        for method, solver, modules in (
+            ({'name': 'hf'}, 'hf_dmft', ('prepare_subspace', 'hf_dmft')),
+            ({'name': 'dft', 'xc': 'pbe'}, 'gw_dmft',
+             ('periodic_gw', 'prepare_subspace', 'gw_double_counting', 'gw_dmft')),
+        ):
+            with self.subTest(solver=solver):
+                workflow = compile_task_workflow({
+                    'task_type': 'periodic', 'method': {**method, 'restricted': True}, 'solver': {'name': solver},
+                    'embedding': {'enabled': True, 'provider': 'fcdmft', 'approved': True},
+                }, registry.modules_for(scope='task'))
+                expected = ('core.execution', *('embedding.fcdmft.' + name for name in modules))
+                self.assertEqual(workflow.hooks['task.execute'], expected)
+                self.assertEqual([item for item in workflow.execution_order if item in expected], list(expected))
 
 
 if __name__ == '__main__':

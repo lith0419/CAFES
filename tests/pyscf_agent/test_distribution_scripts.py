@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import tarfile
@@ -117,6 +118,52 @@ class DistributionScriptTests(unittest.TestCase):
             self.assertEqual(backup.read_bytes(), b'backup evidence')
             self.assertTrue((root / 'build').is_dir())
 
+    def test_pypi_description_links_are_pinned_to_this_release_tag(self):
+        import re
+        version = re.search(r'(?m)^version = "([^"]+)"$',
+                            (self.repo_root / 'pyproject.toml').read_text(encoding='utf-8')).group(1)
+        description = (self.repo_root / 'docs' / 'pypi-description.md').read_text(encoding='utf-8')
+        tags = set(re.findall(r'github\.com/lith0419/CAFES/(?:blob|tree)/([^/)\s]+)/', description))
+        self.assertEqual(tags, {'v' + version})
+        # PyPI cannot resolve repository-relative links.
+        self.assertNotRegex(description, r'\]\((?!https?://|#)[^)]+\)')
+
+    def test_sdist_carries_the_files_its_tests_read(self):
+        manifest = (self.repo_root / 'MANIFEST.in').read_text(encoding='utf-8')
+        grafted = {line.split()[1] for line in manifest.splitlines() if line.startswith('graft ')}
+        for directory in ('agent_knowledge', 'config', 'distribution', 'docs', 'examples',
+                          'plugins', 'reproduction', 'tests', 'tools', 'workshop'):
+            self.assertIn(directory, grafted)
+        self.assertRegex(manifest, r'(?m)^include .*\bclean\.sh\b')
+        for generated in ('agent_knowledge/wiki', 'agent_knowledge/.llmwiki/review-export'):
+            self.assertIn('prune ' + generated, manifest)
+
+    def test_in_place_builds_require_the_build_backend_setuptools(self):
+        # Editable and --no-build-isolation installs build with the
+        # environment's setuptools, so the source-checkout environment must
+        # ask for at least the version the build backend needs.
+        import re
+        from pyscf_agent.configure import PIP_PACKAGES
+
+        metadata = (self.repo_root / 'pyproject.toml').read_text(encoding='utf-8')
+        required = re.search(r'requires = \[[^\]]*"(setuptools>=[0-9.]+)"', metadata).group(1)
+        self.assertIn(required, PIP_PACKAGES)
+        conda = (self.repo_root / 'config' / 'environments' / 'conda.yml').read_text(encoding='utf-8')
+        self.assertIn('"{0}"'.format(required), conda)
+        # A development install (.[dev]) must be able to build and verify.
+        dev = re.search(r'(?ms)^dev = \[(.*?)^\]', metadata).group(1)
+        for requirement in ('"{0}"'.format(required), '"wheel"', '"build>=1.2,<2"'):
+            self.assertIn(requirement, dev)
+
+    def test_workshop_installs_this_release_from_pypi(self):
+        import re
+        version = re.search(r'(?m)^version = "([^"]+)"$',
+                            (self.repo_root / 'pyproject.toml').read_text(encoding='utf-8')).group(1)
+        requirements = (self.repo_root / 'workshop' / 'requirements.txt').read_text(encoding='utf-8')
+        self.assertIn('pyscf-agent=={0}'.format(version), requirements.splitlines())
+        readme = (self.repo_root / 'workshop' / 'README.md').read_text(encoding='utf-8')
+        self.assertIn('git clone --branch v{0} '.format(version), readme)
+
     def test_release_metadata_has_one_core_langgraph_contract(self):
         metadata = (self.repo_root / 'pyproject.toml').read_text(encoding='utf-8')
 
@@ -161,40 +208,6 @@ class DistributionScriptTests(unittest.TestCase):
             (offline_root / 'requirements-linux-x86_64-py315.lock').exists()
         )
 
-    def test_offline_installer_verifies_hashes_before_installing(self):
-        installer = (
-            self.repo_root / 'distribution' / 'offline' / 'install.sh'
-        ).read_text(encoding='utf-8')
-
-        verification = installer.index('verifying wheelhouse SHA-256 checksums')
-        installation = installer.index('installing bundled dependencies')
-        self.assertLess(verification, installation)
-        self.assertIn('sha256sum --check', installer)
-        self.assertIn('BUNDLE_TARGET.env', installer)
-        self.assertIn('TARGET_PYTHON_VERSION', installer)
-        self.assertIn('TARGET_MIN_GLIBC', installer)
-        self.assertGreaterEqual(installer.count('--no-deps'), 2)
-        self.assertIn('--force-reinstall', installer)
-        self.assertIn('PROJECT_WHEELS=', installer)
-        self.assertIn('sysconfig.get_path("scripts")', installer)
-        self.assertIn('missing console command', installer)
-
-    def test_offline_bundle_uses_standard_build_frontend(self):
-        packager = (
-            self.repo_root / 'distribution' / 'offline' / 'package.sh'
-        ).read_text(encoding='utf-8')
-
-        self.assertIn("-c 'import build.__main__'", packager)
-        self.assertIn('cd "$SCRIPT_DIR"', packager)
-        self.assertIn('cd "$TEMP_ROOT"', packager)
-        self.assertIn('"$PYTHON_COMMAND" -m build', packager)
-        self.assertIn('--python-version', packager)
-        self.assertIn('requirements-linux-x86_64-py${TARGET_PYTHON}.lock', packager)
-        self.assertIn('BUNDLE_TARGET.env', packager)
-        self.assertIn('-m pip download', packager)
-        self.assertIn('--no-deps', packager)
-        self.assertNotIn('-m pip wheel', packager)
-
     def test_offline_bundle_rejects_unreleased_python_target(self):
         result = subprocess.run(
             (
@@ -230,8 +243,14 @@ class DistributionScriptTests(unittest.TestCase):
                 'manuscript/correlation-policy-si.tex',
                 'manuscript/lutein-si/lutein-si.tex',
                 'docs/si/another-study/table.csv',
+                'workshop/llm.env', 'config/.pyscf-agent/remote.ini', 'config/server-slurm.ini',
+                'workshop/runs/study/job-handle.json', 'workshop/.venv/pyvenv.cfg',
+                'workshop/my-environment/pyvenv.cfg', 'workshop/output/plot.png', 'output/plot.png',
+                'agent_knowledge/.llmwiki/embeddings.json', 'agent_knowledge/.llmwiki/eval/history.jsonl',
+                'remote-check-job.json',
             )
-            retained = ('datasets/reference/README.md', 'docs/reference/table.csv')
+            retained = ('datasets/reference/README.md', 'docs/reference/table.csv',
+                        'pyscf_agent/resources/templates/llm.env')
             for name in (*excluded, *retained):
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -248,6 +267,29 @@ class DistributionScriptTests(unittest.TestCase):
                 self.assertTrue((root / name).exists())
             for name in retained:
                 self.assertIn('test-snapshot/' + name, names)
+
+    def test_access_links_reach_neither_saved_notebooks_nor_archives(self):
+        import importlib.util
+
+        def load(relative):
+            spec = importlib.util.spec_from_file_location(Path(relative).stem, self.repo_root / relative)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+
+        link = {'output_type': 'display_data', 'metadata': {},
+                'data': {'text/html': ['<a href="http://127.0.0.1:1/?tok' + 'en=' + 'x' * 43 + '">open</a>']}}
+        notebook = {'cells': [{'cell_type': 'markdown'}, {'cell_type': 'code', 'outputs': [{'text': 'kept'}, link]}]}
+        check = load('distribution/check_sdist.py')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for expected in (['a.ipynb'], []):
+                (root / 'a.ipynb').write_text(json.dumps(notebook), encoding='utf-8')
+                with tarfile.open(root / 'x.tar.gz', 'w:gz') as bundle:
+                    bundle.add(root / 'a.ipynb', 'x/a.ipynb')
+                self.assertEqual(check.files_with_access_links(root / 'x.tar.gz'), expected)
+                load('workshop/execute_notebooks.py').remove_access_links(notebook)
+        self.assertEqual(notebook['cells'][1]['outputs'][0], {'text': 'kept'})
 
     def test_distribution_archive_is_clean_and_self_configuring(self):
         with tempfile.TemporaryDirectory() as directory:

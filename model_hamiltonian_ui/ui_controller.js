@@ -394,7 +394,7 @@ function targetWindowName(target = builderWorkContext().target) {
 }
 
 function targetUrl(target = builderWorkContext().target) {
-  return target === 'study' ? '/computational-study/' : '/';
+  return target === 'study' ? '../computational-study/' : '../';
 }
 
 function openTargetWindow(target) {
@@ -402,7 +402,7 @@ function openTargetWindow(target) {
   if (!targetWindow) {
     return null;
   }
-  const desiredUrl = new URL(targetUrl(target), window.location.origin);
+  const desiredUrl = new URL(targetUrl(target), window.location.href);
   try {
     const currentUrl = targetWindow.location.href === 'about:blank'
       ? null
@@ -428,7 +428,7 @@ async function savePythonInputFile() {
   status.className = 'save-status';
   status.textContent = 'Saving...';
   try {
-    const response = await fetch('/api/save-model-hamiltonian-input', {
+    const response = await fetch('../api/save-model-hamiltonian-input', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ python_input: pythonInputText(), ...builderWorkContext() }),

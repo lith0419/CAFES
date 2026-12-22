@@ -42,7 +42,7 @@ function markTaskConfigurationChanged(changedFields = ['task_spec']) {
 }
 
 async function postCalculationLifecycle(path, body) {
-  const response = await fetch(path, {
+  const response = await fetch(AgentUI.appUrl(path), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -443,7 +443,7 @@ async function analyzeCurrentResult() {
   conversationHistory = appendAssistantMessages(conversationHistory, [{ role: 'system', content: t('analyzeGenerating') }]);
   renderConversation(conversationHistory);
   try {
-    const response = await fetch('/api/analyze-result', {
+    const response = await fetch(AgentUI.appUrl('/api/analyze-result'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -817,7 +817,7 @@ async function screenActiveSpace() {
   ]);
   renderConversation(conversationHistory);
   try {
-    const response = await fetch('/api/active-space-probe', {
+    const response = await fetch(AgentUI.appUrl('/api/active-space-probe'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -907,7 +907,7 @@ async function prepareModelHamiltonianEdit(taskSpec, request) {
   renderConversation(nextConversation);
   setRunState(true);
   try {
-    const response = await fetch('/api/model-hamiltonian-edit', {
+    const response = await fetch(AgentUI.appUrl('/api/model-hamiltonian-edit'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1165,7 +1165,7 @@ async function runAgent() {
     if (prepareFingerprint === lastPrepareFingerprint && lastPreparedPayload) {
       prepared = lastPreparedPayload;
     } else {
-      const prepareResponse = await fetch('/api/prepare', {
+      const prepareResponse = await fetch(AgentUI.appUrl('/api/prepare'), {
          method: 'POST',
          headers: { 'Content-Type': 'application/json' },
          body: JSON.stringify({

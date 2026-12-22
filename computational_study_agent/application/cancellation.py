@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import shlex
 import signal
 import subprocess
+import sys
 
 from pyscf_agent.executors import JobHandle
 from ..execution_receipts import discover_receipts, jobs_from_receipt, load_receipt
@@ -15,25 +15,22 @@ from .background import INVOCATION_FILENAME, _now, _write
 
 
 def _coordinator_pid(directory):
-    # Match the exact module and Study directory, including legacy invocations
-    # written before coordinator PIDs were recorded. Never signal a saved PID alone.
-    output = subprocess.check_output(['ps', '-axo', 'pid=,command='], text=True)
+    # Match the exact module and Study directory. Never signal a saved PID alone.
+    # ps joins the arguments with single spaces and does not quote them, so
+    # compare text: a directory may contain spaces or quotes.
+    # Outside a UTF-8 locale it also rewrites non-ASCII characters.
+    locale = 'en_US.UTF-8' if sys.platform == 'darwin' else 'C.UTF-8'
+    output = subprocess.check_output(
+        ['ps', '-axo', 'pid=,command='], encoding='utf-8', errors='replace',
+        env={**os.environ, 'LC_ALL': locale},
+    )
+    launch = ' -m computational_study_agent.application.background --study-directory ' + str(directory)
     matches = []
     for line in output.splitlines():
-        fields = line.strip().split(None, 1)
-        if len(fields) != 2:
-            continue
-        try:
-            args = shlex.split(fields[1])
-            module = args.index('-m')
-            study = args.index('--study-directory')
-            # ps may print an unquoted Study directory containing spaces.
-            end = args.index('--lock-fd', study + 1) if '--lock-fd' in args else len(args)
-            if (args[module + 1:study] == ['computational_study_agent.application.background']
-                    and ' '.join(args[study + 1:end]) == str(directory)):
-                matches.append(int(fields[0]))
-        except (ValueError, IndexError):
-            continue
+        pid, _, command = line.strip().partition(' ')
+        _, found, rest = (command + ' ').partition(launch + ' ')
+        if found and (not rest or rest.startswith('--lock-fd ')):
+            matches.append(int(pid))
     if len(matches) != 1:
         raise ValueError('Could not identify this Study coordinator safely; refresh and try again.')
     return matches[0]

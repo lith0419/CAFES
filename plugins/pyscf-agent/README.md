@@ -35,7 +35,7 @@ For a remote cluster, use an existing client profile:
 
 ```sh
 .venv/bin/python plugins/pyscf-agent/scripts/configure.py \
-  --executor remote --remote amarel \
+  --executor remote --remote mycluster \
   --remote-config /absolute/path/to/remote.ini \
   --work-dir "$HOME/pyscf-agent-runs" --force
 ```

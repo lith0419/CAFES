@@ -12,7 +12,7 @@ pyscf-agent-configure init-config server-slurm
 pyscf-agent "run H2 with HF/STO-3G" \
   --executor slurm \
   --slurm-config ~/.pyscf-agent/server-slurm.ini \
-  --slurm-profile amarel
+  --slurm-profile mycluster
 ```
 
 `pyscf-computational-study` accepts the same options. In the configuration,
@@ -21,23 +21,44 @@ pyscf-agent "run H2 with HF/STO-3G" \
 
 ## SSH to Slurm
 
-On a local client, create `remote.ini`, fill in the SSH host, username,
-private-key path and remote Python, and check the connection:
+Any Slurm server that you can reach over SSH works. `mycluster` is a name you
+choose for it; use the same name in `remote.ini` and in the server's
+`server-slurm.ini`.
 
-```bash
-pyscf-agent-configure init-config remote
-pyscf-agent --executor remote --remote amarel \
-  --remote-config ~/.pyscf-agent/remote.ini --check-executor
-```
+1. Put your **public** key on the server, for example with
+   `ssh-copy-id username@server`, and log in once with `ssh` to confirm that it
+   works without a password and to record the host key.
+2. Install CAFES on the server and create `server-slurm.ini` there, as described
+   under [Direct Slurm](#direct-slurm).
+3. On your computer, write `~/.pyscf-agent/remote.ini`. The **private** key stays
+   on your computer; the file only holds its path:
+
+   ```ini
+   [remote:mycluster]
+   host = 192.0.2.10
+   username = your_username
+   private_key = ~/.ssh/id_ed25519
+   remote_python = /home/your_username/cafes/bin/python
+   remote_slurm_config = /home/your_username/.pyscf-agent/server-slurm.ini
+   ```
+
+   `host` is the IP address or the name of the server. For a file with every
+   option, run `pyscf-agent-configure init-config remote`.
+4. Check the connection:
+
+   ```bash
+   pyscf-agent --executor remote --remote mycluster \
+     --remote-config ~/.pyscf-agent/remote.ini --check-executor
+   ```
 
 The CLI, the Study runner and the Web UI use the same profile:
 
 ```bash
-pyscf-agent "run H2 with HF/STO-3G" --executor remote --remote amarel \
+pyscf-agent "run H2 with HF/STO-3G" --executor remote --remote mycluster \
   --remote-config ~/.pyscf-agent/remote.ini
-pyscf-computational-study study.json --executor remote --remote amarel \
+pyscf-computational-study study.json --executor remote --remote mycluster \
   --remote-config ~/.pyscf-agent/remote.ini
-pyscf-agent-web --executor remote --remote amarel \
+pyscf-agent-web --executor remote --remote mycluster \
   --remote-config ~/.pyscf-agent/remote.ini --port 8000
 ```
 
@@ -64,8 +85,19 @@ For a remote handle, repeat the remote options for `status`, `fetch`, `logs`,
 still being collected, and only failed or cancelled scheduler jobs produce a
 scheduler failure report.
 
+`cancel` asks Slurm to stop the job. The job counts as cancelled only when the
+scheduler reports it, and a job that finishes first keeps its result.
+
+A run ID is 1–120 letters, digits, dots, underscores or hyphens. It belongs to
+one submission: a second one with the same ID in the same work directory is
+refused, and a refused submission frees the ID again.
+
 Collecting a Study never starts a calculation. A later Run retries the
 selected cases with new run IDs and keeps the earlier artifacts.
+
+If the scheduler accepts only part of a Study, for example because of a job
+limit, the accepted jobs are kept and the message says how many cases were not
+submitted. Run the Study again to collect the first and submit the rest.
 
 The Study coordinator records its submission intent before contacting the
 executor. If the acknowledgement is lost, the status is `submission_unknown`:
@@ -76,10 +108,10 @@ reconcile with the original saved plan:
 
 ```bash
 pyscf-computational-study --saved-plan runs/study-id/study-plan.json --work-dir runs \
-  --executor remote --remote amarel \
+  --executor remote --remote mycluster \
   --reconcile-submission /scratch/user/agent/remote-submissions/remote-.../submission.json
 pyscf-computational-study --saved-plan runs/study-id/study-plan.json --work-dir runs \
-  --executor remote --remote amarel --collect-only
+  --executor remote --remote mycluster --collect-only
 ```
 
 Pass `--execution-receipt` for a nested retry or sequential receipt.
@@ -104,10 +136,10 @@ release bound to this worktree:
 ```bash
 python -m pyscf_agent.configure deploy-remote \
   --environment-id research-md \
-  --profile amarel \
+  --profile mycluster \
   --remote-config ~/.pyscf-agent/remote.ini \
   --target-remote-config .pyscf-agent/remote.ini \
-  --target-profile amarel
+  --target-profile mycluster
 ```
 
 The source profile and its server Python and Slurm environment must already
@@ -123,11 +155,11 @@ Check protocol compatibility, then optionally run single and batch smoke
 calculations:
 
 ```bash
-pyscf-agent-configure verify-remote --profile amarel \
+pyscf-agent-configure verify-remote --profile mycluster \
   --remote-config ~/.pyscf-agent/remote.ini
-pyscf-agent-configure verify-remote --profile amarel \
+pyscf-agent-configure verify-remote --profile mycluster \
   --remote-config ~/.pyscf-agent/remote.ini --submit-smoke
-pyscf-agent-configure verify-remote --profile amarel \
+pyscf-agent-configure verify-remote --profile mycluster \
   --remote-config ~/.pyscf-agent/remote.ini --submit-batch-smoke
 ```
 

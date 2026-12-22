@@ -11,9 +11,11 @@ permissions and is not a multi-user endpoint.
 With Python ≥ 3.10:
 
 ```bash
-python -m pip install -e '.[mcp]'
+python -m pip install 'pyscf-agent[mcp]'
 pyscf-agent-mcp --work-dir /absolute/path/to/runs
 ```
+
+In a source checkout, install with `python -m pip install -e '.[mcp]'` instead.
 
 The extra installs the [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)
 (`>=2.1,<3`); the core package does not need it. `python -m pyscf_agent.mcp_server`
@@ -26,7 +28,7 @@ Each server uses one execution target:
 ```bash
 pyscf-agent-mcp --executor local --work-dir /absolute/path/to/runs \
   --local-wall-time-seconds 600
-pyscf-agent-mcp --executor remote --remote amarel \
+pyscf-agent-mcp --executor remote --remote mycluster \
   --remote-config /absolute/path/to/remote.ini
 pyscf-agent-mcp --executor slurm --slurm-profile default \
   --slurm-config /absolute/path/to/server-slurm.ini

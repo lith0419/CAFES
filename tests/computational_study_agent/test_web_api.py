@@ -213,59 +213,31 @@ class PlannerWebApiTests(StudyAgentTestCase):
         self.assertEqual(payload['report']['status'], 'succeeded')
         self.assertEqual(len(payload['report']['comparison_table']), 1)
 
-    def test_study_run_api_forwards_resume_controls(self):
-        plan = self._resumable_molecular_plan()
-        report = StudyReport(
-            study_id=plan.study_id,
-            name=plan.name,
-            objective=plan.objective,
-            system_type='molecular',
-            status='completed_with_issues',
-            work_dir='runs/test',
-            cases=[],
-            comparison_table=[],
-        )
-        service = unittest.mock.Mock(spec=StudyApplicationService)
-        service.run_study.return_value = report
-        with unittest.mock.patch(
-            'computational_study_agent.web_api.get_study_application_service',
-            return_value=service,
-        ):
-            status, _headers, body = handle_study_run_request(json_dumps({
-                'plan': plan.to_dict(),
-                'resume': False,
-                'rerun_case_ids': ['case-0001'],
-                'rerun_statuses': ['unconverged'],
-                'max_case_attempts': 3,
-            }))
-
-        self.assertEqual(status.value, 200)
-        self.assertEqual(json_loads(body)['report']['study_id'], plan.study_id)
-        self.assertFalse(service.run_study.call_args.kwargs['resume'])
-        self.assertEqual(service.run_study.call_args.kwargs['rerun_case_ids'], ['case-0001'])
-        self.assertEqual(service.run_study.call_args.kwargs['rerun_statuses'], ['unconverged'])
-        self.assertEqual(service.run_study.call_args.kwargs['max_case_attempts'], 3)
-
-    def test_study_run_api_returns_the_complete_study_report_directly(self):
+    def test_study_run_api_forwards_controls_and_returns_the_report(self):
         plan = self._resumable_molecular_plan()
         report = StudyReport(
             study_id=plan.study_id, name=plan.name, objective=plan.objective,
-            system_type='molecular', status='succeeded', work_dir='runs/study',
+            system_type='molecular', status='completed_with_issues', work_dir='runs/test',
             cases=[], comparison_table=[],
         )
+        controls = {
+            'resume': False, 'rerun_case_ids': ['case-0001'], 'rerun_statuses': ['unconverged'],
+            'max_case_attempts': 3, 'resource_profile': 'memory_intensive', 'study_report': report.to_dict(),
+        }
         service = unittest.mock.Mock(spec=StudyApplicationService)
         service.run_study.return_value = report
         with unittest.mock.patch(
             'computational_study_agent.web_api.get_study_application_service', return_value=service,
-        ):
+        ) as get_service:
             status, _headers, body = handle_study_run_request(json_dumps({
                 'plan': {**plan.to_dict(), '_review_kind': 'path_refinement'},
-                'study_report': report.to_dict(), 'resume': False,
+                'execution_target': 'cluster', **controls,
             }))
         self.assertEqual(status.value, 200)
         self.assertEqual(json_loads(body)['report']['study_id'], plan.study_id)
-        self.assertEqual(service.run_study.call_args.kwargs['study_report'], report.to_dict())
-
+        get_service.assert_called_once_with('cluster')
+        forwarded = service.run_study.call_args.kwargs
+        self.assertEqual({key: forwarded[key] for key in controls}, controls)
 
     def test_study_run_api_returns_probe_review_from_application_service(self):
         plan = self._resumable_molecular_plan()
@@ -314,37 +286,6 @@ class PlannerWebApiTests(StudyAgentTestCase):
             'active_space_review_required',
         )
         service.build_active_space_review_from_probe.assert_not_called()
-
-    def test_study_run_api_selects_execution_target(self):
-        plan = self._resumable_molecular_plan()
-        report = StudyReport(
-            study_id=plan.study_id,
-            name=plan.name,
-            objective=plan.objective,
-            system_type='molecular',
-            status='succeeded',
-            work_dir='runs/test',
-            cases=[],
-            comparison_table=[],
-        )
-        service = unittest.mock.Mock(spec=StudyApplicationService)
-        service.run_study.return_value = report
-        with unittest.mock.patch(
-            'computational_study_agent.web_api.get_study_application_service',
-            return_value=service,
-        ) as get_service:
-            status, _headers, _body = handle_study_run_request(json_dumps({
-                'plan': plan.to_dict(),
-                'execution_target': 'amarel',
-                'resource_profile': 'memory_intensive',
-            }))
-
-        self.assertEqual(status.value, 200)
-        get_service.assert_called_once_with('amarel')
-        self.assertEqual(
-            service.run_study.call_args.kwargs['resource_profile'],
-            'memory_intensive',
-        )
 
     def test_study_run_api_returns_recoverable_execution_after_interruption(self):
         plan = self._resumable_molecular_plan()
@@ -429,48 +370,21 @@ class PlannerWebApiTests(StudyAgentTestCase):
         service.run_adaptive_study.assert_not_called()
         service.run_study.assert_not_called()
 
-    def test_study_adaptive_plan_api_rejects_model_hamiltonian(self):
-        study_spec = {
-            'name': 'adaptive-api-dimer',
-            'objective': 'adaptive api test',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
-            'base_task': {'solver': 'ccsd'},
-            'sweep': {'U': [0, 4, 8]},
-            'observables': ['energy'],
-        }
-        status, _headers, body = handle_study_adaptive_plan_request(json_dumps({
-            'study_spec': study_spec,
-            'adaptive': {'initial_scan_strategy': 'auto'},
-        }))
-        plan_payload = json_loads(body)
-
-        self.assertEqual(status.value, 400)
-        self.assertTrue(any(
-            item['code'] == 'unsupported_study_mode'
-            for item in plan_payload['validation_issues']
-        ))
-
-    def test_study_adaptive_run_api_rejects_model_hamiltonian(self):
-        status, _headers, body = handle_study_adaptive_run_request(json_dumps({
+    def test_adaptive_apis_reject_model_hamiltonians(self):
+        request = json_dumps({
             'study_spec': {
-                'name': 'adaptive-api-model-run',
-                'objective': 'reject adaptive model execution',
-                'system_type': 'model_hamiltonian',
-                'base_model_spec': hubbard_dimer_spec(),
-                'base_task': {'solver': 'fci'},
-                'sweep': {'U': [0, 4]},
-                'observables': ['energy'],
+                'name': 'adaptive-model', 'objective': 'reject', 'system_type': 'model_hamiltonian',
+                'base_model_spec': hubbard_dimer_spec(), 'base_task': {'solver': 'fci'},
+                'sweep': {'U': [0, 4]}, 'observables': ['energy'],
             },
             'adaptive': {'initial_scan_strategy': 'auto'},
-        }))
-
-        payload = json_loads(body)
-        self.assertEqual(status.value, 400)
-        self.assertTrue(any(
-            item['code'] == 'unsupported_study_mode'
-            for item in payload['validation_issues']
-        ))
+        })
+        for handler in (handle_study_adaptive_plan_request, handle_study_adaptive_run_request):
+            with self.subTest(handler=handler.__name__):
+                status, _headers, body = handler(request)
+                self.assertEqual(status.value, 400)
+                self.assertIn('unsupported_study_mode',
+                              {item['code'] for item in json_loads(body)['validation_issues']})
 
     def test_study_adaptive_api_forwards_resume_study_id(self):
         response_report = {

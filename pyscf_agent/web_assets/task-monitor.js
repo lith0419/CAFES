@@ -119,7 +119,7 @@
         controller = new AbortController();
         const timeout = setTimeout(() => controller?.abort(), 30000);
         try {
-          const response = await fetch('/api/task-view', {method: 'POST', headers: {'Content-Type': 'application/json'},
+          const response = await fetch('../api/task-view', {method: 'POST', headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({handle, execution_target: target}), signal: controller.signal});
           data = await response.json();
           if (!response.ok) throw new Error(data.error || 'Task inspection failed.');

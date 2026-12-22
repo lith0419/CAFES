@@ -123,7 +123,7 @@
     select.replaceChildren(new Option('Loading...', ''));
     try {
       const query = new URLSearchParams({ execution_target: normalizedTarget });
-      const response = await fetch(`/api/resource-profiles?${query.toString()}`);
+      const response = await fetch(AgentUI.appUrl(`/api/resource-profiles?${query.toString()}`));
       const payload = await response.json();
       if (!response.ok) {
         throw new Error(payload.error || 'Resource profiles are unavailable');
@@ -160,7 +160,7 @@
     select.disabled = true;
     select.replaceChildren(new Option('Loading...', ''));
     try {
-      const response = await fetch('/api/execution-targets');
+      const response = await fetch(AgentUI.appUrl('/api/execution-targets'));
       const payload = await response.json();
       if (!response.ok) {
         throw new Error(payload.error || 'Execution targets are unavailable');

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
+from .base import JobConflictError
 from .contracts import (
     SLURM_BATCH_MANIFEST_SCHEMA,
     BatchTask,
@@ -15,6 +16,7 @@ from .contracts import (
     JobState,
     JobStatus,
 )
+from .job_paths import run_owner
 from .local import (
     JOB_REPORT_FILENAME,
     JOB_STATE_FILENAME,
@@ -72,6 +74,12 @@ def _task_handle(
     )
 
 
+def _require_run_claim(manifest: Dict[str, Any], job_dir: Path) -> None:
+    """Refuse a run that its submission gave up or that another one now owns."""
+    if manifest.get('runs_claimed') and run_owner(job_dir) != manifest['batch_id']:
+        raise JobConflictError('This submission no longer owns the run {0}'.format(job_dir.name))
+
+
 def _job_dir(handle: JobHandle) -> Path:
     return Path(handle.work_dir).expanduser().resolve() / handle.run_id
 
@@ -90,6 +98,7 @@ def run_manifest_task(
     task = BatchTask.from_dict(tasks[index])
     handle = _task_handle(manifest, task, index=index)
     job_dir = _job_dir(handle)
+    _require_run_claim(manifest, job_dir)
     status_path = job_dir / JOB_STATE_FILENAME
     report_path = job_dir / JOB_REPORT_FILENAME
     started_at = _utc_timestamp()
@@ -105,7 +114,7 @@ def run_manifest_task(
         kind='job-state',
     )
 
-    task_executor = executor or LocalExecutor()
+    task_executor = executor or LocalExecutor(run_owner=manifest['batch_id'])
     try:
         report = task_executor.execute_task(
             task.request,

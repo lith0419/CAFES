@@ -16,6 +16,7 @@ from computational_study_agent.adaptive.path_diagnostics import analyze_scan_pat
 from pyscf_agent.backend.correlation.cas_execution import check_continued_orbital_guess, run_cas_method
 from pyscf_agent.backend.result_artifacts import CASSCF_ORBITAL_RESTART_KIND, _write_casscf_orbital_restart
 from pyscf_agent.contracts import ActiveSpaceSpec
+from pyscf_agent.providers import close_temporary_scf_checkpoint
 
 R0 = 0.9572
 ANGLE = np.radians(104.52)
@@ -133,6 +134,8 @@ class StretchedN2ContinuationTests(unittest.TestCase):
         cls.target_mol = _nitrogen(2.4)
         _, cls.source = _n2_cas(cls.source_mol)
         cls.target_mf, cls.cold = _n2_cas(cls.target_mol)
+        # The class keeps this SCF until exit; close its PySCF scratch file with the class.
+        cls.addClassCleanup(close_temporary_scf_checkpoint, cls.target_mf)
 
     def test_continued_orbitals_reach_the_cold_start_solution(self):
         with tempfile.TemporaryDirectory() as root:

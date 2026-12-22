@@ -166,11 +166,8 @@ def open_study(self, study_id: str, *, work_dir=None) -> Dict[str, Any]:
         if self._saved_report_path(study_id, work_dir).is_file()
         else None
     )
-    pending = (report or {}).get('pending_review') or {}
-    if pending.get('kind') == 'retry_cases':
-        from .retries import _read
-        record = _read(directory, pending['action_id'])
-        pending.update(retry_action=record, status=record['status'], can_run=record['status'] == 'prepared')
+    from .retries import refresh_pending_retry
+    refresh_pending_retry(directory, (report or {}).get('pending_review'))
     return {**prepared, 'report': report, 'work_dir': str(directory.parent)}
 
 
@@ -284,7 +281,17 @@ def _start_saved_study(
     saved_review = saved_report.get('pending_review') or {}
     use_saved_review = prepared_plan is None and bool(saved_review)
     if use_saved_review and saved_review.get('kind') == 'retry_cases':
-        from .retries import _start_retry
+        from .retries import _read, _start_retry
+        saved_retry = _read(directory, saved_review['action_id'])
+        prepared_cases = saved_retry['execution_case_ids']
+        prepared_profile = (saved_retry['plan'].get('resource_policy') or {}).get('resource_profile') or 'auto'
+        if (rerun_statuses or (rerun_case_ids and set(rerun_case_ids) not in (
+                set(prepared_cases), set(saved_retry['action']['case_ids'])))
+                or (resource_profile or prepared_profile) != prepared_profile):
+            raise ValueError(
+                'This Study has a prepared retry of {0}. Start it without a different case, status or '
+                'resource selection, or prepare a new retry.'.format(', '.join(prepared_cases))
+            )
         return _start_retry(self, directory, saved_review['action_id'], lock, locale=locale)
     if use_saved_review:
         if not saved_review['can_run']:

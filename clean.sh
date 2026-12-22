@@ -195,8 +195,9 @@ print_targets() {
 report_git_status() {
   local status
   if ! git -C "$ROOT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    echo "[clean] Git status: unavailable"
-    return 0
+    echo "[clean] Git status: unavailable; this tree cannot be verified as release source" >&2
+    [[ "$REQUIRE_GIT_CLEAN" -eq 0 ]]
+    return
   fi
 
   status="$(git -C "$ROOT_DIR" status --short --untracked-files=normal)"

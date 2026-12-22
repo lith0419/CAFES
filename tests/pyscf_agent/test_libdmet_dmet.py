@@ -1558,35 +1558,38 @@ class LibDmetExecutionTests(LegacyLibDmetTestCase):
                         np.testing.assert_array_equal(lattice.fock_lo_k, physical_fock_k)
                         np.testing.assert_array_equal(lattice.fock_lo_R, physical_fock_r)
 
-    def test_cdw_reference_density_executes_with_zero_auxiliary_vcor(self):
-        with tempfile.TemporaryDirectory() as scratch, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            result = run_model_hamiltonian_solver(
-                _ring_spec(6),
-                solver_name='dmet',
-                outputs=['energy'],
-                solver_options={
-                    'impurity_shape': [2],
-                    'reference': 'unrestricted',
-                    'reference_density_guess': 'cdw',
-                    'max_iterations': 1,
-                    'solver_max_memory_mb': 2000,
-                },
-                scratch_directory=scratch,
-            )
-
-        arrays = result['_transient_dmet_arrays']
-        metadata = result['dmet_result']['reference_density_initialization']
-        self.assertEqual(metadata['strategy'], 'cdw')
-        self.assertEqual(metadata['bias_kind'], 'staggered_charge_density')
-        for spin in (0, 1):
-            self.assertTrue(np.allclose(np.diag(arrays['reference_density_seed'][spin]), [0.55, 0.45]))
-        # The physical baseline is get_veff(seed): a CDW seed shifts the two sublattices.
-        baseline = np.diag(arrays['mean_field_baseline_potential'][0])
-        self.assertGreater(abs(float(baseline[0] - baseline[1])), 1.0e-6)
-        self.assertLess(
-            float(np.max(np.abs(arrays['initial_correlation_potential']))),
-            1.0e-12,
-        )
+    def test_ordered_reference_densities_execute_with_zero_auxiliary_vcor(self):
+        for guess, spin_densities in (
+            ('cdw', ([0.55, 0.45], [0.55, 0.45])), ('af', ([0.55, 0.45], [0.45, 0.55])),
+        ):
+            with self.subTest(guess=guess), tempfile.TemporaryDirectory() as scratch, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                result = run_model_hamiltonian_solver(
+                    _ring_spec(6),
+                    solver_name='dmet',
+                    outputs=['energy'],
+                    solver_options={
+                        'impurity_shape': [2],
+                        'reference': 'unrestricted',
+                        'reference_density_guess': guess,
+                        'max_iterations': 1,
+                        'solver_max_memory_mb': 2000,
+                    },
+                    scratch_directory=scratch,
+                )
+                arrays = result['_transient_dmet_arrays']
+                metadata = result['dmet_result']['reference_density_initialization']
+                self.assertEqual(metadata['strategy'], guess)
+                for spin, expected in enumerate(spin_densities):
+                    np.testing.assert_allclose(np.diag(arrays['reference_density_seed'][spin]), expected)
+                self.assertLess(float(np.max(np.abs(arrays['initial_correlation_potential']))), 1.0e-12)
+                if guess == 'af':
+                    self.assertAlmostEqual(metadata['applied_bias'], 0.05)
+                else:
+                    self.assertEqual(metadata['bias_kind'], 'staggered_charge_density')
+                    # The physical baseline is get_veff(seed): a CDW seed shifts the two sublattices.
+                    baseline = np.diag(arrays['mean_field_baseline_potential'][0])
+                    self.assertGreater(abs(float(baseline[0] - baseline[1])), 1.0e-6)
 
     def test_interacting_bath_fock_matches_native_local_jk(self):
         from libdmet.routine import pbc_helper, slater
@@ -1927,39 +1930,6 @@ class LibDmetExecutionTests(LegacyLibDmetTestCase):
         )
         self.assertIn('reference_density_seed', result['_transient_dmet_arrays'])
         self.assertNotIn('reference_density_matrix', result['_transient_dmet_arrays'])
-
-    def test_af_reference_density_executes_with_zero_auxiliary_vcor(self):
-        with tempfile.TemporaryDirectory() as scratch, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            result = run_model_hamiltonian_solver(
-                _ring_spec(6),
-                solver_name='dmet',
-                outputs=['energy'],
-                solver_options={
-                    'impurity_shape': [2],
-                    'reference': 'unrestricted',
-                    'reference_density_guess': 'af',
-                    'max_iterations': 1,
-                    'solver_max_memory_mb': 2000,
-                },
-                scratch_directory=scratch,
-            )
-
-        arrays = result['_transient_dmet_arrays']
-        metadata = result['dmet_result']['reference_density_initialization']
-        self.assertEqual(metadata['strategy'], 'af')
-        self.assertAlmostEqual(metadata['applied_bias'], 0.05)
-        self.assertTrue(np.allclose(
-            np.diag(arrays['reference_density_seed'][0]),
-            [0.55, 0.45],
-        ))
-        self.assertTrue(np.allclose(
-            np.diag(arrays['reference_density_seed'][1]),
-            [0.45, 0.55],
-        ))
-        self.assertLess(
-            float(np.max(np.abs(arrays['initial_correlation_potential']))),
-            1.0e-12,
-        )
 
     def test_unrestricted_translated_dmet_executes_nonzero_spin_sector(self):
         spec = _ring_spec(6)

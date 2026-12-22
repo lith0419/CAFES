@@ -87,7 +87,7 @@ function renderStudyWikiExtraction() {
   (state.candidates || []).forEach((candidate) => {
     const paragraph = document.createElement('p');
     const link = document.createElement('a');
-    link.href = `/wiki/?candidate=${encodeURIComponent(candidate.candidate_id)}`;
+    link.href = AgentUI.appUrl(`/wiki/?candidate=${encodeURIComponent(candidate.candidate_id)}`);
     link.textContent = `Review candidate: ${candidate.title || candidate.candidate_id}`;
     paragraph.appendChild(link);
     links.appendChild(paragraph);
@@ -412,7 +412,7 @@ function handleStudyModeChange() {
 }
 
 async function postJson(url, payload) {
-  const response = await fetch(url, {
+  const response = await fetch(AgentUI.appUrl(url), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

@@ -76,9 +76,19 @@ class SlurmExecutorConfig:
 
 
 def resolve_slurm_config_path(path: Optional[str] = None) -> Path:
+    """Return the server-slurm.ini to read.
+
+    An explicit path or ``PYSCF_AGENT_SLURM_CONFIG`` wins. Otherwise a
+    ``.pyscf-agent/server-slurm.ini`` in the current directory comes before
+    ``~/.pyscf-agent/server-slurm.ini``, which is where
+    ``pyscf-agent-configure init-config server-slurm`` writes.
+    """
     configured = str(path or os.environ.get('PYSCF_AGENT_SLURM_CONFIG') or '').strip()
-    candidate = Path(configured) if configured else DEFAULT_SLURM_CONFIG_PATH
-    return candidate.expanduser().resolve()
+    if configured:
+        return Path(configured).expanduser().resolve()
+    local = DEFAULT_SLURM_CONFIG_PATH.resolve()
+    user = (Path.home() / DEFAULT_SLURM_CONFIG_PATH).resolve()
+    return local if local.is_file() or not user.is_file() else user
 
 
 def _required(parser: configparser.ConfigParser, section: str, option: str) -> str:
@@ -293,8 +303,12 @@ def load_slurm_executor_config(
 ) -> SlurmExecutorConfig:
     source = resolve_slurm_config_path(path)
     if not source.is_file():
+        searched = '' if path or os.environ.get('PYSCF_AGENT_SLURM_CONFIG') else (
+            ' (also looked for {0}; create one with '
+            'pyscf-agent-configure init-config server-slurm)'.format(Path.home() / DEFAULT_SLURM_CONFIG_PATH)
+        )
         raise SlurmConfigurationError(
-            'Slurm configuration file was not found: {0}'.format(source)
+            'Slurm configuration file was not found: {0}{1}'.format(source, searched)
         )
     parser = configparser.ConfigParser(interpolation=None)
     try:

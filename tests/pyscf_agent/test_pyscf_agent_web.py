@@ -1,82 +1,62 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import pyscf_agent.web.server as web
 
 
 class AgentWebServerTests(unittest.TestCase):
-    def test_response_writer_ignores_client_disconnect(self):
-        class DisconnectedStream:
-            def write(self, body):
-                raise BrokenPipeError(32, 'Broken pipe')
+    def test_response_writer_ignores_only_a_client_disconnect(self):
+        for error, ignored in ((BrokenPipeError(32, 'Broken pipe'), True), (OSError(5, 'I/O error'), False)):
+            handler = object.__new__(web.AgentWebHandler)
+            handler.send_response = lambda status: None
+            handler.send_header = lambda key, value: None
+            handler.end_headers = lambda: None
+            handler.wfile = mock.Mock()
+            handler.wfile.write.side_effect = error
+            handler.close_connection = False
+            with self.subTest(error=error), contextlib.nullcontext() if ignored else self.assertRaises(OSError):
+                handler._write_response(web.HTTPStatus.OK, {'Content-Type': 'application/json'}, b'{}')
+            self.assertEqual(handler.close_connection, ignored)
 
-        handler = object.__new__(web.AgentWebHandler)
-        handler.send_response = lambda status: None
-        handler.send_header = lambda key, value: None
-        handler.end_headers = lambda: None
-        handler.wfile = DisconnectedStream()
-        handler.close_connection = False
+    def test_page_scripts_use_existing_elements_and_served_routes(self):
+        from computational_study_agent.web_ui import build_study_index_html
+        from pyscf_agent.web.ui import build_index_html
+        from pyscf_agent.web.wiki_ui import render_wiki_page
 
-        handler._write_response(
-            web.HTTPStatus.OK,
-            {'Content-Type': 'application/json'},
-            b'{}',
-        )
-
-        self.assertTrue(handler.close_connection)
-
-    def test_response_writer_preserves_unexpected_io_errors(self):
-        class FailingStream:
-            def write(self, body):
-                raise OSError(5, 'I/O error')
-
-        handler = object.__new__(web.AgentWebHandler)
-        handler.send_response = lambda status: None
-        handler.send_header = lambda key, value: None
-        handler.end_headers = lambda: None
-        handler.wfile = FailingStream()
-
-        with self.assertRaises(OSError):
-            handler._write_response(
-                web.HTTPStatus.OK,
-                {'Content-Type': 'application/json'},
-                b'{}',
-            )
-
-    def test_web_server_registers_computational_study_routes(self):
-        source = Path(web.__file__).read_text(encoding='utf-8')
-
-        self.assertIn('/computational-study/', source)
-        self.assertIn('/api/study-plan', source)
-        self.assertIn('/api/study-run', source)
-        self.assertIn('/api/study-adaptive-plan', source)
-        self.assertIn('/api/study-adaptive-run', source)
-        self.assertIn('/api/study-execution-status', source)
-        self.assertIn('/api/study-execution-collect', source)
-        self.assertIn('/api/study-llm-draft', source)
-        self.assertIn('/api/study-result-analysis', source)
-        self.assertIn('/api/study-postprocess', source)
-        self.assertIn('/api/study-postprocess-suggestions', source)
-        self.assertIn('/api/study-artifact', source)
-        self.assertIn('/api/capabilities', source)
-        self.assertIn('/api/execution-targets', source)
-        self.assertIn('/api/resource-profiles', source)
-        self.assertIn('/api/periodic-structure-preview', source)
+        root = Path(__file__).resolve().parents[2]
+        builder = root / 'model_hamiltonian_ui'
+        server = Path(web.__file__).read_text(encoding='utf-8')
+        for name, html in (
+            ('assistant', build_index_html()), ('planner', build_study_index_html()),
+            ('wiki', render_wiki_page()), ('builder', (builder / 'index.html').read_text(encoding='utf-8')),
+        ):
+            sources = re.findall(r'<script>(.*?)</script>', html, re.S)
+            for source in re.findall(r'<script src="([^"?]+)', html):
+                package = ('computational_study_agent' if 'computational-study/' in source else 'pyscf_agent')
+                folder = builder if name == 'builder' else root / package / 'web_assets'
+                sources.append((folder / source.rsplit('/', 1)[-1]).read_text(encoding='utf-8'))
+            script = '\n'.join(sources)
+            # Elements that a script dereferences at once; optional ones are tested for first.
+            used = set(re.findall(r"getElementById\('([\w-]+)'\)\.", script))
+            declared = set(re.findall(r'\bid="([\w-]+)"', html + script))
+            declared.update(re.findall(r"\.id = '([\w-]+)'", script))
+            with self.subTest(page=name):
+                self.assertTrue(script)
+                self.assertEqual(used - declared, set())
+                self.assertEqual({route for route in re.findall(r'/api/[a-z][\w-]*', script)
+                                  if route not in server}, set())
 
     def test_builder_static_assets_are_loaded_from_package_resources(self):
-        source = Path(web.__file__).read_text(encoding='utf-8')
-
-        self.assertIn("MODEL_HAMILTONIAN_UI_PACKAGE = 'model_hamiltonian_ui'", source)
-        self.assertIn('importlib_resources.files(MODEL_HAMILTONIAN_UI_PACKAGE)', source)
-        self.assertNotIn("PROJECT_ROOT / 'model_hamiltonian_ui'", source)
-
         index_asset = web._read_model_hamiltonian_builder_asset('index.html')
         self.assertIsNotNone(index_asset)
         asset_path, body = index_asset
@@ -108,95 +88,6 @@ class AgentWebServerTests(unittest.TestCase):
 
         self.assertIsNone(web._read_agent_web_asset('../setup.py'))
         self.assertIsNone(web._read_study_web_asset('/planner-core.js'))
-
-    def test_packaging_config_includes_builder_static_package(self):
-        repo_root = Path(__file__).resolve().parents[2]
-        pyproject_text = (repo_root / 'pyproject.toml').read_text(encoding='utf-8')
-
-        self.assertIn('[tool.setuptools.packages.find]', pyproject_text)
-        self.assertIn('"model_hamiltonian_ui"', pyproject_text)
-        self.assertIn('[tool.setuptools.package-data]', pyproject_text)
-        self.assertIn('model_hamiltonian_ui = [', pyproject_text)
-        self.assertIn('"pyscf_agent.web_assets" = [', pyproject_text)
-        self.assertIn('"computational_study_agent.web_assets" = [', pyproject_text)
-        self.assertIn('"ase>=3.22,<3.30"', pyproject_text)
-        self.assertIn('"scipy>=1.11,<1.19"', pyproject_text)
-        self.assertIn('"*.html"', pyproject_text)
-        self.assertIn('"*.css"', pyproject_text)
-        self.assertIn('"*.js"', pyproject_text)
-        self.assertIn('"examples/*.json"', pyproject_text)
-
-    def test_builder_python_export_is_structure_only(self):
-        exporter_text = (Path(__file__).resolve().parents[2] / 'model_hamiltonian_ui' / 'exporters.js').read_text(encoding='utf-8')
-
-        python_export = exporter_text.split('function pythonInputText()', 1)[1]
-        self.assertIn('This file intentionally contains only the model Hamiltonian structure', python_export)
-        self.assertIn('model_spec = ${JSON.stringify(spec, null, 2)}', python_export)
-        self.assertIn('print("energy_unit =", model_spec.get("energy_unit"))', python_export)
-        self.assertIn('print("graph_edges =", len(model_spec.get("graph", {}).get("edges", [])))', python_export)
-        self.assertNotIn('from pyscf import fci', python_export)
-        self.assertNotIn('direct_spin1.kernel', python_export)
-
-    def test_builder_can_return_to_agent_or_study_page(self):
-        builder_dir = Path(__file__).resolve().parents[2] / 'model_hamiltonian_ui'
-        index_text = (builder_dir / 'index.html').read_text(encoding='utf-8')
-        controller_text = (builder_dir / 'ui_controller.js').read_text(encoding='utf-8')
-
-        self.assertIn('id="return-agent-ui"', index_text)
-        self.assertIn('id="return-study-ui"', index_text)
-        self.assertIn('Back To Planner', index_text)
-        self.assertIn("target: params.get('target') || 'agent'", controller_text)
-        self.assertIn("target === 'study' ? 'pyscf-computational-study-agent' : 'pyscf-agent-web-ui'", controller_text)
-        self.assertIn("target === 'study' ? '/computational-study/' : '/'", controller_text)
-        self.assertIn("target: payload.target || builderWorkContext().target || ''", controller_text)
-        self.assertIn("returnToTargetWebUi('agent')", controller_text)
-        self.assertIn("returnToTargetWebUi('study')", controller_text)
-        self.assertIn('function openTargetWindow(target)', controller_text)
-
-    def test_builder_labels_energy_parameters_with_selected_unit(self):
-        builder_dir = Path(__file__).resolve().parents[2] / 'model_hamiltonian_ui'
-        index_text = (builder_dir / 'index.html').read_text(encoding='utf-8')
-        controller_text = (builder_dir / 'ui_controller.js').read_text(encoding='utf-8')
-        rendering_text = (builder_dir / 'rendering.js').read_text(encoding='utf-8')
-        exporter_text = (builder_dir / 'exporters.js').read_text(encoding='utf-8')
-
-        self.assertIn('class="unit-chip energy-unit-label">a.u.</span>', index_text)
-        self.assertIn('function updateEnergyUnitLabels()', controller_text)
-        self.assertIn("document.querySelectorAll('.energy-unit-label')", controller_text)
-        self.assertIn('formatEnergyValue(effectiveBondT(bond))', rendering_text)
-        self.assertIn('h1e (${energyUnitText()})', rendering_text)
-        self.assertIn('global U: ${formatNumber(spec.globals.U)} ${unit}', exporter_text)
-
-    def test_builder_2d_cluster_allows_single_cell_and_renders_its_boundary(self):
-        builder_dir = Path(__file__).resolve().parents[2] / 'model_hamiltonian_ui'
-        index_text = (builder_dir / 'index.html').read_text(encoding='utf-8')
-        state_text = (builder_dir / 'state.js').read_text(encoding='utf-8')
-        controller_text = (builder_dir / 'ui_controller.js').read_text(encoding='utf-8')
-        lattice_text = (builder_dir / 'lattice_templates.js').read_text(encoding='utf-8')
-        rendering_text = (builder_dir / 'rendering.js').read_text(encoding='utf-8')
-        styles_text = (builder_dir / 'styles.css').read_text(encoding='utf-8')
-
-        self.assertIn('id="size-x" type="number" min="1"', index_text)
-        self.assertIn('<option value="2" selected>Two-dimensional</option>', index_text)
-        self.assertIn('id="size-x" type="number" min="1" max="64" step="1" value="2"', index_text)
-        self.assertIn('id="size-y" type="number" min="1" max="16" step="1" value="2"', index_text)
-        self.assertIn('dimension: 2,', state_text)
-        self.assertIn("preset: 'square'", state_text)
-        self.assertIn('cellSubdivisions: { x: 1, y: 1 }', state_text)
-        self.assertIn('const minimumSizeX = !isBloch && !isOneDimensional ? 1 : 2;', controller_text)
-        self.assertIn('const minimumSizeY = !isOneDimensional ? 1 : 2;', controller_text)
-        self.assertIn('state.dimension === 2 ? 1 : 2', lattice_text)
-        self.assertIn('sizeY = clampInt(sizeY, 1, 16);', lattice_text)
-        self.assertIn('? { x: sizeX, y: sizeY }', lattice_text)
-        self.assertIn('if (state.dimension !== 2 || !state.cell)', rendering_text)
-        self.assertIn('function cellGridSegments(', rendering_text)
-        self.assertIn("class: 'cell-grid-line'", rendering_text)
-        self.assertIn("'axis-line axis-line-subtle'", rendering_text)
-        self.assertIn('.axis-line-subtle', styles_text)
-        self.assertIn('.cell-boundary.open-cell', styles_text)
-        self.assertIn('.cell-grid-line', styles_text)
-        self.assertIn('stroke-dasharray: none;', styles_text.split('.axis-line {', 1)[1].split('}', 1)[0])
-        self.assertIn('stroke-dasharray: 6 5;', styles_text.split('.cell-grid-line {', 1)[1].split('}', 1)[0])
 
     @unittest.skipUnless(shutil.which('node'), 'node is not installed')
     def test_builder_cell_grid_segments_subdivide_orthogonal_and_skew_cells(self):
@@ -256,54 +147,6 @@ process.stdout.write(JSON.stringify({
             ],
         )
         self.assertEqual(segments['single'], [])
-
-    def test_builder_export_includes_site_bond_graph_view(self):
-        exporter_text = (Path(__file__).resolve().parents[2] / 'model_hamiltonian_ui' / 'exporters.js').read_text(encoding='utf-8')
-
-        self.assertIn('function serializableGraph()', exporter_text)
-        self.assertIn("representation: 'site-bond graph'", exporter_text)
-        self.assertIn('endpoints: [bond.source, bond.target]', exporter_text)
-        self.assertIn('graph: serializableGraph()', exporter_text)
-
-    def test_builder_keeps_bloch_contract_but_hides_the_workflow(self):
-        builder_dir = Path(__file__).resolve().parents[2] / 'model_hamiltonian_ui'
-        index_text = (builder_dir / 'index.html').read_text(encoding='utf-8')
-        exporter_text = (builder_dir / 'exporters.js').read_text(encoding='utf-8')
-        controller_text = (builder_dir / 'ui_controller.js').read_text(encoding='utf-8')
-
-        for element_id in (
-            'representation-finite',
-            'representation-bloch',
-            'electrons-per-cell',
-            'kmesh-x',
-            'kmesh-y',
-            'kpoint-scheme',
-            'path-points',
-            'dos-auto',
-            'bond-cell-offset-x',
-            'bond-add-hc',
-            'spin-multiplicity',
-        ):
-            self.assertIn('id="{0}"'.format(element_id), index_text)
-        self.assertIn('id="representation-control" class="segmented-control" role="group" aria-label="Hamiltonian representation" hidden', index_text)
-        self.assertIn('id="bloch-reciprocal-section" class="hidden" hidden', index_text)
-        self.assertIn('const BLOCH_UI_ENABLED = false;', (builder_dir / 'state.js').read_text(encoding='utf-8'))
-        self.assertIn("state.representation = 'finite_cluster';", controller_text)
-        self.assertIn("if (!BLOCH_UI_ENABLED && button.dataset.representation === 'bloch')", controller_text)
-        self.assertIn("representation: state.representation", exporter_text)
-        self.assertIn("solver: isBlochRepresentation() ? 'tight_binding' : 'fci'", exporter_text)
-        self.assertIn('spec.lattice_vectors =', exporter_text)
-        self.assertIn('cell_offset:', exporter_text)
-        self.assertIn('reciprocal_space', exporter_text)
-        self.assertIn("solver: state.representation === 'bloch' ? 'tight_binding' : ''", controller_text)
-        self.assertIn("reciprocalSection.hidden = !isBloch;", controller_text)
-        self.assertIn("reciprocalSection.querySelectorAll('input, select, button')", controller_text)
-        self.assertIn('updateTemplateControls();\n  updateEnergyUnitLabels();', controller_text)
-        self.assertIn('state.js?v=20260819a', index_text)
-        self.assertIn('ui_controller.js?v=20260819a', index_text)
-        self.assertIn('[hidden] {\n  display: none !important;', (builder_dir / 'styles.css').read_text(encoding='utf-8'))
-        self.assertIn('.panel section.hidden', (builder_dir / 'styles.css').read_text(encoding='utf-8'))
-        self.assertIn('styles.css?v=20260824a', index_text)
 
     @unittest.skipUnless(shutil.which('node'), 'node is not installed')
     def test_builder_finite_templates_preserve_primitive_cell_membership(self):

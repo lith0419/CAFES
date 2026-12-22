@@ -12,6 +12,7 @@ from computational_study_agent.application.service import StudyApplicationServic
 from computational_study_agent.execution_receipts import StudyExecutionInterrupted
 from computational_study_agent.schema import StudyReport
 from computational_study_agent.web_api import handle_study_execution_collect_request
+from pyscf_agent.executors import SubmissionIncompleteError
 from tests.computational_study_agent.support import hubbard_dimer_spec
 from tests.computational_study_agent.test_batch_execution import _plan, _RecoverableBatchExecutor
 
@@ -105,42 +106,50 @@ class RetryCollectionTests(unittest.TestCase):
             self.assertEqual([c['attempt_count'] for c in report.cases], [2, 1])
 
     def test_unknown_submission_is_reconciled_without_another_submission(self):
+        from computational_study_agent.execution_receipts import inspect_receipt, load_receipt, receipt_path
         from pyscf_agent.serialization import json_fingerprint
-        executor = Remote(fail_first=False)
-        submit = executor.submit_independent_tasks
-        evidence = {}
-        def lose_ack(tasks, **kwargs):
-            batches = submit(tasks, **kwargs)
-            evidence.update(batches=[b.to_dict() for b in batches], task_fingerprints={
-                t.task_id: json_fingerprint({'request': t.request, 'channel': t.channel,
-                                        'locale': t.locale, 'run_id': t.run_id}) for t in tasks})
-            raise OSError('SSH acknowledgement lost after real submission')
-        executor.submit_independent_tasks = lose_ack
-        executor.recover_submission = lambda path: copy.deepcopy(evidence)
-        service = StudyApplicationService(task_executor=executor)
-        plan = plan_for_service()
-        with tempfile.TemporaryDirectory() as root:
-            with self.assertRaises(StudyExecutionInterrupted):
-                service.run_study(plan, work_dir=root)
-            saved = copy.deepcopy(evidence)
-            evidence['task_fingerprints']['case-0001'] = 'different request'
-            with self.assertRaisesRegex(ValueError, 'requests do not match'):
-                service.reconcile_execution(plan, work_dir=root, submission_path='/server/submission.json')
-            evidence.update(copy.deepcopy(saved))
-            evidence['batches'][0]['jobs'][0]['run_id'] = 'different-attempt'
-            with self.assertRaisesRegex(ValueError, 'pending case attempt'):
-                service.reconcile_execution(plan, work_dir=root, submission_path='/server/submission.json')
-            evidence.update(copy.deepcopy(saved))
-            with self.assertRaises(ValueError):
-                service.reconcile_execution(plan, work_dir=root, submission_path='/server/submission.json',
-                                            receipt_file=str(Path(root) / 'outside.json'))
-            for _ in range(2):
-                receipt = service.reconcile_execution(plan, work_dir=root, submission_path='/server/submission.json')
-                self.assertEqual(receipt['status'], 'submitted')
-            report = service.collect_study(plan, work_dir=root)
-            self.assertEqual(report.status, 'succeeded')
-            self.assertEqual([c['attempt_count'] for c in report.cases], [1, 1])
-            self.assertEqual(executor.submit_count, 1)
+        for submitted_count in (2, 1):  # A retry submits only part of the saved plan.
+            with self.subTest(submitted_count=submitted_count):
+                executor = Remote(fail_first=False)
+                submit = executor.submit_independent_tasks
+                evidence = {}
+                def lose_ack(tasks, **kwargs):
+                    batches = submit(tasks, **kwargs)
+                    evidence.update(batches=[b.to_dict() for b in batches], task_fingerprints={
+                        t.task_id: json_fingerprint({'request': t.request, 'channel': t.channel,
+                                                'locale': t.locale, 'run_id': t.run_id}) for t in tasks})
+                    raise OSError('SSH acknowledgement lost after real submission')
+                executor.submit_independent_tasks = lose_ack
+                executor.recover_submission = lambda path: copy.deepcopy(evidence)
+                service = StudyApplicationService(task_executor=executor)
+                plan = plan_for_service()
+                submitted = plan_for_service()
+                submitted.cases = submitted.cases[:submitted_count]
+                with tempfile.TemporaryDirectory() as root:
+                    with self.assertRaises(StudyExecutionInterrupted):
+                        service.run_study(submitted, work_dir=root)
+                    saved = copy.deepcopy(evidence)
+                    evidence['task_fingerprints']['case-0001'] = 'different request'
+                    with self.assertRaisesRegex(ValueError, 'requests do not match'):
+                        service.reconcile_execution(plan, work_dir=root, submission_path='/server/submission.json')
+                    evidence.update(copy.deepcopy(saved))
+                    evidence['batches'][0]['jobs'][0]['run_id'] = 'different-attempt'
+                    with self.assertRaisesRegex(ValueError, 'pending case attempt'):
+                        service.reconcile_execution(plan, work_dir=root, submission_path='/server/submission.json')
+                    evidence.update(copy.deepcopy(saved))
+                    with self.assertRaises(ValueError):
+                        service.reconcile_execution(plan, work_dir=root, submission_path='/server/submission.json',
+                                                    receipt_file=str(Path(root) / 'outside.json'))
+                    for _ in range(2):
+                        receipt = service.reconcile_execution(plan, work_dir=root, submission_path='/server/submission.json')
+                        self.assertEqual(receipt['status'], 'submitted')
+                    report = service.collect_study(submitted, work_dir=root)
+                    self.assertEqual(report.status, 'succeeded')
+                    self.assertEqual([c['attempt_count'] for c in report.cases], [1] * submitted_count)
+                    self.assertEqual(executor.submit_count, 1)
+                    collected = inspect_receipt(load_receipt(receipt_path(Path(root) / plan.study_id)), executor)
+                    states = [case['state'] for case in collected['status_summary']['cases']]
+                    self.assertEqual(states, ['completed'] * submitted_count)
 
     def test_failed_retry_submits_only_selected_case_and_keeps_old_artifacts(self):
         executor = Remote()
@@ -430,3 +439,30 @@ class RetryCollectionTests(unittest.TestCase):
             self.assertEqual(report['adaptive']['execution_pending_plan_kind'], 'recovery')
             self.assertIsNone(report['adaptive']['recovery_report'])
             self.assertEqual(report['adaptive']['refined_report']['cases'][0]['attempt_count'], 1)
+
+    def test_partial_submission_keeps_accepted_jobs_and_frees_refused_cases(self):
+        for refused_outcome in ('unsubmitted', 'unknown'):
+            with self.subTest(refused_outcome), tempfile.TemporaryDirectory() as root:
+                executor = Remote(fail_first=False)
+                submit, plan = executor.submit_independent_tasks, plan_for_service()
+
+                def accept_first(tasks, **kwargs):
+                    batches = submit(tasks[:1], **kwargs)
+                    raise SubmissionIncompleteError(
+                        'quota', submitted=batches, **{refused_outcome: [task.task_id for task in tasks[1:]]})
+
+                executor.submit_independent_tasks = accept_first
+                service = StudyApplicationService(task_executor=executor)
+                with self.assertRaises(StudyExecutionInterrupted):
+                    service.run_study(plan, work_dir=root)
+                executor.submit_independent_tasks = submit
+                if refused_outcome == 'unknown':
+                    with self.assertRaises(ValueError):
+                        service.run_study(plan, work_dir=root)
+                    self.assertEqual(len(executor.submissions), 1)
+                    continue
+                report = service.run_study(plan, work_dir=root)
+                self.assertEqual([[task.task_id for task in tasks] for tasks in executor.submissions],
+                                 [['case-0001'], ['case-0002']])
+                self.assertEqual(report.status, 'succeeded')
+                self.assertEqual([case['attempt_count'] for case in report.cases], [1, 1])

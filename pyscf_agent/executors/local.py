@@ -1,15 +1,16 @@
 from __future__ import annotations
 
-from .job_paths import job_directory
+from .job_paths import claim_runs, job_directory, release_runs, run_owner as claim_owner
 
 import copy
 import json
+import uuid
 from pyscf_agent.timestamps import utc_timestamp as _utc_timestamp
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from ..artifacts import default_artifact_repository
-from pyscf_agent.identifiers import make_run_id
+from pyscf_agent.identifiers import make_run_id, validate_run_id
 from pyscf_agent.paths import resolve_work_dir
 from ..backend.state import default_state
 from ..backend.workflow import run_workflow_sequential
@@ -89,10 +90,13 @@ class LocalExecutor:
         self,
         *,
         request_runner: Callable[..., Dict[str, Any]] = _run_local_workflow,
+        run_owner: Optional[str] = None,
     ):
         if not callable(request_runner):
             raise TypeError('request_runner must be callable')
         self._request_runner = request_runner
+        # Set by a worker that executes a run its submission has claimed.
+        self._run_owner = run_owner
 
     def execute_task(
         self,
@@ -106,6 +110,15 @@ class LocalExecutor:
     ) -> Dict[str, Any]:
         if str(resource_profile or '').strip().lower() not in ('', 'auto'):
             raise ValueError('Local execution does not use Slurm resource profiles')
+        if run_id:
+            validate_run_id(run_id)
+            owner = claim_owner(resolve_work_dir(work_dir, run_id) / run_id)
+            if owner not in (None, self._run_owner):
+                raise JobConflictError('Job already exists: {0}'.format(run_id))
+        return self._execute(request, channel=channel, locale=locale, work_dir=work_dir, run_id=run_id)
+
+    def _execute(self, request: Any, *, channel: str, locale: str,
+                 work_dir: Optional[str], run_id: Optional[str]) -> Dict[str, Any]:
         result = self._request_runner(
             request,
             channel=channel,
@@ -170,6 +183,7 @@ class LocalExecutor:
         """Run immediately while exposing the scheduler-neutral job lifecycle."""
 
         normalized_run_id = str(run_id or '').strip() or make_run_id()
+        validate_run_id(normalized_run_id)
         submitted_at = _utc_timestamp()
         handle = JobHandle(
             job_id=normalized_run_id,
@@ -178,16 +192,19 @@ class LocalExecutor:
             work_dir=str(resolve_work_dir(work_dir, normalized_run_id)),
             submitted_at=submitted_at,
         )
-        status_path = self._status_path(handle)
-        if status_path.exists():
-            raise JobConflictError('Job already exists: {0}'.format(handle.job_id))
-
-        self._write_status(JobStatus(
-            handle=handle,
-            state=JobState.QUEUED,
-            updated_at=submitted_at,
-            message='Accepted by the local immediate executor.',
-        ))
+        if str(resource_profile or '').strip().lower() not in ('', 'auto'):
+            raise ValueError('Local execution does not use Slurm resource profiles')
+        claim_runs([self._job_dir(handle)], 'local-{0}'.format(uuid.uuid4().hex[:12]))
+        try:
+            self._write_status(JobStatus(
+                handle=handle,
+                state=JobState.QUEUED,
+                updated_at=submitted_at,
+                message='Accepted by the local immediate executor.',
+            ))
+        except BaseException:
+            release_runs([self._job_dir(handle)])
+            raise
         started_at = _utc_timestamp()
         self._write_status(JobStatus(
             handle=handle,
@@ -197,13 +214,8 @@ class LocalExecutor:
             message='Running in the current Python process.',
         ))
         try:
-            report = self.execute_task(
-                request,
-                channel=channel,
-                locale=locale,
-            work_dir=handle.work_dir,
-            run_id=handle.run_id,
-            resource_profile=resource_profile,
+            report = self._execute(
+                request, channel=channel, locale=locale, work_dir=handle.work_dir, run_id=handle.run_id,
             )
         except Exception as exc:
             failed_at = _utc_timestamp()

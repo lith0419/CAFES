@@ -5,10 +5,12 @@ from __future__ import annotations
 from pyscf_agent.schema_contracts import STUDY_EXECUTION_STATUS_SCHEMA
 
 import copy
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from ..gates.review_actions import _plan_kind
 from ..executor import (
+    AWAITING_RESULTS_SUMMARY,
     collect_study as _backend_collect_study,
     reconcile_study_execution,
 )
@@ -186,6 +188,26 @@ def collect_adaptive_study(
     )
 
 
+def _collected_after(invocation, result, report_path) -> bool:
+    """Whether a later Collect completed what an interrupted coordinator left open."""
+    code = (invocation['error'] or {}).get('code')
+    counts = result.get('task_status_counts') or {}
+    if not report_path.is_file():
+        return False
+    stopped = datetime.fromisoformat(invocation['finished_at'] or invocation['started_at']).timestamp()
+    if (report_path.stat().st_mtime <= stopped
+            or read_json(report_path).get('summary') == AWAITING_RESULTS_SUMMARY):
+        return False
+    return bool(
+        invocation['mode'] in ('static', 'retry')
+        and (invocation['interrupted'] or code == 'StudyExecutionInterrupted')
+        and 'progress' not in result  # A grid Study may still have rounds to run.
+        and result.get('receipts')
+        and all(receipt['status'] == 'collected' for receipt in result['receipts'])
+        and counts and not {'pending', 'not_executed', 'blocked'} & set(counts)
+    )
+
+
 def inspect_execution(
     self,
     study_id: str,
@@ -257,7 +279,8 @@ def inspect_execution(
             grid = (result.get('progress') or {}).get('grid_refinement')
             if grid:
                 grid.update(status='running', sampling_satisfied=False)
-        elif invocation['error'] or invocation['interrupted']:
+        elif (invocation['error'] or invocation['interrupted']) and not _collected_after(
+                invocation, result, study_root / 'study-report.json'):
             result['status'] = (
                 'review_required'
                 if (invocation.get('error') or {}).get('code') == 'CostApprovalRequired'
@@ -274,6 +297,8 @@ def inspect_execution(
             report = read_json(report_path)
             result['study_status'] = report.get('status')
             if report.get('pending_review'):
+                from .retries import refresh_pending_retry
+                refresh_pending_retry(study_root, report['pending_review'])
                 result['pending_review'] = {
                     key: report['pending_review'][key]
                     for key in (

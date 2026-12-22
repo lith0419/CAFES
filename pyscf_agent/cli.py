@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from .application import CalculationApplicationService
 from .executors import (
     JobHandle,
+    LocalProcessExecutor,
     add_executor_arguments,
     create_task_executor_from_args,
 )
@@ -256,6 +257,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not args.job_handle:
             parser.error('--job-handle is required with --job-action')
         handle = load_job_handle(args.job_handle)
+        if args.executor == 'local' and handle.executor_id == LocalProcessExecutor.executor_id:
+            # Submitted with a wall-time limit; that option is not needed here.
+            service = CalculationApplicationService(task_executor=LocalProcessExecutor())
         if args.job_action == 'status':
             payload = service.job_status(handle).to_dict()
         elif args.job_action == 'fetch':
@@ -277,13 +281,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             work_dir=args.work_dir,
             run_id=args.run_id,
         )
-        _print_json(
-            {
-                'handle': handle.to_dict(),
-                'status': service.job_status(handle).to_dict(),
-            },
-            pretty=args.pretty or args.format == 'pretty',
-        )
+        payload = {'handle': handle.to_dict(), 'status': None}
+        try:
+            payload['status'] = service.job_status(handle).to_dict()
+        except Exception as exc:
+            # The job exists. Without its handle the user would submit again.
+            payload['status_error'] = '{0}: {1}'.format(type(exc).__name__, exc)
+        _print_json(payload, pretty=args.pretty or args.format == 'pretty')
         return 0
 
     report = service.execute_request(

@@ -123,7 +123,7 @@ def create_server(
     ) -> dict[str, Any]:
         """Validate and submit a new calculation; return its JobHandle without waiting.
 
-        Choose a unique run_id (letters, digits, underscore, hyphen; up to 120 chars).
+        Choose a unique run_id (letters, digits, dot, underscore, hyphen; up to 120 chars).
         Save handle for status, collect and cancel, including after server restart.
         Repeating submit can create another remote job: never retry blindly after
         a transport error. Resource profiles use the server's existing executor config.

@@ -10,6 +10,7 @@ except ImportError:  # pragma: no cover - numpy is present with PySCF in normal 
     np = None
 
 from pyscf_agent.contracts import ActiveSpaceSpec, SCNEVPT2Spec
+from pyscf_agent.providers import close_temporary_scf_checkpoint
 from pyscf_agent.backend.correlation.chemical_valence import chemical_valence_targets
 from pyscf_agent.backend.correlation.molecular import build_molecular_correlation_risk
 from pyscf_agent.backend.correlation.active_space_selection import (
@@ -1080,18 +1081,17 @@ class ActiveSpaceAuditTests(unittest.TestCase):
 class ProbeScfInstabilityTests(unittest.TestCase):
     """A UHF probe must leave the spin-restricted saddle point of a stretched bond."""
 
-    @staticmethod
-    def _n2_uhf(bond_length):
+    def _n2_uhf(self, bond_length):
         from pyscf import gto, scf  # pylint: disable=import-outside-toplevel
 
         mol = gto.M(atom=f'N 0 0 0; N 0 0 {bond_length}', basis='sto-3g', verbose=0)
         mf = scf.UHF(mol)
+        self.addCleanup(close_temporary_scf_checkpoint, mf)
         mf.conv_tol = 1e-10
         mf.kernel()
         return mol, mf
 
-    @staticmethod
-    def _h2o_uhf(bond_factor, max_cycle=50):
+    def _h2o_uhf(self, bond_factor, max_cycle=50):
         import numpy  # pylint: disable=import-outside-toplevel
         from pyscf import gto, scf  # pylint: disable=import-outside-toplevel
 
@@ -1099,6 +1099,7 @@ class ProbeScfInstabilityTests(unittest.TestCase):
         y, z = r * numpy.sin(angle / 2), r * numpy.cos(angle / 2)
         mol = gto.M(atom=f'O 0 0 0; H 0 {y} {z}; H 0 {-y} {z}', basis='cc-pvdz', verbose=0)
         mf = scf.UHF(mol)
+        self.addCleanup(close_temporary_scf_checkpoint, mf)
         mf.conv_tol = 1e-9
         mf.max_cycle = max_cycle
         mf.kernel()

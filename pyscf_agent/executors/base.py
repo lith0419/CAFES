@@ -9,6 +9,24 @@ class ExecutorContractError(RuntimeError):
     """Raised when an executor does not return the required task report."""
 
 
+class SubmissionRejectedError(ExecutorContractError):
+    """The scheduler refused a submission, so no job exists."""
+
+
+class SubmissionIncompleteError(ExecutorContractError):
+    """Some tasks of one submission were not accepted.
+
+    ``submitted`` batches exist, ``unknown`` tasks may exist, and
+    ``unsubmitted`` tasks certainly do not, so they can be submitted again.
+    """
+
+    def __init__(self, message, *, submitted=(), unknown=(), unsubmitted=()):
+        super().__init__(message)
+        self.submitted = list(submitted)
+        self.unknown = list(unknown)
+        self.unsubmitted = list(unsubmitted)
+
+
 class JobError(RuntimeError):
     """Base error for submitted-job lifecycle operations."""
 

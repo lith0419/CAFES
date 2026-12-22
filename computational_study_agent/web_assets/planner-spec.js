@@ -803,7 +803,7 @@ function openModelBuilder() {
     run_id: ensureCurrentRunId(),
     target: 'study',
   });
-  window.open(`/model-hamiltonian-builder/?${params.toString()}`, 'pyscf-agent-model-builder');
+  window.open(AgentUI.appUrl(`/model-hamiltonian-builder/?${params.toString()}`), 'pyscf-agent-model-builder');
 }
 
 function resetModelPreview(message = 'No model input yet.') {

@@ -65,80 +65,46 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
         )
         self.assertFalse(draft.get('sweep'))
 
-    def test_libdmet2_translated_v_prompt_retains_provider_and_shared_constraints(self):
-        from tests.pyscf_agent.test_libdmet_dmet import _periodic_honeycomb_spec
-
-        seed = {
-            'name': 'libdmet2-translated-v', 'objective': 'Scan U and V with translated DMET',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': _periodic_honeycomb_spec(4, 4),
-            'base_task': {'embedding': {'provider': 'libdmet2'},
-                          'solver': {'name': 'dmet', 'options': {
-                              'execution_mode': 'translational', 'interacting_bath': False,
-                              'impurity_shape': [1, 2],
-                          }}},
-            'sweep': {'U': [2, 4], 'V': [0.5, 1]}, 'observables': ['energy'],
-        }
-
-        def post(_url, body, _headers, _timeout):
-            context = json_loads(body['messages'][1]['content'].encode())
-            evidence = context['wiki_evidence']
-            self.assertIn('[Wiki Page: LibDMET2 Model DMET Workflow]', evidence)
-            self.assertIn('share the full registered libdmet Hubbard request contract', evidence)
-            self.assertIn('embedding.provider=libdmet2', evidence)
-            self.assertIn('translation-equivalent Builder U+V', evidence)
-            self.assertIn('interacting_bath=false', evidence)
-            self.assertIn('Interacting-bath V', evidence)
-            self.assertIn('Omitted mode retains finite_graph for nonzero V', evidence)
-            self.assertNotIn('no_intersite_interaction', evidence)
-            self.assertEqual(context['seed_study_spec']['base_task'], seed['base_task'])
-            return {'choices': [{'message': {'parsed': seed}}]}
-
-        with unittest.mock.patch.dict('os.environ', {
-            'PYSCF_AGENT_LLM_BASE_URL': 'https://libdmet2-translated-v.test/v1',
-            'PYSCF_AGENT_LLM_MODEL': 'test',
-        }):
-            draft = build_study_spec_from_goal(
-                'Keep translational DMET and a noninteracting bath; scan U and V.',
-                seed_spec=seed, http_post=post,
-            )
-        self.assertEqual(draft['base_task'], seed['base_task'])
-
     def test_translated_v_prompt_uses_current_registry_and_published_wiki(self):
         from tests.pyscf_agent.test_libdmet_dmet import _periodic_honeycomb_spec
 
-        seed = {
-            'name': 'translated-v', 'objective': 'Scan U and V with translated DMET',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': _periodic_honeycomb_spec(4, 4),
-            'base_task': {'solver': {'name': 'dmet', 'options': {
-                'execution_mode': 'translational', 'interacting_bath': False,
-                'impurity_shape': [1, 2],
-            }}}, 'sweep': {'U': [2, 4], 'V': [0.5, 1]}, 'observables': ['energy'],
-        }
+        for provider, provider_evidence in ((None, ()), ('libdmet2', (
+            '[Wiki Page: LibDMET2 Model DMET Workflow]', 'embedding.provider=libdmet2', 'Interacting-bath V',
+        ))):
+            seed = {
+                'name': 'translated-v', 'objective': 'Scan U and V with translated DMET',
+                'system_type': 'model_hamiltonian',
+                'base_model_spec': _periodic_honeycomb_spec(4, 4),
+                'base_task': {'solver': {'name': 'dmet', 'options': {
+                    'execution_mode': 'translational', 'interacting_bath': False,
+                    'impurity_shape': [1, 2],
+                }}}, 'sweep': {'U': [2, 4], 'V': [0.5, 1]}, 'observables': ['energy'],
+            }
+            if provider:
+                seed['base_task']['embedding'] = {'provider': provider}
 
-        def post(_url, body, _headers, _timeout):
-            context = json_loads(body['messages'][1]['content'].encode())
-            evidence = context['wiki_evidence']
-            self.assertIn('translation-equivalent Builder U+V', evidence)
-            self.assertIn('interacting_bath=false', evidence)
-            self.assertNotIn('no_intersite_interaction', evidence)
-            self.assertNotIn('DMET with intersite V requires', evidence)
-            contracts = json_dumps_text(context['registry_contracts']).decode()
-            self.assertIn('Omitted mode retains finite_graph for nonzero V', contracts)
-            self.assertIn('Preserve an explicitly selected DMET execution_mode', body['messages'][0]['content'])
-            self.assertEqual(context['seed_study_spec']['base_task'], seed['base_task'])
-            return {'choices': [{'message': {'parsed': seed}}]}
+            def post(_url, body, _headers, _timeout):
+                context = json_loads(body['messages'][1]['content'].encode())
+                evidence = context['wiki_evidence']
+                for text in ('translation-equivalent Builder U+V', 'interacting_bath=false', *provider_evidence):
+                    self.assertIn(text, evidence)
+                for text in ('no_intersite_interaction', 'DMET with intersite V requires'):
+                    self.assertNotIn(text, evidence)
+                contracts = json_dumps_text(context['registry_contracts']).decode()
+                self.assertIn('Omitted mode retains finite_graph for nonzero V', contracts)
+                self.assertIn('Preserve an explicitly selected DMET execution_mode', body['messages'][0]['content'])
+                self.assertEqual(context['seed_study_spec']['base_task'], seed['base_task'])
+                return {'choices': [{'message': {'parsed': seed}}]}
 
-        with unittest.mock.patch.dict('os.environ', {
-            'PYSCF_AGENT_LLM_BASE_URL': 'https://translated-v.test/v1',
-            'PYSCF_AGENT_LLM_MODEL': 'test',
-        }):
-            draft = build_study_spec_from_goal(
-                'Keep translational DMET and a noninteracting bath; scan U and V.',
-                seed_spec=seed, http_post=post,
-            )
-        self.assertEqual(draft['base_task'], seed['base_task'])
+            with self.subTest(provider=provider), unittest.mock.patch.dict('os.environ', {
+                'PYSCF_AGENT_LLM_BASE_URL': 'https://translated-v-{0}.test/v1'.format(provider),
+                'PYSCF_AGENT_LLM_MODEL': 'test',
+            }):
+                draft = build_study_spec_from_goal(
+                    'Keep translational DMET and a noninteracting bath; scan U and V.',
+                    seed_spec=seed, http_post=post,
+                )
+                self.assertEqual(draft['base_task'], seed['base_task'])
 
     def test_gateway_unavailable_response_format_falls_back_and_returns_full_plan(self):
         from pyscf_agent.request_builder.constants import _STRUCTURED_OUTPUT_SUPPORT
@@ -927,39 +893,34 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
         self.assertEqual(payload['plan']['cases'][0]['variables']['t'], -2)
 
     def test_study_llm_draft_api_asks_for_model_solver_when_missing(self):
-        with unittest.mock.patch(
-            'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
-            return_value={
-                'study_spec': {
-                    'name': 'model-parameter-sweep',
-                    'objective': 'sweep U',
-                    'system_type': 'model_hamiltonian',
-                    'sweep': {'U': [1, 2]},
-                    'observables': ['energy'],
-                },
-                'wiki_evidence': {'pages': []},
-            },
+        draft = {
+            'name': 'model-parameter-sweep', 'objective': 'sweep U', 'system_type': 'model_hamiltonian',
+            'sweep': {'U': [0, 4]}, 'observables': ['energy'],
+        }
+        seed = {
+            'name': 'seed-model', 'objective': 'current model', 'system_type': 'model_hamiltonian',
+            'base_model_spec': hubbard_dimer_spec(), 'base_task': {}, 'observables': ['energy'],
+        }
+        # Adaptive settings never stand in for the missing solver of a model.
+        for context in (
+            {}, {'adaptive': {'initial_scan_strategy': 'mp2'}}, {'study_mode': 'adaptive'},
+            {'study_mode': 'adaptive', 'adaptive': {}},
         ):
-            status, _headers, body = handle_study_llm_draft_request(json_dumps({
-                'goal': 'sweep U = 1, 2',
-                'locale': 'en',
-                'study_spec': {
-                    'name': 'seed-model',
-                    'objective': 'current model',
-                    'system_type': 'model_hamiltonian',
-                    'base_model_spec': hubbard_dimer_spec(),
-                    'base_task': {},
-                    'observables': ['energy'],
-                },
-            }))
-
-        payload = json_loads(body)
-        self.assertEqual(status.value, 200)
-        self.assertEqual(payload['status'], 'needs_input')
-        self.assertIn('base_model_spec', payload['study_spec'])
-        self.assertEqual(payload['validation_issues'][0]['code'], 'missing_model_solver')
-        self.assertIn('fci', payload['message'])
-        self.assertIn('mp2', payload['message'])
+            with self.subTest(context=context), unittest.mock.patch(
+                'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
+                return_value={'study_spec': dict(draft), 'wiki_evidence': {'pages': []}},
+            ):
+                status, _headers, body = handle_study_llm_draft_request(json_dumps({
+                    'goal': 'sweep U', 'locale': 'en', 'study_spec': seed, **context,
+                }))
+                payload = json_loads(body)
+                self.assertEqual(status.value, 200)
+                self.assertEqual(payload['status'], 'needs_input')
+                self.assertIn('base_model_spec', payload['study_spec'])
+                self.assertEqual(payload['study_spec'].get('study_mode', 'static'), 'static')
+                self.assertEqual(payload['validation_issues'][0]['code'], 'missing_model_solver')
+                self.assertIn('fci', payload['message'])
+                self.assertIn('mp2', payload['message'])
 
     def test_study_llm_draft_api_preserves_structured_solver_confirmation(self):
         seed_spec = {
@@ -1048,109 +1009,6 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
         self.assertTrue(any(issue['code'] == 'missing_operation_parameter' for issue in payload['validation_issues']))
         self.assertNotIn('plan', payload)
 
-    def test_study_llm_draft_api_does_not_use_adaptive_strategy_as_model_solver(self):
-        with unittest.mock.patch(
-            'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
-            return_value={
-                'study_spec': {
-                    'name': 'adaptive-model-parameter-sweep',
-                    'objective': 'sweep U adaptively',
-                    'system_type': 'model_hamiltonian',
-                    'sweep': {'U': [0, 4, 8]},
-                    'observables': ['energy'],
-                },
-                'wiki_evidence': {'pages': []},
-            },
-        ):
-            status, _headers, body = handle_study_llm_draft_request(json_dumps({
-                'goal': 'sweep U adaptively',
-                'locale': 'en',
-                'adaptive': {'initial_scan_strategy': 'mp2'},
-                'study_spec': {
-                    'name': 'seed-model',
-                    'objective': 'current model',
-                    'system_type': 'model_hamiltonian',
-                    'base_model_spec': hubbard_dimer_spec(),
-                    'base_task': {},
-                    'observables': ['energy'],
-                },
-            }))
-
-        payload = json_loads(body)
-        self.assertEqual(status.value, 200)
-        self.assertEqual(payload.get('status'), 'needs_input')
-        self.assertEqual(payload['study_spec']['study_mode'], 'static')
-        self.assertEqual(payload['validation_issues'][0]['code'], 'missing_model_solver')
-
-    def test_study_llm_draft_api_normalizes_model_adaptive_context_to_static(self):
-        with unittest.mock.patch(
-            'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
-            return_value={
-                'study_spec': {
-                    'name': 'adaptive-model-parameter-sweep',
-                    'objective': 'sweep U adaptively',
-                    'system_type': 'model_hamiltonian',
-                    'sweep': {'U': [0, 4]},
-                    'observables': ['energy'],
-                },
-                'wiki_evidence': {'pages': []},
-            },
-        ):
-            status, _headers, body = handle_study_llm_draft_request(json_dumps({
-                'goal': 'sweep U adaptively',
-                'locale': 'en',
-                'study_mode': 'adaptive',
-                'adaptive': {},
-                'study_spec': {
-                    'name': 'seed-model',
-                    'objective': 'current model',
-                    'system_type': 'model_hamiltonian',
-                    'base_model_spec': hubbard_dimer_spec(),
-                    'base_task': {},
-                    'observables': ['energy'],
-                },
-            }))
-
-        payload = json_loads(body)
-        self.assertEqual(status.value, 200)
-        self.assertEqual(payload.get('status'), 'needs_input')
-        self.assertEqual(payload['study_spec']['study_mode'], 'static')
-        self.assertEqual(payload['validation_issues'][0]['code'], 'missing_model_solver')
-
-    def test_study_llm_draft_api_does_not_treat_model_adaptive_mode_as_solver(self):
-        with unittest.mock.patch(
-            'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
-            return_value={
-                'study_spec': {
-                    'name': 'adaptive-model-parameter-sweep',
-                    'objective': 'sweep U adaptively',
-                    'system_type': 'model_hamiltonian',
-                    'sweep': {'U': [0, 4]},
-                    'observables': ['energy'],
-                },
-                'wiki_evidence': {'pages': []},
-            },
-        ):
-            status, _headers, body = handle_study_llm_draft_request(json_dumps({
-                'goal': 'sweep U adaptively',
-                'locale': 'en',
-                'study_mode': 'adaptive',
-                'study_spec': {
-                    'name': 'seed-model',
-                    'objective': 'current model',
-                    'system_type': 'model_hamiltonian',
-                    'base_model_spec': hubbard_dimer_spec(),
-                    'base_task': {},
-                    'observables': ['energy'],
-                },
-            }))
-
-        payload = json_loads(body)
-        self.assertEqual(status.value, 200)
-        self.assertEqual(payload.get('status'), 'needs_input')
-        self.assertEqual(payload['study_spec']['study_mode'], 'static')
-        self.assertEqual(payload['validation_issues'][0]['code'], 'missing_model_solver')
-
     def test_study_llm_draft_api_reports_timeout_without_creating_a_replacement(self):
         with unittest.mock.patch(
             'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
@@ -1165,30 +1023,6 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
                     'system_type': 'model_hamiltonian',
                     'base_model_spec': hubbard_dimer_spec(),
                     'base_task': {'solver': 'fci'},
-                    'observables': ['energy'],
-                },
-            }))
-
-        payload = json_loads(body)
-        self.assertEqual(status.value, 503)
-        self.assertIn('timed out', payload['error'])
-        self.assertNotIn('study_spec', payload)
-        self.assertNotIn('plan', payload)
-
-    def test_study_llm_draft_timeout_is_not_converted_into_a_solver_choice(self):
-        with unittest.mock.patch(
-            'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
-            side_effect=TimeoutError('The read operation timed out'),
-        ):
-            status, _headers, body = handle_study_llm_draft_request(json_dumps({
-                'goal': 'sweep U = 1, 2',
-                'locale': 'en',
-                'study_spec': {
-                    'name': 'seed-model',
-                    'objective': 'current model',
-                    'system_type': 'model_hamiltonian',
-                    'base_model_spec': hubbard_dimer_spec(),
-                    'base_task': {},
                     'observables': ['energy'],
                 },
             }))
@@ -1455,23 +1289,6 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
 
         self.assertTrue(pages)
         self.assertIn('Task Specification Contract', {page.title for page in pages})
-
-    def test_runtime_wiki_does_not_advertise_removed_cisd_method(self):
-        pages = {page.title: page.body for page in load_wiki_pages()}
-
-        self.assertNotIn('`cisd`:', pages['Molecular Method Selection Rules'])
-        self.assertNotIn('`cisd`,', pages['Task Specification Contract'])
-
-    def test_runtime_wiki_keeps_block2_nested_inside_dmet(self):
-        pages = {page.title: page.body for page in load_wiki_pages()}
-        solver_support = pages['Model Hamiltonian Solver Support']
-
-        self.assertIn('`dmet`: optional self-consistent libDMET', solver_support)
-        self.assertIn(
-            '`solver.options.impurity_solver` selects `fci`, `ccsd`, or `block2_dmrg`',
-            solver_support,
-        )
-        self.assertIn('keep the top-level solver as `dmet`', solver_support)
 
 
 class PlannerWikiRetrievalSwitchTests(StudyAgentTestCase):

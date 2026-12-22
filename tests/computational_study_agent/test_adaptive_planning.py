@@ -588,29 +588,17 @@ class AdaptivePlanningTests(StudyAgentTestCase):
             for case in payload['initial_scan_plan']['cases']
         ))
 
-    def test_removed_composite_initial_scan_strategy_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'Unsupported initial_scan_strategy'):
-            build_adaptive_initial_scan_plan({
-                'name': 'adaptive-u-invalid-composite',
-                'objective': 'reject an obsolete composite initial scan',
-                'system_type': 'model_hamiltonian',
-                'base_model_spec': hubbard_dimer_spec(),
-                'base_task': {'solver': 'mp2'},
-                'sweep': {'U': [0, 4, 8]},
-                'observables': ['energy'],
-            }, {'initial_scan_strategy': 'mp2_ccsd'})
-
-    def test_obsolete_screening_options_are_rejected(self):
-        with self.assertRaisesRegex(ValueError, 'Unknown adaptive options'):
-            build_adaptive_initial_scan_plan({
-                'name': 'adaptive-u-sweep',
-                'objective': 'initial scan U before refined method choice',
-                'system_type': 'model_hamiltonian',
-                'base_model_spec': hubbard_dimer_spec(),
-                'base_task': {'solver': 'fci'},
-                'sweep': {'U': [0, 8]},
-                'observables': ['energy'],
-            }, {'screening_solver': 'fci'})
+    def test_unknown_initial_scan_options_are_rejected(self):
+        for options, message in (
+            ({'initial_scan_strategy': 'mp2_ccsd'}, 'Unsupported initial_scan_strategy'),
+            ({'screening_solver': 'fci'}, 'Unknown adaptive options'),
+        ):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, message):
+                build_adaptive_initial_scan_plan({
+                    'name': 'adaptive-u-sweep', 'objective': 'reject unknown options',
+                    'system_type': 'model_hamiltonian', 'base_model_spec': hubbard_dimer_spec(),
+                    'base_task': {'solver': 'mp2'}, 'sweep': {'U': [0, 8]}, 'observables': ['energy'],
+                }, options)
 
     def test_molecular_auto_initial_scan_uses_shared_hf_then_mp2_probe(self):
         payload = build_adaptive_initial_scan_plan({

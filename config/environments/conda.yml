@@ -7,7 +7,7 @@ channels:
 dependencies:
   - python=3.10
   - pip
-  - "setuptools>=61"
+  - "setuptools>=77"
   - wheel
   - "pyscf>=2.13,<2.14"
   - h5py

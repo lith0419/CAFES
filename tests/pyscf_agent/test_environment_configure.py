@@ -38,11 +38,11 @@ class EnvironmentConfigureTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
 
     def test_detects_conda_from_prefix_metadata(self):
-        with mock.patch.object(Path, 'is_dir', return_value=True):
-            self.assertTrue(configure.is_conda_environment(
-                prefix='/env',
-                environ={},
-            ))
+        with tempfile.TemporaryDirectory() as prefix, \
+                mock.patch.dict('os.environ', {'CONDA_PREFIX': '/opt/conda'}):
+            self.assertFalse(configure.is_conda_environment(prefix=prefix))  # A venv made from Conda.
+            (Path(prefix) / 'conda-meta').mkdir()
+            self.assertTrue(configure.is_conda_environment(prefix=prefix))
 
     def test_builds_conda_binary_then_editable_install_commands(self):
         commands = configure.install_commands(
@@ -144,27 +144,15 @@ class EnvironmentConfigureTests(unittest.TestCase):
                 Path(directory) / 'server-slurm.ini',
             )
 
-            self.assertIn('[remote:amarel]', remote_path.read_text(encoding='utf-8'))
-            self.assertIn('[server:amarel]', server_path.read_text(encoding='utf-8'))
+            self.assertIn('[remote:mycluster]', remote_path.read_text(encoding='utf-8'))
+            self.assertIn('[server:mycluster]', server_path.read_text(encoding='utf-8'))
 
-    @mock.patch('pyscf_agent.configure.shutil.which')
-    def test_uses_configured_miniconda_instead_of_mamba(self, which):
-        which.return_value = '/opt/miniconda/bin/conda'
-
-        executable = configure.conda_executable(environ={
-            'CONDA_EXE': '/srv/miniconda/bin/conda',
-        })
-
-        self.assertEqual(executable, '/srv/miniconda/bin/conda')
+    @mock.patch('pyscf_agent.configure.shutil.which', return_value='/opt/miniconda/bin/conda')
+    def test_configured_conda_wins_over_the_one_on_path(self, which):
+        configured = configure.conda_executable(environ={'CONDA_EXE': '/srv/miniconda/bin/conda'})
+        self.assertEqual(configured, '/srv/miniconda/bin/conda')
         which.assert_not_called()
-
-    @mock.patch('pyscf_agent.configure.shutil.which')
-    def test_discovers_conda_client_only(self, which):
-        which.return_value = '/opt/miniconda/bin/conda'
-
-        executable = configure.conda_executable(environ={})
-
-        self.assertEqual(executable, '/opt/miniconda/bin/conda')
+        self.assertEqual(configure.conda_executable(environ={}), '/opt/miniconda/bin/conda')
         which.assert_called_once_with('conda')
 
 

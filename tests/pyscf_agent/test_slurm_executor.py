@@ -19,6 +19,7 @@ from pyscf_agent.executors import (
     LocalExecutor,
     SlurmExecutor,
 )
+from pyscf_agent.executors.base import ExecutorContractError, JobConflictError, SubmissionRejectedError
 from pyscf_agent.executors.slurm_worker import (
     SLURM_BATCH_MANIFEST_SCHEMA,
     run_manifest_task,
@@ -507,6 +508,74 @@ class SlurmExecutorTests(unittest.TestCase):
         self.assertTrue(report['errors'][0]['details']['scheduler_stdout_available'])
         self.assertTrue(report['errors'][0]['details']['scheduler_stderr_available'])
         self.assertEqual(persisted['schema'], report['schema'])
+
+
+class _Scheduler:
+    """Slurm commands with a chosen answer for each program."""
+
+    def __init__(self, **answers):
+        self.answers = {'sbatch': '100', **answers}
+        self.script = None
+
+    def __call__(self, args):
+        program = args[0]
+        if program == 'sbatch':
+            self.script = args[-1]
+        answer = self.answers.get(program, '')
+        if isinstance(answer, Exception):
+            return _CommandResult(stderr=str(answer), returncode=1)
+        return _CommandResult(stdout=answer.format(script=self.script))
+
+
+class SlurmRunOwnershipTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = directory.name
+
+    def submit(self, scheduler, run_id='run'):
+        return SlurmExecutor(command_runner=scheduler).submit_task('{}', run_id=run_id, work_dir=self.root)
+
+    def test_failed_sbatch_is_settled_by_what_the_queue_reports(self):
+        refused = ExecutorContractError('sbatch failed')
+        # The queue does not know the batch: nothing was submitted.
+        with self.assertRaises(SubmissionRejectedError):
+            self.submit(_Scheduler(sbatch=refused))
+        # The queue has the batch although sbatch reported a failure.
+        accepted = self.submit(_Scheduler(sbatch=refused, squeue='77|/other/job.sh\n88|{script}\n'))
+        self.assertEqual((accepted.run_id, accepted.backend_job_id), ('run', '88_0'))
+        with self.assertRaises(JobConflictError):
+            self.submit(_Scheduler())
+        # No answer: the outcome is unknown, so the run ID stays taken.
+        with self.assertRaises(ExecutorContractError) as caught:
+            self.submit(_Scheduler(sbatch=refused, squeue=refused), 'unknown')
+        self.assertNotIsInstance(caught.exception, SubmissionRejectedError)
+        with self.assertRaises(JobConflictError):
+            self.submit(_Scheduler(), 'unknown')
+
+    def test_worker_runs_only_while_its_batch_owns_the_run(self):
+        scheduler, executor = _Scheduler(sbatch=ExecutorContractError('sbatch failed')), mock.Mock()
+        with self.assertRaises(SubmissionRejectedError):
+            self.submit(scheduler)
+        manifest = str(Path(scheduler.script).with_name('batch-manifest.json'))
+        for resubmitted in (False, True):
+            if resubmitted:
+                self.submit(_Scheduler())
+            with self.subTest(resubmitted=resubmitted), self.assertRaises(JobConflictError):
+                run_manifest_task(manifest, 0, executor=executor)
+        executor.execute_task.assert_not_called()
+
+    def test_cancellation_is_a_request_until_the_scheduler_confirms_it(self):
+        handle = self.submit(_Scheduler())
+        state = SlurmExecutor(command_runner=_Scheduler(squeue='RUNNING')).cancel(handle)
+        self.assertEqual(state.state, JobState.RUNNING)
+        self.assertIn('cancellation requested', state.message)
+        for accounting, expected in (
+            ('COMPLETED|', JobState.COMPLETED), ('CANCELLED by 5|', JobState.CANCELLED), ('', JobState.CANCELLED),
+        ):
+            with self.subTest(accounting=accounting):
+                later = SlurmExecutor(command_runner=_Scheduler(sacct=accounting)).status(handle)
+                self.assertEqual(later.state, expected)
 
 
 if __name__ == '__main__':  # pragma: no cover

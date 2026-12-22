@@ -215,14 +215,26 @@ class DistributionPayloadPolicyTests(unittest.TestCase):
         wheelhouse.mkdir()
         runtime = wheelhouse / 'renamed.whl'
         runtime.write_bytes(wheel_bytes('cafes-libdmet2'))
+        project = wheelhouse / 'pyscf_agent-1-py3-none-any.whl'
+        project.write_bytes(wheel_bytes('pyscf-agent'))
+        checksums = self.root / 'WHEELHOUSE_SHA256SUMS.txt'
+
+        def install(*listed):
+            checksums.write_text(''.join(
+                '{0}  ./{1}\n'.format(hashlib.sha256(item.read_bytes()).hexdigest(), item.name) for item in listed))
+            return subprocess.run(
+                ('bash', str(self.root / 'install_offline.sh'), '--python', sys.executable, '--prefix', str(prefix)),
+                capture_output=True, text=True, timeout=30)
+
         (self.root / 'offline-requirements.lock').write_text('pyscf==2.13.0\n')
-        (self.root / 'WHEELHOUSE_SHA256SUMS.txt').write_text(hashlib.sha256(runtime.read_bytes()).hexdigest() + '  ./renamed.whl\n')
         (self.root / 'BUNDLE_TARGET.env').write_text('python_version=3.12\nmachine=x86_64\nminimum_glibc=2.17\n')
-        prefix = self.root / 'untouched-environment'
-        result = subprocess.run(('bash', str(self.root / 'install_offline.sh'), '--python', sys.executable, '--prefix', str(prefix)),
-                                capture_output=True, text=True, timeout=30)
+        prefix = self.root / 'untouched environment'
+        result = install(runtime, project)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('runtime distribution', result.stderr)
+        result = install(project)  # A wheel without a checksum.
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('do not match', result.stderr)
         self.assertFalse(prefix.exists())
 
     def test_lock_generator_rejects_resolved_optional_dependency_before_overwrite(self):

@@ -48,13 +48,27 @@ def _normalize_structure_format(value: Any) -> str:
     return aliases.get(normalized, normalized)
 
 
+def _poscar_scale_factors(line: str) -> List[float]:
+    """Read one or three leading numbers; anything after them is a comment."""
+    factors: List[float] = []
+    for token in line.split():
+        try:
+            factors.append(float(token))
+        except ValueError:
+            break
+    if len(factors) not in (1, 3):
+        raise ValueError('POSCAR must give one scale factor or three.')
+    return factors
+
+
 def _parse_poscar(source_text: str) -> Tuple[np.ndarray, List[Tuple[str, np.ndarray]], Dict[str, Any]]:
     lines = [line.strip() for line in source_text.replace('\r\n', '\n').replace('\r', '\n').split('\n') if line.strip()]
     if len(lines) < 8:
         raise ValueError('POSCAR must contain a title, scale, three lattice vectors, species, counts, and coordinates.')
 
     try:
-        raw_scale = float(lines[1].split()[0])
+        scale_factors = _poscar_scale_factors(lines[1])
+        raw_scale = scale_factors[0]
         raw_lattice = np.asarray([
             [float(value) for value in lines[index].split()[:3]]
             for index in range(2, 5)
@@ -63,14 +77,20 @@ def _parse_poscar(source_text: str) -> Tuple[np.ndarray, List[Tuple[str, np.ndar
         raise ValueError('POSCAR scale and lattice vectors must be numeric.') from exc
     if raw_lattice.shape != (3, 3):
         raise ValueError('POSCAR must contain exactly three three-component lattice vectors.')
-    if not math.isfinite(raw_scale) or not np.all(np.isfinite(raw_lattice)):
+    if not np.all(np.isfinite(scale_factors)) or not np.all(np.isfinite(raw_lattice)):
         raise ValueError('POSCAR scale and lattice vectors must contain finite numeric values.')
     raw_volume = abs(float(np.linalg.det(raw_lattice)))
     if raw_volume <= 1e-12:
         raise ValueError('POSCAR lattice vectors are singular.')
     if raw_scale == 0:
         raise ValueError('POSCAR scale factor cannot be zero.')
-    scale = raw_scale if raw_scale > 0 else (-raw_scale / raw_volume) ** (1.0 / 3.0)
+    if len(scale_factors) == 3:
+        if min(scale_factors) <= 0:
+            raise ValueError('Three POSCAR scale factors must all be positive.')
+        # One factor for each Cartesian component, as defined by VASP.
+        scale = np.asarray(scale_factors)
+    else:
+        scale = raw_scale if raw_scale > 0 else (-raw_scale / raw_volume) ** (1.0 / 3.0)
     lattice = raw_lattice * scale
 
     species = lines[5].split()
@@ -762,6 +782,10 @@ def validate_periodic_task(task_spec: TaskSpec) -> List[str]:
         except ValueError as exc:
             errors.append(str(exc))
 
+    if task_spec.runtime.scf_algorithm == 'newton' and periodic.smearing_method != 'none':
+        errors.append('runtime.scf_algorithm=newton cannot be combined with smearing.')
+    if task_spec.runtime.grid_level is not None:
+        errors.append('runtime.grid_level applies to molecular DFT only; use the periodic FFT mesh settings.')
     if periodic.dimension != 3:
         errors.append('Initial periodic support requires dimension=3.')
     if periodic.basis not in SUPPORTED_PERIODIC_BASIS_SETS:
@@ -1497,9 +1521,13 @@ def run_periodic_task(
             fix_spin=task_spec.periodic.smearing_fix_spin,
         )
     mean_field.stdout = scf_stdout
+    if task_spec.runtime.scf_algorithm == 'newton':
+        mean_field = mean_field.newton()
     mean_field.max_cycle = task_spec.runtime.max_cycle
-    if task_spec.runtime.conv_tol is not None:
-        mean_field.conv_tol = task_spec.runtime.conv_tol
+    for field in ('conv_tol', 'conv_tol_grad', 'diis_space'):
+        value = getattr(task_spec.runtime, field)
+        if value is not None:
+            setattr(mean_field, field, value)
     energy = float(mean_field.kernel())
     electronic_structure = _periodic_electronic_structure(
         mean_field,

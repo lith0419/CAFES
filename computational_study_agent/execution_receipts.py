@@ -2,6 +2,7 @@ from __future__ import annotations
 
 
 
+from collections import Counter
 import copy
 import json
 from datetime import datetime, timezone
@@ -84,9 +85,38 @@ def executor_identity(executor: Any) -> Dict[str, Any]:
             'location',
             'transport',
             'remote_profile',
+            'cluster_id',
+            'expected_cluster_id',
+            'remote_host',
+            'remote_port',
         )
         if description.get(key) is not None
     }
+
+
+def same_executor(saved: Any, executor: Any) -> bool:
+    """Whether a receipt's jobs live where this executor would look for them.
+
+    A profile name alone does not identify a cluster. Two configured cluster
+    IDs decide; otherwise the SSH address does, because login hosts of one
+    cluster can differ. Receipts written before 0.3.1 record neither.
+    """
+
+    current = executor_identity(executor)
+    if not isinstance(saved, dict) or any(
+        saved.get(key) != current.get(key)
+        for key in ('executor_id', 'execution_mode', 'location', 'transport', 'remote_profile')
+    ):
+        return False
+    clusters = [
+        item.get('expected_cluster_id') or item.get('cluster_id') for item in (saved, current)
+    ]
+    if all(clusters):
+        return clusters[0] == clusters[1]
+    return all(
+        saved.get(key) is None or saved[key] == current.get(key)
+        for key in ('remote_host', 'remote_port')
+    )
 
 
 def batches_from_receipt(receipt: Dict[str, Any]) -> List[BatchHandle]:
@@ -122,7 +152,7 @@ def receipt_matches(
         receipt.get('study_id') == study_id
         and receipt.get('study_fingerprint') == study_fingerprint
         and receipt.get('task_fingerprints') == task_fingerprints
-        and receipt.get('executor') == executor_identity(executor)
+        and same_executor(receipt.get('executor'), executor)
         and bool(receipt.get('batches'))
     )
 
@@ -135,6 +165,7 @@ def new_receipt(
     executor: Any,
     batches: Sequence[BatchHandle],
     resource_profile: Optional[str] = None,
+    case_fingerprints: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     now = _timestamp()
     return {
@@ -142,6 +173,7 @@ def new_receipt(
         'study_id': study_id,
         'study_fingerprint': study_fingerprint,
         'task_fingerprints': copy.deepcopy(task_fingerprints),
+        'case_fingerprints': copy.deepcopy(case_fingerprints or {}),
         'task_ids': list(task_fingerprints),
         'executor': executor_identity(executor),
         'requested_resource_profile': resource_profile or 'auto',
@@ -154,21 +186,36 @@ def new_receipt(
     }
 
 
+def receipt_subset(receipt: Dict[str, Any], task_ids: Sequence[str]) -> Dict[str, Any]:
+    """Narrow a receipt to the tasks that share one submission outcome."""
+
+    selected = set(task_ids)
+    subset = copy.deepcopy(receipt)
+    for key in ('task_fingerprints', 'case_fingerprints'):
+        subset[key] = {k: v for k, v in (receipt.get(key) or {}).items() if k in selected}
+    subset['task_ids'] = [item for item in receipt['task_ids'] if item in selected]
+    return subset
+
+
 def inspect_receipt(
     receipt: Dict[str, Any],
     executor: Any,
 ) -> Dict[str, Any]:
-    if receipt.get('executor') != executor_identity(executor):
+    if not same_executor(receipt.get('executor'), executor):
         raise ValueError('Execution receipt belongs to a different executor')
     # A durable collection is terminal. Historical jobs may already have been
     # purged by the scheduler; status polling must not reopen those receipts.
     if receipt.get('status') == 'collected':
         updated = copy.deepcopy(receipt)
         count = len(jobs_from_receipt(receipt))
+        # Collection keeps the final state of every job. Older receipts lack it.
+        cases = (receipt.get('status_summary') or {}).get('cases') or []
+        cases = cases if len(cases) == count and all(item.get('terminal') for item in cases) else []
         updated['status_summary'] = {
             'status': 'collected', 'expected': count, 'terminal': count,
-            'report_available': count, 'state_counts': {'completed': count},
-            'cases': [], 'unreadable': [],
+            'report_available': count,
+            'state_counts': dict(Counter(item['state'] for item in cases)),
+            'cases': cases, 'unreadable': [],
         }
         return updated
     jobs = jobs_from_receipt(receipt)
@@ -185,9 +232,10 @@ def inspect_receipt(
     if callable(status_many) and handles:
         try:
             inspected_statuses = list(status_many(handles))
-            if len(inspected_statuses) != len(handles):
-                raise ValueError('status_many returned an incomplete result')
-            inspected_pairs = list(zip(handles, inspected_statuses))
+            by_job = {status.handle.job_id: status for status in inspected_statuses}
+            if len(inspected_statuses) != len(handles) or set(by_job) != set(case_ids):
+                raise ValueError('status_many did not return each requested job once')
+            inspected_pairs = [(handle, by_job[handle.job_id]) for handle in handles]
         except Exception as exc:
             unreadable.extend({
                 'case_id': case_ids[handle.job_id],
@@ -471,6 +519,8 @@ __all__ = [
     'load_receipt',
     'new_receipt',
     'receipt_matches',
+    'receipt_subset',
+    'same_executor',
     'receipt_path',
     'write_receipt',
 ]

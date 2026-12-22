@@ -273,5 +273,4 @@ def run_periodic_kuhf(
         'analysis_text': f'Periodic model KUHF on {kmesh[0]}×{kmesh[1]}, E/N={energy:.12g} {energy_unit}, {phase}',
         'requested_outputs': outputs,
     }
-    result['missing_requested_outputs'] = [output for output in outputs if output not in result]
     return result

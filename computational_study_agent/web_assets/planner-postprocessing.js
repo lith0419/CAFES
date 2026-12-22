@@ -392,7 +392,7 @@ async function loadArtifactPreviews() {
     }
     slot.innerHTML = '<div class="hint">Loading...</div>';
     try {
-      const response = await fetch('/api/study-artifact', {
+      const response = await fetch(AgentUI.appUrl('/api/study-artifact'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

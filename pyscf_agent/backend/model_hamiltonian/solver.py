@@ -8,10 +8,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ...contracts import RuntimeSpec
 from ...input_validation import validate_dataclass_input
-
-
-
-
+from ...registry import default_registry
+from ..script_helpers import solver_converged
 from .spec import (
     MODEL_HAMILTONIAN_SCHEMA as MODEL_HAMILTONIAN_SCHEMA,
     SUPPORTED_MODEL_HAMILTONIANS as SUPPORTED_MODEL_HAMILTONIANS,
@@ -56,6 +54,9 @@ COMPLETE_SPECTRUM_OUTPUTS = frozenset({
     'energy_levels',
     'energy_level_count',
     'many_body_basis_dimension',
+})
+SITE_OBSERVABLES = frozenset({
+    'density', 'double_occupancy', 'spin_correlation', 'charge_correlation',
 })
 
 
@@ -486,7 +487,13 @@ def _run_model_post_hf_solver(
                     available=determinant_dimension,
                 )
             )
-        raw_energies, raw_ci_vectors = fci.direct_spin1.kernel(
+        fci_solver = fci.direct_spin1.FCISolver()
+        if runtime is not None:
+            # The runtime settings are SCF settings, which are looser than the FCI
+            # defaults. They can only make the eigenvalue solver stricter.
+            fci_solver.max_cycle = max(fci_solver.max_cycle, runtime.max_cycle)
+            fci_solver.conv_tol = min(fci_solver.conv_tol, runtime.conv_tol or fci_solver.conv_tol)
+        raw_energies, raw_ci_vectors = fci_solver.kernel(
             h1e,
             eri,
             metadata['norb'],
@@ -505,7 +512,10 @@ def _run_model_post_hf_solver(
         reference_energy = float(reference_mf.e_tot)
         result = {
             'solver': 'fci',
-            'converged': True,
+            'converged': solver_converged(fci_solver),
+            'fci_solver_settings': {
+                'max_cycle': int(fci_solver.max_cycle), 'conv_tol': float(fci_solver.conv_tol),
+            },
             'energy': float(energy),
             'reference_energy': reference_energy,
             'correlation_energy': float(energy - reference_energy),
@@ -566,7 +576,8 @@ def _run_model_post_hf_solver(
         triples_correction = float(solver.ccsd_t())
         total_energy = total_energy + triples_correction
         correlation_energy = total_energy - mf.e_tot
-    converged = bool(getattr(solver, 'converged', True))
+    # Correlation on top of an unconverged reference is not a converged result.
+    converged = solver_converged(solver) and bool(getattr(mf, 'converged', False))
     supports_screening_orbital_metrics = solver_name in ('mp2', 'ccsd', 'ccsd_t')
     mean_field_homo_lumo = (
         _mean_field_homo_lumo_summary(mf)
@@ -601,6 +612,28 @@ def _run_model_post_hf_solver(
     return result
 
 
+def record_missing_outputs(result: Dict[str, Any], solver_name: str, deferred_outputs: Tuple[str, ...] = ()) -> None:
+    """List every requested output whose registered result fields the solver did not return."""
+    fields = {
+        entry.contract.id: entry.contract.result_fields
+        for entry in default_registry().entries_for(kind='observable')
+        if entry.namespace == 'model_hamiltonian.observable'
+    }
+    missing = []
+    for output in dict.fromkeys(result['requested_outputs']):
+        if output == 'excited_states':
+            present = bool(result.get('targeted_roots_complete'))
+        else:
+            present = any(result.get(field) not in (None, {}, []) for field in fields.get(output) or (output,))
+        if not present and output not in deferred_outputs:
+            missing.append(output)
+    result['missing_requested_outputs'] = missing
+    if missing:
+        result['missing_outputs_reason'] = '{0} did not return {1} for this model'.format(
+            solver_name.upper(), ', '.join(missing),
+        )
+
+
 def run_model_hamiltonian_solver(
     spec: Dict[str, Any],
     solver_name: Any = None,
@@ -630,11 +663,16 @@ def run_model_hamiltonian_solver(
     if normalized_solver == 'kuhf':
         from .kuhf import run_periodic_kuhf
 
-        return run_periodic_kuhf(
+        result = run_periodic_kuhf(
             normalized_spec, normalized_outputs, options=solver_options, runtime=runtime,
         )
+        record_missing_outputs(result, normalized_solver)
+        return result
     if normalized_spec.get('representation') == 'bloch':
-        return run_bloch_tight_binding(normalized_spec, outputs=normalized_outputs)
+        result = run_bloch_tight_binding(normalized_spec, outputs=normalized_outputs)
+        result['requested_outputs'] = list(normalized_outputs)
+        record_missing_outputs(result, normalized_solver)
+        return result
     energy_unit = str(normalized_spec.get('energy_unit') or 'a.u.').strip() or 'a.u.'
     # DMET constructs its own interaction representation. In particular, a
     # translated calculation must not allocate a redundant full-lattice ERI.
@@ -690,6 +728,8 @@ def run_model_hamiltonian_solver(
             energy_unit=energy_unit,
         ),
     }
+    if solver_results.get('fci_solver_settings'):
+        result['fci_solver_settings'] = dict(solver_results['fci_solver_settings'])
     if solver_results.get('reference_energy') is not None:
         result['reference_energy'] = solver_results['reference_energy']
     if solver_results.get('correlation_energy') is not None:
@@ -834,7 +874,8 @@ def run_model_hamiltonian_solver(
             solver_results['dmet_local_observables']
         )
     state_energies = result.get('state_energies')
-    if gap_requested and isinstance(state_energies, list) and len(state_energies) >= 2:
+    if (gap_requested and 'gap' not in result
+            and isinstance(state_energies, list) and len(state_energies) >= 2):
         result['gap'] = float(state_energies[1] - state_energies[0])
     if isinstance(solver_results.get('_transient_dmrg_arrays'), dict):
         result['_transient_dmrg_arrays'] = solver_results['_transient_dmrg_arrays']
@@ -842,18 +883,11 @@ def run_model_hamiltonian_solver(
         result['_transient_dmet_arrays'] = solver_results['_transient_dmet_arrays']
     if isinstance(solver_results.get('_transient_provider_logs'), list):
         result['_transient_provider_logs'] = solver_results['_transient_provider_logs']
-    missing_requested_outputs = []
-    for output in normalized_outputs:
-        if output in COMPLETE_SPECTRUM_OUTPUTS.union({'gap'}) and output not in result:
-            missing_requested_outputs.append(output)
-        elif output == 'excited_states' and not result.get('targeted_roots_complete'):
-            missing_requested_outputs.append(output)
-        elif output == 'symmetry_analysis' and not result.get('symmetry_analysis'):
-            missing_requested_outputs.append(output)
-        elif output == 'entanglement_diagnostics' and not result.get('entanglement_diagnostics'):
-            missing_requested_outputs.append(output)
     result['requested_outputs'] = list(normalized_outputs)
-    result['missing_requested_outputs'] = list(dict.fromkeys(missing_requested_outputs))
+    record_missing_outputs(
+        result, normalized_solver,
+        deferred_outputs=('strong_correlation_diagnostics',) if diagnostics_deferred else (),
+    )
     return result
 
 

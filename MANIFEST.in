@@ -1,8 +1,44 @@
-include CITATION.cff
+# The sdist runs its own test suite, so it carries the files the tests read.
+include CITATION.cff clean.sh
+graft agent_knowledge
 graft config
+graft distribution
 graft docs
 graft examples
-global-exclude *.py[cod]
+graft plugins
+graft reproduction
+graft tests
+graft tools
+graft workshop
+global-exclude *.py[cod] .DS_Store ._*
+
+# Generated configuration and results can sit anywhere in a used checkout.
+# Only the packaged templates carry these configuration names.
+global-exclude llm.env remote.ini server-slurm.ini
+recursive-include pyscf_agent/resources/templates *
+prune **/.pyscf-agent
+prune **/.venv
+prune **/venv
+prune **/cafes-workshop
+prune **/output
+prune **/runs
+prune **/.ipynb_checkpoints
+prune **/node_modules
+prune docs/si
+
+# Local Wiki build outputs and npm installs are not sources.
+prune agent_knowledge/wiki
+prune agent_knowledge/dist
+prune agent_knowledge/.llmwiki/candidates
+prune agent_knowledge/.llmwiki/rule-candidates
+prune agent_knowledge/.llmwiki/export
+prune agent_knowledge/.llmwiki/review-export
+exclude agent_knowledge/.llmwiki/state.json
+exclude agent_knowledge/.llmwiki/last-lint.json
+exclude agent_knowledge/.llmwiki/embeddings.json
+exclude agent_knowledge/.llmwiki/lock
+exclude agent_knowledge/.llmwiki/eval/*.jsonl
+exclude agent_knowledge/log.md
 
 # Keep internal records out of public Python source distributions.
 prune reports

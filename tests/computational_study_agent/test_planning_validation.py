@@ -610,28 +610,20 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
 
         self.assertIn('sc_nevpt2_reference_not_supported', {issue.code for issue in issues})
 
-    def test_validation_reports_invalid_case_design_before_planning(self):
-        issues = validate_study_spec({
-            'name': 'bad-operation',
-            'objective': 'Reject an unsupported operation',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
-            'case_design': {
-                'mode': 'grid',
-                'variables': {'site_id': [0]},
-                'template': {
-                    'operations': [
-                        {
-                            'op': 'invent_new_physics',
-                            'site': '$site_id',
-                        }
-                    ],
-                },
-            },
-        })
-
-        self.assertTrue(has_errors(issues))
-        self.assertTrue(any(issue.code == 'unsupported_model_operation' for issue in issues))
+    def test_validation_reports_invalid_operations_before_planning(self):
+        for operation, code in (
+            ({'op': 'invent_new_physics', 'site': '$site_id'}, 'unsupported_model_operation'),
+            ({'op': 'add_site_defect', 'epsilon_shift': -0.5}, 'missing_site_selector'),
+        ):
+            with self.subTest(code=code):
+                issues = validate_study_spec({
+                    'name': 'bad-operation', 'objective': 'Reject an invalid operation',
+                    'system_type': 'model_hamiltonian', 'base_model_spec': hubbard_dimer_spec(),
+                    'case_design': {'mode': 'grid', 'variables': {'site_id': [0]},
+                                    'template': {'operations': [operation]}},
+                })
+                self.assertTrue(has_errors(issues))
+                self.assertIn(code, {issue.code for issue in issues})
 
     def test_validation_uses_registry_for_model_observables(self):
         valid_issues = validate_study_spec({
@@ -665,29 +657,6 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
         })
         self.assertTrue(has_errors(internal_issues))
         self.assertTrue(any(issue.code == 'unsupported_model_observable' for issue in internal_issues))
-
-    def test_validation_reports_missing_site_selector_for_defect_operation(self):
-        issues = validate_study_spec({
-            'name': 'bad-defect-selector',
-            'objective': 'Reject a defect operation without a target site',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
-            'case_design': {
-                'mode': 'grid',
-                'variables': {'site_id': [0]},
-                'template': {
-                    'operations': [
-                        {
-                            'op': 'add_site_defect',
-                            'epsilon_shift': -0.5,
-                        }
-                    ],
-                },
-            },
-        })
-
-        self.assertTrue(has_errors(issues))
-        self.assertTrue(any(issue.code == 'missing_site_selector' for issue in issues))
 
     def test_validation_reports_invalid_expanded_plan(self):
         plan = build_study_plan({

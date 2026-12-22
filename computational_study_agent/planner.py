@@ -9,6 +9,7 @@ from pyscf_agent.identifiers import make_run_id
 from pyscf_agent.input_validation import integer
 from pyscf_agent.backend.model_hamiltonian.solver import load_model_spec_from_file, normalize_model_spec
 from pyscf_agent.backend.model_hamiltonian.lattice_resize import SIZE_AXES, resize_periodic_lattice
+from pyscf_agent.backend.model_hamiltonian.operations import set_model_parameter
 from pyscf_agent.registry import default_registry as default_platform_capability_registry
 from pyscf_agent.registry.platform import task_input_fields
 from pyscf_agent.workflow_modules import compile_study_workflow
@@ -32,7 +33,7 @@ from .normalization import (
 )
 from .schema import StudyCase, StudyPlan, StudySpec
 from .transformations import (
-    apply_model_operations, normalize_nelec_value, resolve_templates,
+    apply_model_operations, resolve_templates,
     validate_model_parameter_updates,
 )
 
@@ -279,40 +280,6 @@ def _load_base_model_spec(spec: StudySpec) -> Dict[str, Any]:
     raise ValueError('Model Hamiltonian studies require base_model_spec or base_model_input_file')
 
 
-def _apply_model_override(model_spec: Dict[str, Any], parameter: str, value: Any) -> None:
-    if parameter == 'U':
-        for site in model_spec.get('sites', []):
-            site['U'] = value
-        model_spec.setdefault('globals', {})['U'] = value
-        return
-    if parameter == 'epsilon':
-        for site in model_spec.get('sites', []):
-            site['epsilon'] = value
-        model_spec.setdefault('globals', {})['epsilon'] = value
-        return
-    if parameter == 't':
-        for bond in model_spec.get('bonds', []):
-            bond['t'] = value
-            bond['effective_t'] = value
-        model_spec.setdefault('globals', {})['t'] = value
-        return
-    if parameter == 'V':
-        for bond in model_spec.get('bonds', []):
-            bond['V'] = value
-            bond['effective_V'] = value
-        model_spec.setdefault('globals', {})['V'] = value
-        return
-    if parameter == 'nelec':
-        normalized_nelec = normalize_nelec_value(value)
-        model_spec['nelec'] = normalized_nelec
-        model_spec['spin_multiplicity'] = abs(normalized_nelec[0] - normalized_nelec[1]) + 1
-        return
-    if parameter == 'boundary':
-        model_spec['boundary'] = str(value)
-        return
-    raise ValueError('Unsupported model Hamiltonian sweep parameter: {0}'.format(parameter))
-
-
 def _validate_model_sweep(sweep: Dict[str, List[Any]], registry: StudyCapabilityView) -> None:
     for parameter in sweep:
         if parameter == 'solver':
@@ -359,10 +326,13 @@ def _model_cases(
                     model_spec, operations, path='cases[{0}].operations'.format(index - 1),
                 )
         else:
-            for parameter, value in variables.items():
+            # The spin sector is defined for the electron count of this case.
+            for parameter, value in sorted(
+                variables.items(), key=lambda item: item[0] == 'spin_multiplicity',
+            ):
                 if parameter == 'solver' or parameter in SIZE_AXES:
                     continue
-                _apply_model_override(model_spec, parameter, value)
+                set_model_parameter(model_spec, parameter, value)
         model_solver_name, model_solver_options = solver_contract(model_spec.get('solver'))
         model_solver = model_solver_name.lower()
         operation_solver = model_solver if model_solver and model_solver != base_model_solver else None
@@ -401,11 +371,14 @@ def _model_cases(
         }
         if 'embedding' in spec.base_task:
             request['embedding'] = copy.deepcopy(spec.base_task['embedding'])
+        if isinstance(spec.base_task.get('runtime'), dict):
+            request['runtime'] = copy.deepcopy(spec.base_task['runtime'])
         if spec.workflow:
             request['workflow'] = copy.deepcopy(spec.workflow)
-        embedding_update = request_updates.get('embedding')
-        if isinstance(request.get('embedding'), dict) and isinstance(embedding_update, dict):
-            request_updates['embedding'] = {**request['embedding'], **embedding_update}
+        for field in ('embedding', 'runtime'):
+            update = request_updates.get(field)
+            if isinstance(request.get(field), dict) and isinstance(update, dict):
+                request_updates[field] = {**request[field], **update}
         request.update({
             key: value
             for key, value in request_updates.items()

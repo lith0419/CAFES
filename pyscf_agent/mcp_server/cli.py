@@ -9,7 +9,9 @@ from typing import Optional, Sequence
 from ..application import CalculationApplicationService
 from ..paths import resolve_work_dir
 from ..executors import LocalProcessExecutor
-from ..executors.factory import add_executor_arguments, create_task_executor_from_args
+from ..executors.factory import (
+    add_executor_arguments, create_task_executor_from_args, execution_config_from_args,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -39,11 +41,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             work_dir=resolve_work_dir(args.work_dir),
             executor_description=executor.describe(),
             workbench=LocalWorkbench.from_args(args),
-            study_service=StudyApplicationService(task_executor=executor, execution_config={
-                'execution_target': args.executor, 'slurm_config': args.slurm_config,
-                'slurm_profile': args.slurm_profile, 'remote_config': args.remote_config,
-                'remote_profile': args.remote, 'local_wall_time_seconds': args.local_wall_time_seconds,
-            }),
+            study_service=StudyApplicationService(
+                task_executor=executor, execution_config=execution_config_from_args(args)),
         )
     except (OSError, TypeError, ValueError) as exc:
         parser.error(str(exc))
