@@ -5,9 +5,12 @@ import copy
 from dataclasses import dataclass
 
 from pyscf_agent.application.calculation_service import CalculationApplicationService
+from pyscf_agent.registry.solvers import solver_policy
 from pyscf_agent.serialization import canonical_json, same_json
 
-from .normalization import canonical_task_input
+from .normalization import (
+    CAS_METHODS, active_space_solver_contract_from_request, canonical_task_input, request_method_name,
+)
 
 
 # These fields belong to the Study's ActiveSpaceAudit review contract, not
@@ -26,21 +29,17 @@ def molecular_execution_request(request):
 
 
 def _molecular_payload(payload):
-    from .adaptive.active_space_contracts import (
-        CAS_METHODS, active_space_solver_contract_from_request, normalize_active_space_solver_name,
-        request_method_name,
-    )
-
-    # Study-level solver choices belong to the CAS stage. Materialize them
-    # before removing their authoring fields from the executable TaskSpec.
+    # Only a CAS stage consumes the provider. Keep undeclared fields for
+    # strict validation and preserve the original authoring layout on the case.
     is_cas = request_method_name(payload) in CAS_METHODS
-    if is_cas or 'active_space_solver_options' in payload:
+    if is_cas or 'active_space_solver_options' in payload or 'active_space_solver' in payload:
         solver, options = active_space_solver_contract_from_request(payload)
-        if is_cas and 'solver' not in payload and solver:
-            payload['solver'] = {'name': solver, 'options': options}
-    if normalize_active_space_solver_name(payload.get('active_space_solver')):
-        payload.pop('active_space_solver')
-        payload.pop('active_space_solver_options', None)
+        if is_cas and solver:
+            existing = payload.get('solver', {})
+            payload['solver'] = {**existing, 'name': solver, 'options': options}
+        if is_cas or solver_policy(payload.get('active_space_solver')):
+            payload.pop('active_space_solver', None)
+            payload.pop('active_space_solver_options', None)
     active_space = payload.get('active_space')
     if isinstance(active_space, dict):
         for field in ACTIVE_SPACE_REVIEW_FIELDS:

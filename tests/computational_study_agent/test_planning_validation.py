@@ -844,6 +844,30 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
         self.assertEqual(dmrg.input_resolutions, [{
             'field': 'active_space_solver', 'supplied': 'block2', 'resolved': 'block2_dmrg', 'case_ids': ['case-0001'],
         }])
+        # All provider spellings must agree before routing, costing and validation.
+        providers = [
+            {'solver': 'fci'},
+            {'solver': 'block2'},
+            {'active_space_solver': 'block2', 'solver': {'options': {}}},
+            {'active_space_solver': 'dmrg', 'solver': {'options': {'sweeps': 8}}},
+        ]
+        scan = build_study_plan({
+            **base_spec, 'base_task': flat, 'observables': ['energy', 'entanglement_diagnostics'],
+            'case_design': {'mode': 'cases', 'cases': [{'request_updates': item} for item in providers]},
+        })
+        self.assertFalse(validate_study_plan(scan))
+        for index, case in enumerate(scan.cases):
+            task = case.prepared_task['task_spec']
+            self.assertEqual(task['solver']['name'], 'block2_dmrg' if index else 'fci')
+            self.assertEqual('entanglement_diagnostics' in task['analysis']['outputs'], bool(index))
+        self.assertEqual(scan.cases[-1].prepared_task['task_spec']['solver']['options']['sweeps'], 8)
+        for conflict in (
+            {'solver': 'fci'},
+            {'solver': {'options': {'sweeps': 8}}, 'active_space_solver_options': {'sweeps': 12}},
+        ):
+            task = dict(flat, active_space_solver='block2', **conflict)
+            issues = validate_study_workflow({**base_spec, 'base_task': task})
+            self.assertIn('Conflicting active-space solver', issues[0].message)
         flat.update(active_space_solver='block2', active_space_solver_options=[])
         issues = validate_study_workflow({**base_spec, 'base_task': flat})
         self.assertEqual([issue.code for issue in issues], ['invalid_task_input'])

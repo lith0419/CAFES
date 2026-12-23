@@ -15,7 +15,6 @@ from pyscf_agent.backend.model_hamiltonian.lattice_resize import SIZE_AXES, resi
 from pyscf_agent.backend.model_hamiltonian.operations import set_model_parameter
 from pyscf_agent.registry import default_registry as default_platform_capability_registry
 from pyscf_agent.registry.platform import task_input_fields
-from pyscf_agent.registry.solvers import solver_policy
 from pyscf_agent.workflow_modules import compile_study_workflow
 from pyscf_agent.workflow_gates import compile_study_gates
 
@@ -28,6 +27,8 @@ from .costing import ensure_plan_cost_estimate, normalize_resource_policy
 from .gates.runtime import validate_study_gate_runtime
 from .module_runtime import validate_study_module_runtime
 from .normalization import (
+    CAS_METHODS,
+    active_space_solver_contract_from_request,
     merge_task_inputs,
     canonical_task_input,
     model_solver_input,
@@ -83,11 +84,13 @@ def _include_molecular_outputs(inputs: Dict[str, Any], required: List[str]) -> N
 def _molecular_solver(inputs: Dict[str, Any]) -> str:
     """Name the solver behind a case: its method, or the active-space solver of a CAS method."""
     method = inputs['method']['name']
-    if method not in ('casci', 'casscf'):
+    if method not in CAS_METHODS:
         return method
-    name = solver_contract(inputs.get('solver'))[0]
-    policy = solver_policy(name or 'fci')
-    return policy.name if policy else name
+    try:
+        name, _ = active_space_solver_contract_from_request(inputs)
+    except ValueError:
+        return ''  # Per-case validation reports the invalid contract with its input path.
+    return name or 'fci'
 
 
 def _required_molecular_outputs(observables: List[Any], solvers: List[str]) -> List[List[str]]:
@@ -391,7 +394,7 @@ def _record_input_names(resolutions, case_id, inputs, layers, variables):
     if resolutions is None:
         return
     paths = ['method.name', 'solver.name', 'active_space.target_method', 'active_space.target_solver']
-    if 'solver' not in inputs and inputs.get('method', {}).get('name') in ('casci', 'casscf'):
+    if not solver_contract(inputs.get('solver'))[0] and inputs.get('method', {}).get('name') in CAS_METHODS:
         paths.append('active_space_solver')
     for path in paths:
         section, _, field = path.partition('.')

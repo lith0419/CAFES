@@ -9,10 +9,9 @@ from pyscf_agent.providers.block2.config import normalized_block2_provider_optio
 from pyscf_agent.registry.platform import unsupported_active_space_solver_message
 from pyscf_agent.registry.solvers import solver_policy
 
-from ..normalization import project_task_input
-
-
-CAS_METHODS = ('casci', 'casscf')
+from ..normalization import (
+    CAS_METHODS, active_space_solver_contract_from_request, project_task_input, request_method_name,
+)
 
 
 def routed_request(inputs: Dict[str, Any], original: Dict[str, Any], *, recovery: bool = False) -> Dict[str, Any]:
@@ -29,90 +28,33 @@ def routed_request(inputs: Dict[str, Any], original: Dict[str, Any], *, recovery
     return project_task_input(inputs, original, layout)
 
 
-def request_method_name(request: Dict[str, Any]) -> str:
-    method = request.get('method')
-    return str((method.get('name') if isinstance(method, dict) else method) or '').strip().lower()
-
-
 def normalize_active_space_solver_name(value: Any) -> Optional[str]:
     policy = solver_policy(value)
     return policy.name if policy else None
 
 
-def _solver_options(value: Any, field: str) -> Dict[str, Any]:
-    if not isinstance(value, dict):
-        raise ValueError(f'{field} must be an object.')
-    return copy.deepcopy(value)
-
-
-def validate_adaptive_solver(request: Dict[str, Any]) -> None:
-    """Validate declared CAS solver intent without requiring an already selected active space."""
-    solver = request.get('solver')
-    active = request.get('active_space')
-    active = active if isinstance(active, dict) else {}
-    for name, options in (
-        (solver.get('name'), solver.get('options')) if isinstance(solver, dict) else (solver, None),
-        (request.get('active_space_solver'), request.get('active_space_solver_options')),
-        (active.get('target_solver'), active.get('target_solver_options')),
-    ):
-        if name is None and options is None:
-            continue
-        if options is not None and not isinstance(options, dict):
-            raise ValueError('Adaptive molecular solver options must be an object.')
-        policy = solver_policy('fci' if name is None else name)
-        if not policy:
-            raise ValueError(unsupported_active_space_solver_message(name))
-        if policy.uses_block2:
-            normalized_block2_provider_options(options, include_defaults=False)
-        elif options:
-            spin = request.get('system', {}).get('spin', 0)
-            normalize_total_spin_options(options, integer(spin, 'spin'))
-            nroots = integer(options.get('nroots', 1), 'solver.options.nroots')
-            if nroots < 1:
-                raise ValueError('solver.options.nroots must be a positive integer.')
-            if options.get('state_average_weights') is not None:
-                weights = finite_float_list(options['state_average_weights'], 'solver.options.state_average_weights')
-                if nroots < 2 or len(weights) != nroots or min(weights) < 0 or abs(sum(weights) - 1.0) > 1e-8:
-                    raise ValueError('state_average_weights require multiple roots and one nonnegative '
-                                     'weight per root, summing to one.')
-
-
-def active_space_solver_contract_from_request(
-    request: Dict[str, Any],
-) -> tuple[Optional[str], Dict[str, Any]]:
-    """Read an explicit CAS solver without replacing scientific intent."""
-
-    if not isinstance(request, dict):
-        return None, {}
-    method = request_method_name(request)
-    configured_options = _solver_options(
-        request.get('active_space_solver_options', {}), 'active_space_solver_options',
-    )
-    solver = request.get('solver')
-    solver_options: Dict[str, Any] = {}
-    if isinstance(solver, dict):
-        solver_name = normalize_active_space_solver_name(solver.get('name'))
-        solver_options = _solver_options(solver.get('options', {}), 'solver.options')
-        if not solver.get('name') and solver_options:
-            solver_name = 'fci'
-    else:
-        solver_name = normalize_active_space_solver_name(solver)
-    if method in CAS_METHODS and solver_name:
-        return solver_name, solver_options
-
-    configured = normalize_active_space_solver_name(request.get('active_space_solver'))
-    if configured:
-        return configured, configured_options
-
-    active_space = request.get('active_space')
-    active_space = active_space if isinstance(active_space, dict) else {}
-    target_solver = normalize_active_space_solver_name(active_space.get('target_solver'))
-    if target_solver:
-        return (
-            target_solver,
-            _solver_options(active_space.get('target_solver_options', {}), 'active_space.target_solver_options'),
-        )
-    return None, {}
+def validate_adaptive_solver(request: Dict[str, Any]) -> tuple[Optional[str], Dict[str, Any]]:
+    """Validate the combined options against the intended provider before probing."""
+    name, options = active_space_solver_contract_from_request(request, adaptive=True)
+    if name is None:
+        return name, options
+    policy = solver_policy(name)
+    if not policy:
+        raise ValueError(unsupported_active_space_solver_message(name))
+    if policy.uses_block2:
+        normalized_block2_provider_options(options, include_defaults=False)
+    elif options:
+        spin = request.get('system', {}).get('spin', 0)
+        normalize_total_spin_options(options, integer(spin, 'spin'))
+        nroots = integer(options.get('nroots', 1), 'solver.options.nroots')
+        if nroots < 1:
+            raise ValueError('solver.options.nroots must be a positive integer.')
+        if options.get('state_average_weights') is not None:
+            weights = finite_float_list(options['state_average_weights'], 'solver.options.state_average_weights')
+            if nroots < 2 or len(weights) != nroots or min(weights) < 0 or abs(sum(weights) - 1.0) > 1e-8:
+                raise ValueError('state_average_weights require multiple roots and one nonnegative '
+                                 'weight per root, summing to one.')
+    return name, options
 
 
 def structured_results_from_case_report(case_report: Dict[str, Any]) -> Dict[str, Any]:
