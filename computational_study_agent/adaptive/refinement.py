@@ -669,16 +669,13 @@ def _unify_active_space_review_cases(
     requests = [case.inputs for case in review_cases]
     assign_molecular_outputs(requests, observables)
     for case, request in zip(review_cases, requests):
-        case.inputs = request
         decision = decisions_by_id.get(case.case_id, {})
         contract = decision.get('active_space_contract')
-        if not isinstance(contract, dict):
-            continue
-        active_space = copy.deepcopy(contract)
-        active_space['enabled'] = True
-        active_space['selection_method'] = 'manual'
-        active_space['approved'] = False
-        case.inputs = {**request, 'active_space': active_space}
+        if isinstance(contract, dict):
+            request['active_space'] = {
+                **copy.deepcopy(contract), 'enabled': True, 'selection_method': 'manual', 'approved': False,
+            }
+        case.inputs = request
     return resolved_decisions, policy
 
 

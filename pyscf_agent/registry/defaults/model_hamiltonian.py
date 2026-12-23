@@ -588,6 +588,7 @@ def build_model_hamiltonian_families(
                 metadata={
                     'result_field': 'energy_level_count',
                     'requestable_output': True,
+                    'assistant_ui_output': False,
                     'requires_solver': ['fci'],
                     'result_shape': 'scalar',
                     'unit': 'count',
@@ -604,6 +605,7 @@ def build_model_hamiltonian_families(
                 metadata={
                     'result_field': 'many_body_basis_dimension',
                     'requestable_output': True,
+                    'assistant_ui_output': False,
                     'requires_solver': ['fci'],
                     'result_shape': 'scalar',
                     'unit': 'count',

@@ -79,6 +79,25 @@ which is used for execution; a changed request is prepared again. An invalid
 input gives a blocked TaskReport with `rejected_input`. Preparation neither
 approves a review nor guarantees convergence.
 
+## Comparing methods and solvers
+
+Use Study `observables` for quantities to compare across cases. For example,
+a molecular scan over `["hf", "fci"]` with `["energy", "excited_states"]`
+reports both energies and requests excited states only from FCI. The HF row
+explains why that cell is empty. An explicit task output still has to be
+valid for the case that requests it.
+
+- The initial adaptive probe computes its own diagnostics. The selected
+  method determines which outputs the refined case can compute.
+- Requesting `excited_states` implies at least two roots. To request more,
+  set `solver.options.nroots`. The cost preview accounts for the root count.
+- For CASCI and CASSCF, `solver: "block2"` and
+  `active_space_solver: "block2"` select the same provider. An options-only
+  solver object preserves that selection. Conflicting choices fail validation.
+- For model FCI and DMRG, the auxiliary HF solution supplies a reference
+  energy for comparison. Check its reference type and convergence separately
+  from the convergence of the correlated calculation.
+
 ## Limits
 
 The old plan and run HTTP endpoints remain for existing clients but are no

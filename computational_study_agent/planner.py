@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import itertools
 import math
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from typing import Any, Dict, Iterable, List
 
 from pyscf_agent.contracts import DEFAULT_ANALYSIS, MethodSpec, SolverSpec, TaskSpec
@@ -557,6 +557,19 @@ def _model_solver_contract(value: Any) -> tuple[str, Dict[str, Any]]:
     return solver_contract(value)
 
 
+@dataclass(frozen=True)
+class _ModelCase:
+    """Resolved Hamiltonian and authoring context, before cross-case output selection."""
+
+    item: Dict[str, Any]
+    model: Dict[str, Any]
+    options: Dict[str, Any]
+    source_solver: Any
+    updates: Dict[str, Any]
+    layers: List[Dict[str, Any]]
+    operations: List[Dict[str, Any]]
+
+
 def _model_cases(
     spec: StudySpec,
     registry: StudyCapabilityView,
@@ -648,19 +661,24 @@ def _model_cases(
             lengths = model_spec['primitive_cell']['repetitions']
             if len(shape) != 2 or any(n <= 0 or length % n for length, n in zip(lengths, shape)):
                 raise ValueError('Lx/Ly must be divisible by the fixed DMET impurity_shape; partial fragments are not allowed in size scans')
-        prepared.append((case_item, model_spec, solver_options, source_solver, updates, layers, operations))
+        prepared.append(_ModelCase(
+            item=case_item, model=model_spec, options=solver_options, source_solver=source_solver,
+            updates=updates, layers=layers, operations=operations,
+        ))
 
     # Resolve the whole scan before deciding if an observable is impossible.
-    solvers = [item[1]['solver'] for item in prepared]
+    solvers = [case.model['solver'] for case in prepared]
     observables = [registry.model_observable_output(value) or value for value in spec.observables or ['energy']]
     required = _required_outputs('model_hamiltonian', solvers, observables, registry)
     cases = []
-    for index, (case_item, model_spec, solver_options, source_solver, updates, layers, operations) in enumerate(prepared, 1):
-        solver = model_spec['solver']
-        variables = case_item.get('variables') or {}
-        outputs = required[index - 1]
-        if solver != 'kuhf' and 'strong_correlation_diagnostics' not in outputs:
-            outputs.append('strong_correlation_diagnostics')
+    diagnostics = registry.platform_registry.observable(
+        'strong_correlation_diagnostics', namespace='model_hamiltonian.observable',
+    )
+    for index, (case, outputs) in enumerate(zip(prepared, required), 1):
+        solver = case.model['solver']
+        variables = case.item.get('variables') or {}
+        if diagnostics and diagnostics.supports_solver(solver) and diagnostics.id not in outputs:
+            outputs.append(diagnostics.id)
         base = _model_base_task(spec, outputs or ['energy'])
         # Once the case changes its solver, a matching base method is an
         # overridden shorthand. Keep independent fields such as restricted.
@@ -669,24 +687,24 @@ def _model_cases(
                 base['method'].pop('name')
         if spec.workflow:
             base['workflow'] = spec.workflow
-        inputs = _merge_model_inputs(base, updates)
+        inputs = _merge_model_inputs(base, case.updates)
         if 'task_type' in inputs and normalize_system_type(inputs['task_type']) != 'model_hamiltonian':
             raise ValueError('task_type must be model_hamiltonian for a model Study')
         inputs['task_type'] = 'model_hamiltonian'
-        inputs['model_hamiltonian'] = {'spec': model_spec}
+        inputs['model_hamiltonian'] = {'spec': case.model}
         inputs['solver'] = {'name': solver}
-        if solver_options:
-            inputs['solver']['options'] = solver_options
+        if case.options:
+            inputs['solver']['options'] = case.options
         case_id = 'case-{0:04d}'.format(index)
-        _record_input_names(resolutions, case_id, inputs, [{'solver': source_solver}, *layers], variables)
+        _record_input_names(resolutions, case_id, inputs, [{'solver': case.source_solver}, *case.layers], variables)
         cases.append(StudyCase.from_inputs(
             case_id=case_id,
-            label=_case_design_label(case_item),
+            label=_case_design_label(case.item),
             inputs=inputs,
-            request=project_task_input(inputs, spec.base_task, {'analysis': base['analysis']}, *layers, {'solver': solver}),
+            request=project_task_input(inputs, spec.base_task, {'analysis': base['analysis']}, *case.layers, {'solver': solver}),
             variables=copy.deepcopy(variables),
-            operations=copy.deepcopy(operations),
-            model_spec=model_spec,
+            operations=copy.deepcopy(case.operations),
+            model_spec=case.model,
         ))
     _check_grid_bindings(
         spec.case_design, grid_bindings,

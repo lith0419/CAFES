@@ -132,6 +132,15 @@ class StudyViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row['method'], row['basis'], row['energy']), ('casci', 'cc-pvdz', -1.0))
         self.assertEqual(row['active_space'], {'nelecas': 2, 'ncas': 2})
         self.assertIs(row['converged'], False)
+        # Legacy measurements survive even if the report predates explicit solver names.
+        legacy = {'execution_status': 'succeeded', 'compact_results': {
+            'task_type': 'molecular', 'method': 'casci', 'state_energies': [-1.0, 0.0],
+            'excitation_energies': [0.0, 1.0],
+        }}
+        comparison = case_summary(StudyCase.from_dict({'case_id': 'legacy', 'request': {'method': 'casci'}}),
+                                  legacy, ['excited_states'], self.root)
+        self.assertEqual(comparison['excited_states']['state_energies'], [-1.0, 0.0])
+        self.assertNotIn('missing_observables', comparison)
         # Old task dumps included an unused FCI placeholder even for HF and CCSD.
         for method in ('hf', 'ccsd'):
             task = {'task_spec': {'method': {'name': method}, 'solver': {'name': 'fci'},
