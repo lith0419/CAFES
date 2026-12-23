@@ -569,13 +569,16 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
 
         model = {'system_type': 'model_hamiltonian', 'base_model_spec': hubbard_dimer_spec(),
                  'sweep': {'solver': ['mp2', 'fci']},
-                 'observables': [*mixed['observables'], 'reference_energy']}
+                 'observables': [*mixed['observables'], 'reference_energy', 'energy_level_count']}
         plan = build_study_plan(model)
         self.assertFalse(validate_study_plan(plan))
         for index, case in enumerate(plan.cases):
             outputs = case.prepared_task['task_spec']['analysis']['outputs']
             self.assertNotIn('reference_energy', outputs)
             self.assertEqual('excited_states' in outputs, bool(index))
+            self.assertEqual('energy_level_count' in outputs, bool(index))
+        impossible = build_study_plan({**model, 'observables': ['energy', 'entanglement_diagnostics']})
+        self.assertIn('unsupported_model_solver_output', {issue.code for issue in validate_study_plan(impossible)})
         with tempfile.TemporaryDirectory() as tmpdir:
             mp2, row = run_study(plan, work_dir=tmpdir).comparison_table
         self.assertIn('Not applicable', mp2['missing_observables']['excited_states'])

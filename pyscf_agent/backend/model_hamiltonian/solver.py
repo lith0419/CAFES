@@ -237,6 +237,9 @@ def _normalize_model_outputs(outputs: Any = None) -> List[str]:
 def _model_root_count(solver_name: str, outputs: List[str], solver_options: Any = None) -> int:
     options = solver_options if isinstance(solver_options, dict) else {}
     minimum_roots = minimum_output_roots('model_hamiltonian', outputs)
+    if solver_name == 'block2_dmrg' and 'gap' in outputs:
+        # DMRG estimates a gap from targeted roots. FCI uses the dense spectrum.
+        minimum_roots = max(minimum_roots, 2)
     raw_nroots = options.get('nroots')
     if raw_nroots is None:
         raw_nroots = minimum_roots
@@ -255,7 +258,7 @@ def _model_root_count(solver_name: str, outputs: List[str], solver_options: Any 
             'Low-lying roots are supported only by FCI and block2 DMRG model solvers.'
         )
     if nroots < minimum_roots:
-        raise ValueError('Request at least two roots for excited_states or omit solver.options.nroots.')
+        raise ValueError('Request at least two roots for the selected outputs or omit solver.options.nroots.')
     return nroots
 
 

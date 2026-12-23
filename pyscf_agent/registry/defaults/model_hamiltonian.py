@@ -588,6 +588,7 @@ def build_model_hamiltonian_families(
                 metadata={
                     'result_field': 'energy_level_count',
                     'requestable_output': True,
+                    'requires_solver': ['fci'],
                     'result_shape': 'scalar',
                     'unit': 'count',
                     'artifact_kinds': [
@@ -600,8 +601,13 @@ def build_model_hamiltonian_families(
                 'many_body_basis_dimension',
                 'Many-body basis dimension',
                 'model_hamiltonian.observable',
-                metadata={'result_field': 'many_body_basis_dimension', 'requestable_output': True,
-                          'result_shape': 'scalar', 'unit': 'count'},
+                metadata={
+                    'result_field': 'many_body_basis_dimension',
+                    'requestable_output': True,
+                    'requires_solver': ['fci'],
+                    'result_shape': 'scalar',
+                    'unit': 'count',
+                },
             ),
             _capability(
                 'strong_correlation_diagnostics',

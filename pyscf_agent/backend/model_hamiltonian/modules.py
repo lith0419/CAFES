@@ -20,6 +20,22 @@ def run_model_correlation_diagnostics(
     results = state.get('_module_results')
     context = get_runtime_context(state.get('module_context_ref'))
     if not isinstance(results, dict) or not isinstance(context, dict):
+        # The solver deferred this output to the worker. A lost worker context
+        # must leave an explicit gap in both saved and compact results.
+        output = 'strong_correlation_diagnostics'
+        payload = results if isinstance(results, dict) else state.get('structured_results') or {}
+        analysis = (state.get('task_spec') or {}).get('analysis') or {}
+        requested = payload.get('requested_outputs') or analysis.get('outputs') or []
+        if output in requested and not payload.get(output) and payload.get('task_type') == 'model_hamiltonian':
+            missing = payload.setdefault('missing_requested_outputs', [])
+            if output not in missing:
+                missing.append(output)
+                reason = 'Strong-correlation diagnostics require the original solver context.'
+                payload['missing_outputs_reason'] = ' '.join(filter(None, [payload.get('missing_outputs_reason'), reason]))
+            if isinstance(results, dict):
+                state['_module_results'] = refresh_model_module_artifacts(state, payload)
+            else:
+                state['compact_results'] = copy.deepcopy(payload)
         observation = record_module_observation(
             state,
             invocation,

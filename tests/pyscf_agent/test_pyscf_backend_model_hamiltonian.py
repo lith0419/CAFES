@@ -459,6 +459,13 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
                 if item.get('status') == 'completed'
             }
             self.assertIn('model.correlation_diagnostics', completed_modules)
+            with mock.patch('pyscf_agent.backend.model_hamiltonian.modules.get_runtime_context', return_value=None):
+                skipped = run_workflow_sequential(
+                    default_state(request, channel='test', work_dir=tmpdir, run_id='model-without-context')
+                )['task_report']
+            self.assertEqual(skipped['structured_results']['missing_requested_outputs'],
+                             ['strong_correlation_diagnostics'])
+            self.assertIn('solver context', skipped['structured_results']['missing_outputs_reason'])
             for artifact in report['artifacts']:
                 self.assertTrue({'kind', 'path', 'size_bytes', 'mime_type', 'description'} <= set(artifact))
                 self.assertNotIn('sha256', artifact)
@@ -680,6 +687,9 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
                 _model_root_count('dmet', ['energy'], {'nroots': count})
 
     def test_model_fci_returns_default_and_explicit_targeted_roots(self):
+        self.assertEqual(_model_root_count('fci', ['gap'], {'nroots': 1}), 1)
+        with self.assertRaisesRegex(ValueError, 'at least two roots'):
+            _model_root_count('block2_dmrg', ['gap'], {'nroots': 1})
         for count, extra, options in ((2, [], {}), (3, ['symmetry_analysis'], {'nroots': 3})):
             with self.subTest(options=options):
                 result = run_model_hamiltonian_solver(

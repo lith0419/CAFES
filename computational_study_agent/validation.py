@@ -357,15 +357,28 @@ def validate_study_spec(spec: Any, registry: StudyCapabilityView = None) -> List
     return issues
 
 
-def _model_task_issues(case, errors, path, registry, dmet_issue_cases):
+def _model_task_issues(case, resolved, path, registry, dmet_issue_cases):
     """Keep Study error paths and group identical provider failures across a scan."""
     issues = []
-    inputs = case.inputs
+    errors = resolved.errors
+    inputs = resolved.task_spec if not errors and resolved.task_spec else case.inputs
     raw_solver = inputs.get('solver', {}).get('name') or 'fci'
     solver = registry.canonical_model_solver(raw_solver)
     if not solver:
         issues.append(_issue('error', 'unsupported_model_solver',
                              registry.unsupported_solver_message(raw_solver), path + '.solver'))
+    elif not errors:
+        # A comparison can include inapplicable cells. A concrete case must
+        # still be able to compute every output routed to its solver.
+        for output in (inputs.get('analysis') or {}).get('outputs') or []:
+            item = registry.platform_registry.observable(output, namespace='model_hamiltonian.observable')
+            if item and item.requestable_output and not item.supports_solver(solver):
+                allowed = ', '.join(item.requires_solvers)
+                issues.append(_issue(
+                    'error', 'unsupported_model_solver_output',
+                    f'{output} is unavailable for {solver}. Supported model solvers: {allowed}.',
+                    path + '.analysis.outputs',
+                ))
     for error in errors:
         code, message = error['code'], error['message']
         if code in ('invalid_dmet_model_request', 'unsupported_model_dmet_provider'):
@@ -468,7 +481,7 @@ def validate_study_plan(
             ) if issue.code not in reported)
         elif system_type == 'model_hamiltonian':
             issues.extend(_model_task_issues(
-                case, task_errors, path + '.request', capability_registry, dmet_issue_cases,
+                case, resolved, path + '.request', capability_registry, dmet_issue_cases,
             ))
             if task_errors:
                 continue
