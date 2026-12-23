@@ -539,7 +539,8 @@ def block2_options_for_outputs(options: Any, outputs: Any) -> Dict[str, Any]:
     if 'symmetry_analysis' in requested:
         payload.setdefault('compute_symmetry_analysis', True)
     if requested.intersection({'excited_states', 'gap'}):
-        payload.setdefault('nroots', 2)
+        if payload.get('nroots') is None:
+            payload['nroots'] = 2
         # State energies are root-resolved; RDM-based diagnostics remain
         # explicitly ground-state quantities.
         payload.setdefault('rdm1_root_scope', 'ground_state')

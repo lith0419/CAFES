@@ -568,9 +568,17 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
         self.assertTrue(has_errors(validate_study_plan(build_study_plan({**mixed, 'sweep': {'method': ['hf', 'mp2']}}))))
 
         model = {'system_type': 'model_hamiltonian', 'base_model_spec': hubbard_dimer_spec(),
-                 'base_task': {'solver': 'fci'}, 'observables': mixed['observables']}
+                 'sweep': {'solver': ['mp2', 'fci']},
+                 'observables': [*mixed['observables'], 'reference_energy']}
+        plan = build_study_plan(model)
+        self.assertFalse(validate_study_plan(plan))
+        for index, case in enumerate(plan.cases):
+            outputs = case.prepared_task['task_spec']['analysis']['outputs']
+            self.assertNotIn('reference_energy', outputs)
+            self.assertEqual('excited_states' in outputs, bool(index))
         with tempfile.TemporaryDirectory() as tmpdir:
-            row = run_study(model, work_dir=tmpdir).comparison_table[0]
+            mp2, row = run_study(plan, work_dir=tmpdir).comparison_table
+        self.assertIn('Not applicable', mp2['missing_observables']['excited_states'])
         self.assertEqual(len(row['excited_states']['state_energies']), 2)
         self.assertIn('first_excitation_energy', row)
         self.assertTrue(row['reference_converged'])

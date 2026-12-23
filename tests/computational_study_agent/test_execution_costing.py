@@ -17,7 +17,7 @@ from computational_study_agent.costing import (
     require_plan_cost_approval,
 )
 from computational_study_agent.validation import validate_study_plan
-from tests.computational_study_agent.support import StudyAgentTestCase
+from tests.computational_study_agent.support import StudyAgentTestCase, hubbard_dimer_spec
 
 
 class StudyExecutionAndCostingTests(StudyAgentTestCase):
@@ -38,6 +38,42 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
                 plan.cost_estimate['approved'] = 'false'
                 with self.assertRaises(CostApprovalRequired):
                     require_plan_cost_approval(plan)
+
+    def test_targeted_roots_share_cost_and_approval_across_input_forms(self):
+        molecule = {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g'}
+        cas = {**molecule, 'active_space': {'enabled': True, 'ncas': 2, 'nelecas': 2, 'approved': True}}
+        model = {'model_hamiltonian': {'spec': hubbard_dimer_spec()}}
+        for domain, base, solver in (
+            ('molecular', {**molecule, 'method': 'fci'}, 'fci'),
+            ('molecular', {**cas, 'method': 'casscf'}, 'fci'),
+            ('molecular', {**cas, 'method': 'casci'}, 'block2_dmrg'),
+            ('model_hamiltonian', {**model, 'method': 'fci'}, None),
+            ('model_hamiltonian', model, 'block2_dmrg'),
+        ):
+            with self.subTest(domain=domain, method=base.get('method'), solver=solver):
+                options = {}
+                request = {**base, 'task_type': domain, 'solver': {'options': options}}
+                if solver:
+                    request['solver']['name'] = solver
+                plan = StudyPlan(
+                    study_id='roots', name='roots', objective='compare root budgets', system_type=domain,
+                    cases=[StudyCase(case_id='point', label='point', request=request)], observables=['energy'],
+                    resource_policy={'review_work_estimates': True, 'total_work_review_threshold': 1},
+                )
+                ground = ensure_plan_cost_estimate(plan)['cases'][0]
+                self.assertEqual(ground['nroots'], 1)
+                approve_plan_cost(plan, require_preview_match=True)
+                request['outputs'] = ['energy', 'excited_states']
+                inferred = ensure_plan_cost_estimate(plan)
+                self.assertEqual(inferred['cases'][0]['nroots'], 2)
+                self.assertEqual(inferred['totals']['work_units'], 2 * ground['work_units'])
+                self.assertFalse(inferred['can_execute'])
+                self.assertNotIn('nroots', options)
+                approve_plan_cost(plan, require_preview_match=True)
+                options['nroots'] = 2
+                self.assertTrue(ensure_plan_cost_estimate(plan)['approved'])
+                options['nroots'] = 3
+                self.assertFalse(ensure_plan_cost_estimate(plan)['approved'])
 
     def test_block2_active_space_cost_uses_tensor_network_proxy(self):
         case = StudyCase(
@@ -129,6 +165,8 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
         self.assertEqual(item['dimension_source'], 'dmet_fragment_plus_bath_upper_bound')
         self.assertEqual(item['bond_dimension'], 200)
         self.assertGreater(item['memory_mb'], 0)
+        case.request['outputs'] = ['energy', 'gap']
+        self.assertEqual(estimate_plan_cost([case], 'model_hamiltonian')['cases'][0], item)
 
     def test_slurm_memory_limit_is_a_hard_gate(self):
         case = StudyCase(
@@ -397,6 +435,12 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
         self.assertTrue(supported_cost['full_diagonalization_supported'])
         self.assertGreater(supported_cost['memory_mb'], 512)
         self.assertTrue(supported_estimate['approval_required'])
+
+        supported_case.request['analysis']['outputs'].append('excited_states')
+        multi = estimate_plan_cost([supported_case], 'model_hamiltonian')['cases'][0]
+        self.assertEqual(multi['nroots'], 2)
+        self.assertEqual(multi['work_units'] - supported_cost['work_units'], supported_cost['determinant_count'])
+        self.assertEqual(multi['dense_matrix_memory_mb'], supported_cost['dense_matrix_memory_mb'])
 
         supported_case.request.update(analysis={'outputs': ['energy']}, outputs='gap')
         supported_case.request.pop('solver')

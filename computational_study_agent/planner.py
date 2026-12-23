@@ -93,20 +93,19 @@ def _molecular_solver(inputs: Dict[str, Any]) -> str:
     return name or 'fci'
 
 
-def assign_molecular_outputs(
-    requests: List[Dict[str, Any]], observables: List[str],
-    registry: StudyCapabilityView | None = None, *, partial: bool = False,
-) -> None:
+def _required_outputs(
+    domain: str, solvers: List[str], observables: List[str],
+    registry: StudyCapabilityView, *, partial: bool = False,
+) -> List[List[str]]:
     """Route task outputs after method selection, keeping display-only fields in the Study.
 
     A complete scan must surface requests unsupported by every case. A recovery
     subset can omit a quantity supplied by another case in the original scan.
     """
-    catalog = (registry or default_study_capabilities()).platform_registry
-    solvers = [_molecular_solver(request) for request in requests]
-    required: List[List[str]] = [[] for _ in requests]
+    catalog = registry.platform_registry
+    required: List[List[str]] = [[] for _ in solvers]
     for name in observables:
-        item = catalog.observable(name, namespace='molecular.observable')
+        item = catalog.observable(name, namespace=f'{domain}.observable')
         if not item or not item.planner_allowed or not item.requestable_output:
             continue
         supported = [item.supports_solver(solver) for solver in solvers]
@@ -114,11 +113,22 @@ def assign_molecular_outputs(
         for outputs, include in zip(required, supported):
             if include or require_validation:
                 outputs.append(item.id)
+    return required
+
+
+def assign_molecular_outputs(
+    requests: List[Dict[str, Any]], observables: List[str],
+    registry: StudyCapabilityView | None = None, *, partial: bool = False,
+) -> None:
+    required = _required_outputs(
+        'molecular', [_molecular_solver(request) for request in requests], observables,
+        registry or default_study_capabilities(), partial=partial,
+    )
     for request, outputs in zip(requests, required):
         _include_molecular_outputs(request, outputs)
 
 
-def _model_base_task(spec: StudySpec, solver: str, registry: StudyCapabilityView) -> Dict[str, Any]:
+def _model_base_task(spec: StudySpec, required: List[str]) -> Dict[str, Any]:
     """Base outputs may extend the Study diagnostics. Case overrides still apply last."""
     task = _merge_model_inputs(spec.base_task)
     analysis = task.setdefault('analysis', {})
@@ -129,10 +139,6 @@ def _model_base_task(spec: StudySpec, solver: str, registry: StudyCapabilityView
         extra = [extra]
     if not isinstance(extra, (list, tuple)) or not all(isinstance(item, str) for item in extra):
         return task
-    required = (
-        [registry.model_observable_output(value) or value for value in spec.observables or ['energy']]
-        if solver == 'kuhf' else _model_study_observables(spec.observables, registry)
-    )
     analysis['outputs'] = list(dict.fromkeys([*required, *extra]))
     return task
 
@@ -570,7 +576,7 @@ def _model_cases(
     default_solver = registry.canonical_model_solver(default_solver_name) or default_solver_name
     if not default_solver_options and default_solver == base_model_solver:
         default_solver_options = base_model_solver_options
-    cases = []
+    prepared = []
     is_grid = bool(spec.case_design) and _case_design_mode(spec.case_design) == 'grid'
     grid_bindings = set(SIZE_AXES)
     if spec.case_design:
@@ -642,7 +648,20 @@ def _model_cases(
             lengths = model_spec['primitive_cell']['repetitions']
             if len(shape) != 2 or any(n <= 0 or length % n for length, n in zip(lengths, shape)):
                 raise ValueError('Lx/Ly must be divisible by the fixed DMET impurity_shape; partial fragments are not allowed in size scans')
-        base = _model_base_task(spec, solver, registry)
+        prepared.append((case_item, model_spec, solver_options, source_solver, updates, layers, operations))
+
+    # Resolve the whole scan before deciding if an observable is impossible.
+    solvers = [item[1]['solver'] for item in prepared]
+    observables = [registry.model_observable_output(value) or value for value in spec.observables or ['energy']]
+    required = _required_outputs('model_hamiltonian', solvers, observables, registry)
+    cases = []
+    for index, (case_item, model_spec, solver_options, source_solver, updates, layers, operations) in enumerate(prepared, 1):
+        solver = model_spec['solver']
+        variables = case_item.get('variables') or {}
+        outputs = required[index - 1]
+        if solver != 'kuhf' and 'strong_correlation_diagnostics' not in outputs:
+            outputs.append('strong_correlation_diagnostics')
+        base = _model_base_task(spec, outputs or ['energy'])
         # Once the case changes its solver, a matching base method is an
         # overridden shorthand. Keep independent fields such as restricted.
         if solver != default_solver and isinstance(base.get('method'), dict):

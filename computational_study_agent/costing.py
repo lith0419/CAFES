@@ -7,6 +7,7 @@ import math
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from pyscf_agent.registry import default_registry as default_platform_capability_registry
+from pyscf_agent.registry.platform import minimum_output_roots
 from pyscf_agent.registry.solvers import solver_policy
 from pyscf_agent.backend.model_hamiltonian.fci_observables import full_diagonalization_resource_estimate
 from pyscf_agent.backend.parsing import spec_builder, task_spec_from_partial
@@ -14,7 +15,7 @@ from pyscf_agent.backend.system_input import resolve_system_input, validate_atom
 from pyscf_agent.contracts import SystemSpec, task_spec_to_dict
 from pyscf_agent.input_validation import boolean
 
-from .normalization import canonical_task_input, normalize_system_type
+from .normalization import CAS_METHODS, canonical_task_input, normalize_system_type
 from .task_input import cached_task_spec, molecular_execution_request
 
 
@@ -377,7 +378,7 @@ def _dmet_block2_dimensions(
     }, fragment_norb
 
 
-def _model_analysis_outputs(request: Dict[str, Any]) -> List[str]:
+def _analysis_outputs(request: Dict[str, Any]) -> List[str]:
     analysis = request.get('analysis') if isinstance(request.get('analysis'), dict) else {}
     outputs = analysis.get('outputs')
     if isinstance(outputs, str):
@@ -387,10 +388,25 @@ def _model_analysis_outputs(request: Dict[str, Any]) -> List[str]:
     return [str(item).strip().lower() for item in outputs if str(item).strip()]
 
 
-def _requires_full_fci_diagonalization(request: Dict[str, Any], system_type: str, method: str) -> bool:
+def _ci_root_count(request: Dict[str, Any], system_type: str, outputs: List[str]) -> Optional[int]:
+    minimum = minimum_output_roots(system_type, outputs)
+    raw = _solver_options(request).get('nroots')
+    if raw is None:
+        return minimum
+    # Drafts are costed before per-case validation. Do not allocate root
+    # weights or assume a single root when the explicit count is invalid.
+    try:
+        count = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if isinstance(raw, bool) or str(raw).strip() not in (str(count), f'{count}.0'):
+        return None
+    return count if count >= minimum else None
+
+
+def _requires_full_fci_diagonalization(outputs: List[str], system_type: str, method: str) -> bool:
     if system_type != 'model_hamiltonian' or method != 'fci':
         return False
-    outputs = _model_analysis_outputs(request)
     return any(output in outputs for output in (
         'strong_correlation_diagnostics',
         'gap',
@@ -416,7 +432,7 @@ def estimate_case_cost(case: Any, system_type: str) -> Dict[str, Any]:
         # Legacy inline cases may take the solver from the method, the
         # Hamiltonian or the task default. Never load a file during estimation.
         model_input = request.get('model_hamiltonian')
-        if ('solver' not in request and isinstance(model_input, dict)
+        if (not (request.get('solver') or {}).get('name') and isinstance(model_input, dict)
                 and not model_input.get('input_file') and 'model_hamiltonian_input_file' not in request):
             request = spec_builder({'task_spec': request})['task_spec']
         method = _model_method_name(request)
@@ -442,6 +458,7 @@ def estimate_case_cost(case: Any, system_type: str) -> Dict[str, Any]:
             dimensions = molecular_dimensions(request)
         spin = dimensions.get('spin', 0)
     solver = (request.get('solver') or {}).get('name') or ''
+    outputs = _analysis_outputs(request)
     job = _job_name(request)
     norb = dimensions.get('norb')
     nalpha = dimensions.get('nalpha')
@@ -463,9 +480,12 @@ def estimate_case_cost(case: Any, system_type: str) -> Dict[str, Any]:
     block2_options: Optional[Dict[str, Any]] = None
 
     policy = solver_policy(solver, 'model_hamiltonian' if normalized_system == 'model_hamiltonian' else 'molecular')
-    if policy and policy.uses_block2:
-        block2_options = _solver_options(request)
-    elif solver == 'dmet':
+    if policy and policy.uses_block2 and (normalized_system == 'model_hamiltonian' or method in CAS_METHODS):
+        from pyscf_agent.providers.block2.config import block2_options_for_outputs
+
+        # Only the direct solver receives the task's requested outputs.
+        block2_options = block2_options_for_outputs(_solver_options(request), outputs)
+    elif normalized_system == 'model_hamiltonian' and solver == 'dmet':
         dmet_options = _solver_options(request)
         raw_impurity_solver = dmet_options.get('impurity_solver') or 'fci'
         impurity = solver_policy(raw_impurity_solver, 'impurity')
@@ -479,9 +499,10 @@ def estimate_case_cost(case: Any, system_type: str) -> Dict[str, Any]:
             nbeta = dimensions.get('nbeta')
 
     if block2_options is not None:
-        active_norb, active_alpha, active_beta = _active_space_dimensions(request, spin)
-        if active_norb is not None:
-            norb, nalpha, nbeta = active_norb, active_alpha, active_beta
+        if normalized_system == 'molecular':
+            active_norb, active_alpha, active_beta = _active_space_dimensions(request, spin)
+            if active_norb is not None:
+                norb, nalpha, nbeta = active_norb, active_alpha, active_beta
         from pyscf_agent.providers.block2.config import normalize_block2_options
 
         config = normalize_block2_options(block2_options)
@@ -498,8 +519,9 @@ def estimate_case_cost(case: Any, system_type: str) -> Dict[str, Any]:
                 if impurity_solver is not None
                 else 'block2_dmrg_sweep_proxy'
             )
-    elif method in ('fci', 'casci', 'casscf'):
-        if method in ('casci', 'casscf'):
+    elif method == 'fci' or method in CAS_METHODS:
+        nroots = _ci_root_count(request, normalized_system, outputs)
+        if method in CAS_METHODS:
             active_norb, active_alpha, active_beta = _active_space_dimensions(request, spin)
             if active_norb is not None:
                 norb, nalpha, nbeta = active_norb, active_alpha, active_beta
@@ -508,19 +530,21 @@ def estimate_case_cost(case: Any, system_type: str) -> Dict[str, Any]:
             model = 'fci_determinant_space'
         alpha_strings = _comb(norb, nalpha)
         beta_strings = _comb(norb, nbeta)
-        if alpha_strings is not None and beta_strings is not None:
+        if alpha_strings is not None and beta_strings is not None and nroots is not None:
             determinant_count = alpha_strings * beta_strings
             macro_factor = 20 if method == 'casscf' else 1
-            work_units = determinant_count * macro_factor
-            # CI vector plus Davidson/work buffers.  It is intentionally a
-            # lower-bound style estimate, not a precise memory reservation.
-            memory_mb = round(determinant_count * 8 * (6 if method == 'casscf' else 4) / (1024 ** 2), 2)
-            full_diagonalization = _requires_full_fci_diagonalization(request, normalized_system, method)
+            work_units = determinant_count * macro_factor * nroots
+            # One CI vector per targeted state plus the shared work buffers.
+            vectors = nroots + (5 if method == 'casscf' else 3)
+            memory_mb = round(determinant_count * 8 * vectors / (1024 ** 2), 2)
+            full_diagonalization = _requires_full_fci_diagonalization(outputs, normalized_system, method)
             if full_diagonalization:
                 full_diagonalization_details = full_diagonalization_resource_estimate(determinant_count)
                 model = 'fci_full_diagonalization'
-                work_units = full_diagonalization_details['work_units']
-                memory_mb = full_diagonalization_details['working_memory_mb']
+                # Charge the dense diagnostic once, retaining the original
+                # single-root budget and adding only extra solver roots.
+                work_units = full_diagonalization_details['work_units'] + determinant_count * (nroots - 1)
+                memory_mb = max(memory_mb, full_diagonalization_details['working_memory_mb'])
     elif method in ('mp2', 'ccsd', 'ccsd_t'):
         if norb is not None and nalpha is not None and nbeta is not None:
             nocc = max(nalpha, nbeta)
@@ -667,7 +691,8 @@ def estimate_plan_cost(cases: Iterable[Any], system_type: str, resource_policy: 
         'cases': case_estimates,
         'notes': [
             'Estimates are dimension-based planning proxies, not guaranteed wall times.',
-            'FCI/CAS estimates use alpha/beta determinant counts; coupled-cluster estimates use tensor scaling proxies.',
+            'FCI/CAS work scales with targeted roots and alpha/beta determinant counts.',
+            'Coupled-cluster estimates use tensor scaling proxies.',
             'FCI full-spectrum diagnostics use dense exact diagonalization and include a conservative dense working-set estimate.',
             'Work units are reported as relative scaling proxies and are not an approval gate unless explicitly enabled.',
         ],

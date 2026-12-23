@@ -738,15 +738,19 @@ def _compiled_numerical_modules(state: Dict[str, Any], task_type: str) -> Tuple[
     return tuple(sorted(selected.intersection(supported)))
 
 
-def _dmrg_convergence_details(results: Dict[str, Any]) -> Dict[str, Any]:
-    dmrg_result = results.get('dmrg_result')
-    if not isinstance(dmrg_result, dict):
-        cas_result = results.get('cas_result')
-        dmrg_result = cas_result.get('dmrg_result') if isinstance(cas_result, dict) else None
-    if not isinstance(dmrg_result, dict):
-        return {}
-    convergence = dmrg_result.get('convergence')
-    return copy.deepcopy(convergence) if isinstance(convergence, dict) else {}
+def _dmrg_result(results: Dict[str, Any]) -> Dict[str, Any]:
+    cas = results.get('cas_result')
+    nested = cas.get('dmrg_result') if isinstance(cas, dict) else None
+    if isinstance(nested, dict) and nested:
+        return nested
+    direct = results.get('dmrg_result')
+    return direct if isinstance(direct, dict) else {}
+
+
+def _only_orbitals_unconverged(dmrg: Dict[str, Any]) -> bool:
+    casscf = dmrg.get('casscf')
+    return (isinstance(casscf, dict) and casscf.get('orbital_converged') is False
+            and casscf.get('dmrg_converged', dmrg.get('dmrg_converged')) is True)
 
 
 def _spin_state_mismatch_error(spin_state: Dict[str, Any]) -> Dict[str, Any]:
@@ -812,8 +816,17 @@ def _unconverged_execution_error(task_spec: TaskSpec, results: Dict[str, Any]) -
     cas_solver = cas_result.get('solver') if isinstance(cas_result, dict) else None
     solver_name = normalize_solver_name(cas_solver) if cas_solver else _execution_solver_name(task_spec)
     if solver_name == 'block2_dmrg':
-        details = {'solver': solver_name, 'converged': False}
-        details.update(_dmrg_convergence_details(results))
+        dmrg = _dmrg_result(results)
+        if _only_orbitals_unconverged(dmrg):
+            return _make_error(
+                'execution', 'solver_unconverged',
+                'CASSCF orbital optimization did not converge. The inner DMRG solver converged.',
+                details={'solver': 'casscf', 'converged': False,
+                         'orbital_converged': False, 'dmrg_converged': True},
+            )
+        convergence = dmrg.get('convergence')
+        details = copy.deepcopy(convergence) if isinstance(convergence, dict) else {}
+        details.update(solver=solver_name, converged=False)
         return _make_error(
             'execution',
             'solver_unconverged',
@@ -1278,7 +1291,8 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
         if not isinstance(recovery, dict):
             dmrg_result = results.get('dmrg_result') if isinstance(results.get('dmrg_result'), dict) else {}
             recovery = dmrg_result.get('recovery_recommendation')
-        if isinstance(recovery, dict) and recovery.get('summary'):
+        if (isinstance(recovery, dict) and recovery.get('summary')
+                and not _only_orbitals_unconverged(_dmrg_result(results))):
             pieces.append(str(recovery['summary']))
         state['analysis_summary'] = join_items(pieces)
         append_message(state, role='assistant', kind='summary', content=state['analysis_summary'], metadata={
@@ -1603,11 +1617,9 @@ def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
             )
 
     if is_convergence_issue and not reference_unconverged and solver_name == 'block2_dmrg':
-        dmrg_result = results.get('dmrg_result') if isinstance(results.get('dmrg_result'), dict) else None
-        if not isinstance(dmrg_result, dict):
-            cas_result = results.get('cas_result') if isinstance(results.get('cas_result'), dict) else {}
-            dmrg_result = cas_result.get('dmrg_result') if isinstance(cas_result.get('dmrg_result'), dict) else {}
-        recommendation = dmrg_result.get('recovery_recommendation') if isinstance(dmrg_result, dict) else None
+        dmrg_result = _dmrg_result(results)
+        # A larger DMRG sweep budget cannot fix an outer orbital iteration failure.
+        recommendation = None if _only_orbitals_unconverged(dmrg_result) else dmrg_result.get('recovery_recommendation')
         if isinstance(recommendation, dict) and recommendation.get('automatic_retry_safe'):
             from ..providers.block2 import escalated_block2_options
             task_spec.solver.options = escalated_block2_options(

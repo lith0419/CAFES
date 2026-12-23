@@ -232,6 +232,7 @@ class Block2ProviderContractTests(unittest.TestCase):
 
     def test_requested_gap_enables_two_targeted_roots(self):
         self.assertEqual(block2_options_for_outputs({}, ['energy', 'gap'])['nroots'], 2)
+        self.assertEqual(block2_options_for_outputs({'nroots': None}, ['excited_states'])['nroots'], 2)
         self.assertEqual(block2_options_for_outputs({'nroots': 3}, ['gap'])['nroots'], 3)
 
     def test_rdm_root_scope_requires_an_explicit_supported_value(self):
@@ -954,6 +955,16 @@ class Block2ProviderContractTests(unittest.TestCase):
         self.assertEqual(error['code'], 'solver_unconverged')
         self.assertIn('block2 DMRG', error['message'])
         self.assertEqual(error['details']['final_discarded_weight'], 1e-3)
+
+        casscf = task_spec_from_dict({
+            'task_type': 'molecular', 'method': {'name': 'casscf'}, 'solver': {'name': 'block2_dmrg'},
+        })
+        dmrg = {'casscf': {'orbital_converged': False, 'dmrg_converged': True},
+                'convergence': {'converged': True}}
+        error = _unconverged_execution_error(casscf, {'cas_result': {'solver': 'block2_dmrg', 'dmrg_result': dmrg}})
+        self.assertEqual(error['details']['solver'], 'casscf')
+        self.assertTrue(error['details']['dmrg_converged'])
+        self.assertFalse(error['details']['converged'])
 
 
 @unittest.skipUnless(block2_is_available(), 'optional block2 provider is not installed')

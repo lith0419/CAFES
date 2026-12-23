@@ -613,6 +613,17 @@ def _total_electrons(task_spec: TaskSpec) -> Optional[int]:
         return None
 
 
+def _validate_block2_outputs(task_spec: TaskSpec) -> List[Dict[str, Any]]:
+    from ..providers.block2.config import block2_options_for_outputs, normalize_block2_options
+
+    try:
+        options = block2_options_for_outputs(task_spec.solver.options, task_spec.analysis.outputs)
+        normalize_block2_options(options)
+    except (TypeError, ValueError) as exc:
+        return [_make_error('validation', 'invalid_block2_options', str(exc))]
+    return []
+
+
 def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any]) -> List[Dict[str, Any]]:
     errors = []
     solver_name = default_registry().canonical_capability_id(
@@ -633,11 +644,7 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
         except (TypeError, ValueError) as exc:
             errors.append(_make_error('validation', 'invalid_kuhf_model_request', str(exc)))
     if solver_name == 'block2_dmrg':
-        from ..providers.block2.config import normalize_block2_options
-        try:
-            normalize_block2_options(options)
-        except (TypeError, ValueError) as exc:
-            errors.append(_make_error('validation', 'invalid_block2_options', str(exc)))
+        errors.extend(_validate_block2_outputs(task_spec))
     if solver_name == 'dmet':
         provider = task_spec.embedding.provider
         if provider == 'libdmet2':
@@ -751,11 +758,7 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
         task_spec.solver.name or 'fci', namespace='molecular.active_space_solver',
     ) or task_spec.solver.name
     if active_space_solver == 'block2_dmrg':
-        from ..providers.block2.config import normalize_block2_options
-        try:
-            normalize_block2_options(task_spec.solver.options)
-        except (TypeError, ValueError) as exc:
-            errors.append(_make_error('validation', 'invalid_block2_options', str(exc)))
+        errors.extend(_validate_block2_outputs(task_spec))
     solver_options = task_spec.solver.options if isinstance(task_spec.solver.options, dict) else {}
     spin_target = None
     if 'total_spin' in solver_options or 'spin_penalty_shift' in solver_options:
