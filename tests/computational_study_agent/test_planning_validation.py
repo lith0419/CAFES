@@ -24,6 +24,31 @@ from pyscf_agent.backend.model_hamiltonian.solver import generate_model_hamilton
 
 
 class StudyPlanningAndValidationTests(StudyAgentTestCase):
+    def test_model_solver_operation_takes_precedence_even_if_it_matches_the_model(self):
+        case = build_study_plan({
+            'name': 'dimer', 'objective': 'change solver', 'system_type': 'model_hamiltonian',
+            'base_model_spec': dict(hubbard_dimer_spec(), solver='fci'),
+            'base_task': {'solver': 'mp2'},
+            'case_design': {'mode': 'cases', 'cases': [{
+                'operations': [{'op': 'change_solver', 'solver': 'fci'}],
+            }]},
+        }).cases[0]
+        self.assertEqual(case.request['solver'], 'fci')
+        self.assertEqual(case.model_spec['solver'], 'fci')
+
+    def test_molecular_grid_uses_effective_bindings_and_matching_overrides(self):
+        design = {'mode': 'grid', 'variables': {'distance': [0.74, 2.0]}}
+        spec = {
+            'name': 'grid', 'objective': 'stretch', 'system_type': 'molecular',
+            'base_task': {'method': 'hf', 'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g'},
+            'case_design': design,
+        }
+        with self.assertRaisesRegex(ValueError, 'distance'):
+            build_study_plan(spec)
+        design['overrides'] = [{'selector': {'distance': 2.0}, 'request_updates': {'atom': 'H 0 0 0; H 0 0 2'}}]
+        cases = build_study_plan(spec).cases
+        self.assertNotEqual(cases[0].request['atom'], cases[1].request['atom'])
+
     def test_model_studies_reject_adaptive_mode(self):
         spec = {
             'name': 'adaptive-model-grid',

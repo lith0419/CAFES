@@ -21,6 +21,7 @@ from pyscf_agent.executors import (
     ExecutorContractError,
     JobConflictError,
     SubmissionIncompleteError,
+    SubmissionRejectedError,
     TaskExecutor,
     get_local_executor,
 )
@@ -852,8 +853,8 @@ def _execute_contexts(plan, executor, contexts, study_work_dir, state, *, locale
                     try:
                         handle = executor.submit_task(task.request, channel=task.channel, locale=task.locale,
                                                       work_dir=task.work_dir, run_id=task.run_id, **kwargs)
-                    except (ValueError, TypeError, JobConflictError) as exc:
-                        # The local executor checks these before starting a process.
+                    except (ValueError, TypeError, JobConflictError, SubmissionRejectedError) as exc:
+                        # The local executor raises these only when no process was started.
                         raise SubmissionIncompleteError(
                             str(exc), unsubmitted=[item.task_id for item in tasks[index:]],
                         ) from exc
@@ -1274,7 +1275,11 @@ def _case_summary(
         'execution_source': execution_source,
         'attempt_count': attempt_count,
     }
-    row.update(_case_variables_with_units(case, energy_unit))
+    # Preserve authored axes in the case record without allowing a coordinate
+    # named "status" or "case_id" to replace measured execution metadata.
+    for name, value in _case_variables_with_units(case, energy_unit).items():
+        if name not in row:
+            row[name] = value
     for observable in observables:
         if observable == 'correlation_energy':
             continue
@@ -1817,7 +1822,8 @@ def _run_study(
         name=full_plan.name,
         objective=full_plan.objective,
         system_type=plan.system_type,
-        status='succeeded' if all(row.get('status') == 'succeeded' for row in comparison_rows) else 'completed_with_issues',
+        status='succeeded' if all(case['task_report'].get('execution_status') == 'succeeded'
+                                  for case in case_reports) else 'completed_with_issues',
         work_dir=str(study_work_dir),
         cases=case_reports,
         comparison_table=comparison_rows,

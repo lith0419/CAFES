@@ -189,7 +189,13 @@ def _case_design_operations(case_design: Dict[str, Any], case_item: Dict[str, An
     return resolve_templates(operations + case_operations + override_operations, variables)
 
 
-def _case_design_request_updates(case_design: Dict[str, Any], case_item: Dict[str, Any]) -> Dict[str, Any]:
+def _case_design_request_updates(
+    case_design: Dict[str, Any],
+    case_item: Dict[str, Any],
+    *,
+    base_task: Dict[str, Any] | None = None,
+    used_variables: set[str] | None = None,
+) -> Dict[str, Any]:
     variables = case_item.get('variables') or {}
     template = _case_design_template(case_design)
     updates = template.get('request_updates', {})
@@ -202,18 +208,20 @@ def _case_design_request_updates(case_design: Dict[str, Any], case_item: Dict[st
         case_updates = {}
     if not isinstance(case_updates, dict):
         raise ValueError('case_design.cases[].request_updates must be an object')
-    resolved_updates = {
-        **resolve_templates(updates, variables),
-        **resolve_templates(case_updates, variables),
-    }
+    merged = {**updates, **case_updates}
     for override in _matching_case_design_overrides(case_design, variables):
         override_updates = override.get('request_updates', {})
         if override_updates is None:
             override_updates = {}
         if not isinstance(override_updates, dict):
             raise ValueError('case_design.overrides[].request_updates must be an object')
-        resolved_updates.update(resolve_templates(override_updates, variables))
-    return resolved_updates
+        merged.update(override_updates)
+        if override_updates and used_variables is not None:
+            used_variables.update(override['selector'])
+    if base_task is not None:
+        normalize_molecular_geometry_fields(merged)
+        merged = {**base_task, **merged}
+    return resolve_templates(merged, variables, used_variables=used_variables)
 
 
 def _case_design_label(case_item: Dict[str, Any]) -> str:
@@ -240,16 +248,17 @@ def _molecular_cases(spec: StudySpec, registry: StudyCapabilityView) -> List[Stu
     base_task['task_type'] = 'molecular'
     input_fields = set(task_input_fields())
     cases = []
+    grid_bindings: set[str] = set()
     case_items = _case_design_case_items(spec.case_design) if spec.case_design else ({'variables': variables} for variables in _cartesian_product(spec.sweep))
     for index, case_item in enumerate(case_items, start=1):
         variables = case_item.get('variables') or {}
         used_variables: set[str] = set()
-        request = resolve_templates(base_task, variables, used_variables=used_variables)
         if spec.case_design:
-            request_updates = _case_design_request_updates(spec.case_design, case_item)
-            normalize_molecular_geometry_fields(request_updates)
-            request.update(request_updates)
+            request = _case_design_request_updates(
+                spec.case_design, case_item, base_task=base_task, used_variables=grid_bindings,
+            )
         else:
+            request = resolve_templates(base_task, variables, used_variables=used_variables)
             for name, value in variables.items():
                 if name in input_fields:
                     request[name] = copy.deepcopy(value)
@@ -269,6 +278,13 @@ def _molecular_cases(spec: StudySpec, registry: StudyCapabilityView) -> List[Stu
             variables=copy.deepcopy(variables),
             operations=[],
         ))
+    if spec.case_design and _case_design_mode(spec.case_design) == 'grid':
+        unbound = set(_case_design_variables(spec.case_design)) - grid_bindings
+        if unbound:
+            raise ValueError(
+                'Unbound molecular grid variables: {0}. Reference each coordinate in the '
+                'base task, request template or a matching override.'.format(', '.join(sorted(unbound)))
+            )
     return cases
 
 
@@ -335,7 +351,9 @@ def _model_cases(
                 set_model_parameter(model_spec, parameter, value)
         model_solver_name, model_solver_options = solver_contract(model_spec.get('solver'))
         model_solver = model_solver_name.lower()
-        operation_solver = model_solver if model_solver and model_solver != base_model_solver else None
+        solver_changed = any(str(op.get('op') or op.get('operation')).strip() == 'change_solver'
+                             for op in operations)
+        operation_solver = model_solver if solver_changed else None
         solver_value = request_updates.get('solver') or variables.get('solver') or operation_solver or default_solver
         solver_name, solver_options = solver_contract(solver_value)
         solver = registry.canonical_model_solver(solver_name)
@@ -346,8 +364,12 @@ def _model_cases(
         if not solver_options:
             if solver == default_solver:
                 solver_options = copy.deepcopy(default_solver_options)
+            elif solver == base_model_solver:
+                solver_options = copy.deepcopy(base_model_solver_options)
             elif solver == model_solver:
                 solver_options = copy.deepcopy(model_solver_options)
+        # The model carries the solver name. Options belong to the task's solver payload.
+        model_spec['solver'] = solver
         if sizes:
             if 'model_hamiltonian' in request_updates:
                 raise ValueError('Lx/Ly scans cannot replace the resized model through request_updates')

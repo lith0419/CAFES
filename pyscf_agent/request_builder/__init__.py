@@ -8,6 +8,7 @@ from .constants import (
     _STRUCTURED_OUTPUT_SUPPORT,
 )
 from .llm import (
+    LLMServiceError,
     build_execution_feedback,
     build_result_analysis,
     get_llm_cache_scope,
@@ -23,6 +24,7 @@ __all__ = [
     'LLM_BASE_URL_ENV',
     'LLM_MODEL_ENV',
     'LLM_TIMEOUT_ENV',
+    'LLMServiceError',
     '_STRUCTURED_OUTPUT_SUPPORT',
     'build_execution_feedback',
     'build_model_hamiltonian_operations',

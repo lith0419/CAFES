@@ -453,6 +453,8 @@ def analyze_initial_scan_report(report_payload: Dict[str, Any], options: Optiona
             continue
         case_id = str(row.get('case_id') or '')
         case_report = case_reports.get(case_id, {})
+        request = case_report.get('request')
+        initial_atom = copy.deepcopy(request.get('atom')) if isinstance(request, dict) else None
         initial_scan_status = row.get('status')
         diagnostics = _diagnostics_from_case_report(case_report)
         system_type = _case_report_system_type(case_report)
@@ -485,6 +487,7 @@ def analyze_initial_scan_report(report_payload: Dict[str, Any], options: Optiona
                 'case_id': case_id,
                 'label': row.get('label') or case_id,
                 'variables': copy.deepcopy(case_report.get('variables') or {}),
+                'initial_scan_atom': initial_atom,
                 'initial_scan_status': initial_scan_status,
                 'initial_scan_method': initial_scan_method,
                 'initial_scan_run_dir': row.get('run_dir'),
@@ -562,6 +565,7 @@ def analyze_initial_scan_report(report_payload: Dict[str, Any], options: Optiona
             'case_id': case_id,
             'label': row.get('label') or case_id,
             'variables': copy.deepcopy(case_report.get('variables') or {}),
+            'initial_scan_atom': initial_atom,
             'initial_scan_status': row.get('status'),
             'initial_scan_method': initial_scan_method,
             'initial_scan_run_dir': row.get('run_dir'),

@@ -183,6 +183,9 @@ class DistributionScriptTests(unittest.TestCase):
         self.assertEqual(script.files_without(version), [])
         self.assertIn('pyscf-agent==' + version,
                       (self.repo_root / 'workshop' / 'requirements.txt').read_text(encoding='utf-8').splitlines())
+        # An update must not rewrite which versions had a problem.
+        known_issues = (self.repo_root / 'workshop' / 'README.md').read_text(encoding='utf-8').split('## Known issues')[1]
+        self.assertNotIn(version.split('rc')[0], known_issues)
         # A final release is not the start of its candidates or of 0.3.10.
         whole = script._whole('0.3.1')
         self.assertEqual(whole.sub('0.3.2', 'v0.3.1 0.3.1rc6 0.3.10 1.0.3.1 x-0.3.1-py3.'),

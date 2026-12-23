@@ -14,6 +14,7 @@ import subprocess
 import sys
 
 from pyscf_agent.artifacts import default_artifact_repository
+from pyscf_agent.executors.commands import worker_environment
 from pyscf_agent.executors.factory import create_task_executor
 from pyscf_agent.executors import LocalProcessExecutor
 
@@ -69,7 +70,7 @@ def launch_study(directory, request, execution_config, *, popen_factory=subproce
                 process = popen_factory([
                     sys.executable, '-m', 'computational_study_agent.application.background',
                     '--study-directory', str(directory), '--lock-fd', str(lock.fileno()),
-                ], pass_fds=(lock.fileno(),), stdin=subprocess.DEVNULL,
+                ], env=worker_environment(), pass_fds=(lock.fileno(),), stdin=subprocess.DEVNULL,
                     stdout=log, stderr=log, start_new_session=True)
         except OSError as exc:
             invocation.update(finished_at=_now(), error={'code': type(exc).__name__, 'message': str(exc)})

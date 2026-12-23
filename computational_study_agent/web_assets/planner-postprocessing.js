@@ -379,6 +379,8 @@ function isPreviewablePlotArtifact(artifact) {
 }
 
 async function loadArtifactPreviews() {
+  const report = currentReport;
+  const artifacts = currentPostprocessArtifacts;
   if (!currentReport) {
     return;
   }
@@ -405,10 +407,12 @@ async function loadArtifactPreviews() {
         throw new Error(payload.error || `HTTP ${response.status}`);
       }
       const blob = await response.blob();
+      if (currentReport !== report || currentPostprocessArtifacts !== artifacts) return;
       const url = URL.createObjectURL(blob);
       artifactPreviewUrls.push(url);
       slot.innerHTML = `<div class="artifact-preview"><img src="${url}" alt="${escapeHtml(artifact.description || artifact.path || 'Plot preview')}"></div>`;
     } catch (error) {
+      if (currentReport !== report || currentPostprocessArtifacts !== artifacts) return;
       slot.innerHTML = `<div class="artifact-preview-error">${escapeHtml(error.message || 'Preview failed')}</div>`;
     }
   }));
@@ -419,19 +423,23 @@ async function suggestPostprocessPlots() {
     setStatus('postprocess-status', 'Run a plan first.', 'error');
     return;
   }
+  const report = currentReport;
+  const specs = currentPlotSpecs;
   setStatus('postprocess-status', 'Suggesting...');
   document.getElementById('suggest-plots').disabled = true;
   try {
     const payload = await postJson('/api/study-postprocess-suggestions', {
       report: postprocessReportPayload(),
     });
+    if (currentReport !== report || specs !== currentPlotSpecs) return;
     renderPlotSpecs(payload.plot_specs || []);
     setStatus('postprocess-status', (payload.plot_specs || []).length ? 'Suggestions ready.' : 'No suggestions.', 'ok');
   } catch (error) {
+    if (currentReport !== report || specs !== currentPlotSpecs) return;
     const message = errorDetailMessage(error.payload || {}, error.message);
     setStatus('postprocess-status', message, 'error');
   } finally {
-    document.getElementById('suggest-plots').disabled = false;
+    if (currentReport === report) document.getElementById('suggest-plots').disabled = !postprocessRows().length;
   }
 }
 
@@ -440,6 +448,7 @@ async function runPostprocessing(specs, { inferDefault = false } = {}) {
     setStatus('postprocess-status', 'Run a plan first.', 'error');
     return;
   }
+  const report = currentReport;
   const selectedSpecs = Array.isArray(specs) ? specs : selectedPlotSpecs();
   if (!inferDefault && !selectedSpecs.length) {
     setStatus('postprocess-status', 'Select a plot spec.', 'error');
@@ -456,6 +465,7 @@ async function runPostprocessing(specs, { inferDefault = false } = {}) {
       requestPayload.plot_specs = selectedSpecs;
     }
     const payload = await postJson('/api/study-postprocess', requestPayload);
+    if (currentReport !== report) return;
     const result = payload.postprocessing || {};
     renderPostprocessArtifacts(result.artifacts || []);
     if (Array.isArray(result.plot_specs)) {
@@ -469,11 +479,14 @@ async function runPostprocessing(specs, { inferDefault = false } = {}) {
     setStatus('postprocess-status', `Postprocessing ${result.status || 'completed'}.${exclusions.length ? ` Excluded: ${exclusions.join('; ')}` : ''}`, result.status === 'succeeded' ? 'ok' : '');
     snapshotCurrentTaskSession();
   } catch (error) {
+    if (currentReport !== report) return;
     const message = errorDetailMessage(error.payload || {}, error.message);
     setStatus('postprocess-status', message, 'error');
   } finally {
-    document.getElementById('generate-selected-plots').disabled = !currentPlotSpecs.length;
-    document.getElementById('generate-default-plots').disabled = !postprocessRows().length;
+    if (currentReport === report) {
+      document.getElementById('generate-selected-plots').disabled = !currentPlotSpecs.length;
+      document.getElementById('generate-default-plots').disabled = !postprocessRows().length;
+    }
   }
 }
 
@@ -512,7 +525,7 @@ async function selectEnergyFrames() {
   } catch (error) {
     if (currentReport === report) setStatus('postprocess-status', errorDetailMessage(error.payload || {}, error.message), 'error');
   } finally {
-    syncHamiltonianDatasetActionControls();
+    if (currentReport === report) syncHamiltonianDatasetActionControls();
   }
 }
 
@@ -521,6 +534,7 @@ async function generateHamiltonianDataset() {
     setStatus('postprocess-status', 'Run and finalize a Hamiltonian dataset study first.', 'error');
     return;
   }
+  const report = currentReport;
   const button = document.getElementById('generate-hamiltonian-dataset');
   button.disabled = true;
   setStatus(
@@ -533,6 +547,7 @@ async function generateHamiltonianDataset() {
       actions: ['generate_hamiltonian_dataset'],
       execution_target: selectedExecutionTarget(),
     });
+    if (currentReport !== report) return;
     const result = payload.postprocessing || {};
     const action = Array.isArray(result.actions) ? result.actions[0] : null;
     renderPostprocessArtifacts(result.artifacts || []);
@@ -553,10 +568,11 @@ async function generateHamiltonianDataset() {
     );
     snapshotCurrentTaskSession();
   } catch (error) {
+    if (currentReport !== report) return;
     const message = errorDetailMessage(error.payload || {}, error.message);
     setStatus('postprocess-status', message, 'error');
   } finally {
-    syncHamiltonianDatasetActionControls();
+    if (currentReport === report) syncHamiltonianDatasetActionControls();
   }
 }
 
@@ -565,6 +581,7 @@ async function collectHamiltonianDataset() {
     setStatus('postprocess-status', 'Generate the dataset on its execution target before collecting it.', 'error');
     return;
   }
+  const report = currentReport;
   const button = document.getElementById('collect-hamiltonian-dataset');
   button.disabled = true;
   setStatus('postprocess-status', 'Downloading the generated dataset to this study directory...');
@@ -574,6 +591,7 @@ async function collectHamiltonianDataset() {
       actions: ['collect_hamiltonian_dataset'],
       execution_target: selectedExecutionTarget(),
     });
+    if (currentReport !== report) return;
     const result = payload.postprocessing || {};
     const action = Array.isArray(result.actions) ? result.actions[0] : null;
     renderPostprocessArtifacts(result.artifacts || []);
@@ -593,9 +611,10 @@ async function collectHamiltonianDataset() {
     );
     snapshotCurrentTaskSession();
   } catch (error) {
+    if (currentReport !== report) return;
     const message = errorDetailMessage(error.payload || {}, error.message);
     setStatus('postprocess-status', message, 'error');
   } finally {
-    syncHamiltonianDatasetActionControls();
+    if (currentReport === report) syncHamiltonianDatasetActionControls();
   }
 }

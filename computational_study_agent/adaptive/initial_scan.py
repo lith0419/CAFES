@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 from pyscf_agent.registry import default_registry
 from pyscf_agent.contracts import normalize_orbital_processing
 from pyscf_agent.input_validation import integer, reject_unknown_fields
-from .active_space_contracts import STRONG_POST_CAS_CORRECTIONS
+from .active_space_contracts import STRONG_POST_CAS_CORRECTIONS, validate_adaptive_solver
 from pyscf_agent.providers.block2.config import normalized_block2_provider_options
 from pyscf_agent.backend.active_space_probe import (
     DEFAULT_MOLECULAR_PROBE_OUTPUTS,
@@ -17,10 +17,11 @@ from pyscf_agent.backend.active_space_probe import (
     build_molecular_active_space_probe_request,
 )
 
-from ..planner import build_study_plan
+from ..capabilities import default_study_capabilities
+from ..planner import _molecular_cases, build_study_plan
 from ..normalization import normalize_system_type
 from ..gates.presentation import build_initial_plan_workflow
-from ..schema import StudySpec
+from ..schema import StudyCase, StudySpec
 from .policies import adaptive_routing_policy
 
 
@@ -222,6 +223,33 @@ def _merge_dict_update(target: Dict[str, Any], update: Dict[str, Any]) -> None:
             target[key] = copy.deepcopy(value)
 
 
+_PROBE_MANAGED_FIELDS = ('method', 'solver', 'xc', 'restricted', 'active_space', 'post_cas', 'analysis')
+
+
+def validate_adaptive_source(payload: Dict[str, Any], cases: List[StudyCase]) -> None:
+    """Check the original requests before the diagnostic probe replaces their methods."""
+    conflicts = set(_PROBE_MANAGED_FIELDS).intersection(payload.get('sweep') or {})
+    fields = _PROBE_MANAGED_FIELDS + ('active_space_solver', 'active_space_solver_options')
+    for case in cases:
+        validate_adaptive_solver(case.request)
+        # Explicit cases may carry axis labels without a template. Those labels
+        # would otherwise survive even when the associated setting is replaced.
+        conflicts.update(set(case.variables).intersection(fields + ('total_spin', 'spin_penalty_shift')))
+        if 'spin' in case.variables and integer(case.variables['spin'], 'variables.spin') != integer(
+            case.request.get('spin', 0), 'spin'
+        ):
+            raise ValueError('The spin coordinate must match the molecular request at each point.')
+        for key in fields:
+            if case.request.get(key) != cases[0].request.get(key):
+                conflicts.add(key)
+    if conflicts:
+        raise ValueError(
+            'Adaptive routing controls {0}. Use a static study to compare these settings.'.format(
+                ', '.join(sorted(conflicts))
+            )
+        )
+
+
 def _set_molecular_initial_scan_method(
     study_spec: Dict[str, Any],
     method: str,
@@ -242,7 +270,7 @@ def _set_molecular_initial_scan_method(
         base_task.pop('solver', None)
     sweep = study_spec.get('sweep')
     if isinstance(sweep, dict):
-        for key in ('method', 'solver', 'xc', 'restricted', 'active_space', 'post_cas', 'analysis'):
+        for key in _PROBE_MANAGED_FIELDS:
             sweep.pop(key, None)
     case_design = study_spec.get('case_design')
     if isinstance(case_design, dict) and case_design:
@@ -311,6 +339,9 @@ def build_initial_scan_study_spec(
     if system_type == 'model_hamiltonian':
         _set_model_solver(payload, stage_solver)
     else:
+        validate_adaptive_source(
+            payload, _molecular_cases(StudySpec.from_dict(payload), default_study_capabilities()),
+        )
         active_space_solver = adaptive_options.get('active_space_solver')
         explicit_target_solver = (
             active_space_solver

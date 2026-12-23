@@ -205,12 +205,7 @@ function syncPlannerDmetConditionalControls() {
 function syncPlannerModelSolverControls(spec) {
   const baseTask = spec && spec.base_task && typeof spec.base_task === 'object' ? spec.base_task : {};
   const contract = plannerSolverContract(baseTask.solver || 'fci');
-  const solverSelect = document.getElementById('planner-model-solver');
-  if ([...solverSelect.options].some((option) => option.value === contract.name)) {
-    solverSelect.value = contract.name;
-  } else {
-    solverSelect.value = 'fci';
-  }
+  plannerSetDmetSelect('planner-model-solver', contract.name);
   const defaults = plannerDmetDefaults();
   const options = {...defaults, ...(contract.name === 'dmet' ? contract.options : {})};
   plannerDmetSavedOptions = contract.name === 'dmet' ? deepCopy(contract.options) : {};
@@ -257,7 +252,7 @@ function applyPlannerModelSolverToSpec(spec) {
   }
   if (solver === 'dmet') {
     spec.base_task.solver = {name: 'dmet', options: plannerDmetOptionsFromControls()};
-  } else if (solver !== 'kuhf' || plannerSolverName(spec.base_task.solver) !== 'kuhf') {
+  } else if (plannerSolverName(spec.base_task.solver) !== solver) {
     spec.base_task.solver = solver;
   }
   return spec;
@@ -560,6 +555,8 @@ function ensureCurrentRunId() {
 }
 
 function setStudySpec(nextSpec) {
+  const session = activeTaskSession();
+  if (session) session.inputRevision = (session.inputRevision || 0) + 1;
   document.getElementById('study-spec').value = prettyJson(nextSpec);
   syncStudySystemFromSpec(nextSpec);
   installFullStudyPlan(null);
@@ -585,7 +582,6 @@ function blankStudySpecForSystem(systemType) {
       objective: '',
       system_type: 'molecular',
       base_task: {},
-      case_design: {'mode': 'cases', 'cases': []},
       observables: ['energy', 'homo_lumo', 'dipole'],
       comparison: {},
     };
@@ -596,7 +592,6 @@ function blankStudySpecForSystem(systemType) {
     system_type: 'model_hamiltonian',
     base_model_spec: {},
     base_task: {solver: 'fci'},
-    case_design: {'mode': 'cases', 'cases': []},
     observables: ['energy', 'strong_correlation_diagnostics'],
     comparison: {},
   };
@@ -764,10 +759,7 @@ function prepareStudySpecForRequest(mode = currentStudyMode(), adaptive = null) 
   applyGridRefinementControls(spec);
   if (normalizeSystemType(spec.system_type) === 'model_hamiltonian'
       && document.getElementById('lattice-scan-expanded').checked) {
-    spec = withLatticeSizeScan(spec, {
-      Lx: document.getElementById('lattice-scan-Lx').value,
-      Ly: document.getElementById('lattice-scan-Ly').value,
-    });
+    spec = latticeScanFromControls(spec);
   }
   const linkedInputFile = document.getElementById('model-hamiltonian-input-file').value.trim() || syncModelInputFileFromStudySpec();
   if (normalizeSystemType(spec.system_type) !== 'model_hamiltonian' || !linkedInputFile) {
@@ -974,14 +966,17 @@ async function previewModelHamiltonianStructure() {
     resetModelPreview('Save a builder input first.');
     return;
   }
+  const session = activeTaskSession();
+  const stillCurrent = () => activeTaskSession() === session
+    && document.getElementById('model-hamiltonian-input-file').value.trim() === inputFile;
   resetModelPreview('Reading model...');
   try {
     const payload = await postJson('/api/model-hamiltonian-preview', {
       model_hamiltonian_input_file: inputFile,
     });
-    renderModelHamiltonianStructurePreview(payload.preview);
+    if (stillCurrent()) renderModelHamiltonianStructurePreview(payload.preview);
   } catch (error) {
-    resetModelPreview(`Preview failed: ${error.message}`);
+    if (stillCurrent()) resetModelPreview(`Preview failed: ${error.message}`);
   }
 }
 
@@ -1116,12 +1111,10 @@ const GRID_METRIC_NAMES = ['energy_per_site', 'mean_double_occupancy',
   'staggered_magnetization', 'sublattice_charge_imbalance'];
 
 function syncLatticeSizeScanControls(spec) {
-  const design = spec.case_design || {};
+  const sizes = latticeScanValues(spec);
   let expanded = false;
   ['Lx', 'Ly'].forEach(axis => {
-    const values = design.mode === 'cases'
-      ? [...new Set((design.cases || []).map(item => (item.variables || {})[axis]).filter(value => value != null))]
-      : (design.variables || spec.sweep || {})[axis];
+    const values = sizes[axis];
     document.getElementById(`lattice-scan-${axis}`).value = Array.isArray(values) ? values.join(', ') : '';
     expanded ||= Array.isArray(values) && values.length > 0;
   });
@@ -1134,7 +1127,30 @@ function toggleLatticeSizeScanControls() {
   document.getElementById('lattice-scan-controls').classList.toggle('hidden', !checkbox.checked);
 }
 
-function withLatticeSizeScan(input, rawValues) {
+function latticeScanValues(spec) {
+  const design = spec.case_design || {};
+  const sizes = {};
+  for (const axis of ['Lx', 'Ly']) {
+    const values = design.mode === 'cases'
+      ? [...new Set((design.cases || []).map(item => item.variables?.[axis]).filter(value => value != null))]
+      : (design.variables || spec.sweep || {})[axis];
+    if (Array.isArray(values) && values.length) sizes[axis] = values;
+  }
+  return sizes;
+}
+
+function latticeScanFromControls(spec) {
+  return withLatticeSizeScan(spec, {
+    Lx: document.getElementById('lattice-scan-Lx').value,
+    Ly: document.getElementById('lattice-scan-Ly').value,
+  }, (count) => {
+    if (window.confirm(`Replace the explicit sizes with all combinations of the entered sizes? This creates ${count} cases.`)) return;
+    syncLatticeSizeScanControls(spec);
+    throw new Error('Existing lattice cases retained.');
+  });
+}
+
+function withLatticeSizeScan(input, rawValues, confirmExpansion = null) {
   const spec = deepCopy(input);
   if (normalizeSystemType(spec.system_type) !== 'model_hamiltonian') throw new Error('Choose a model Hamiltonian Study.');
   if (spec.grid_refinement && spec.grid_refinement.enabled !== false && (spec.grid_refinement.axes || []).length) {
@@ -1155,6 +1171,9 @@ function withLatticeSizeScan(input, rawValues) {
   if (design && design.mode === 'cases') {
     const originalCases = design.cases ?? [];
     if (!Array.isArray(originalCases)) throw new Error('case_design.cases must be a list.');
+    // The controls project each axis independently and cannot encode pairings or case metadata.
+    const previous = latticeScanValues(spec);
+    if (JSON.stringify(previous) === JSON.stringify(sizes)) return spec;
     // A fresh Builder draft scans sizes using its existing model parameters.
     const baseCases = originalCases.length ? originalCases : [{variables: {}}];
     // Collapse only rows that differ in the dimensions being replaced. All
@@ -1167,6 +1186,9 @@ function withLatticeSizeScan(input, rawValues) {
       bases.set(JSON.stringify(item), item);
     }
     let cases = [...bases.values()];
+    if (confirmExpansion && Object.keys(previous).length) {
+      confirmExpansion(Object.values(sizes).reduce((count, values) => count * values.length, cases.length));
+    }
     for (const [axis, values] of Object.entries(sizes)) {
       cases = cases.flatMap(item => values.map(value => ({...deepCopy(item), variables: {...item.variables, [axis]: value}})));
     }
@@ -1201,10 +1223,7 @@ function handleLatticeSizeScan() {
       }
     } else {
       if (!['Lx', 'Ly'].some(axis => document.getElementById(`lattice-scan-${axis}`).value.trim())) return;
-      spec = withLatticeSizeScan(spec, {
-      Lx: document.getElementById('lattice-scan-Lx').value,
-      Ly: document.getElementById('lattice-scan-Ly').value,
-      });
+      spec = latticeScanFromControls(spec);
     }
     document.getElementById('study-spec').value = prettyJson(spec);
     installFullStudyPlan(null);
@@ -1276,8 +1295,11 @@ function applyGridRefinementControls(spec) {
   });
   GRID_METRIC_NAMES.filter(name => document.getElementById(`grid-metric-${name}`).checked).forEach(name => {
     const saved = (previous.metrics || []).find(item => item.name === name);
-    const metric = {name, atol: gridControlNumber(`grid-atol-${name}`),
+    const metric = {name, atol: gridControlNumber(`grid-atol-${name}`, {zero: true}),
       rtol: saved?.rtol ?? 0, required: saved?.required ?? true};
+    if (!Number.isFinite(metric.rtol) || metric.rtol < 0 || (metric.atol === 0 && metric.rtol === 0)) {
+      throw new Error(`For ${name}, tolerances must be finite and nonnegative, and at least one must be positive.`);
+    }
     policy.metrics.push(metric);
   });
   if (!policy.metrics.length) throw new Error('Select at least one quantity for grid refinement.');

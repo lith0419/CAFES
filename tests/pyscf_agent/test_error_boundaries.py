@@ -96,6 +96,52 @@ class ErrorBoundaryTests(unittest.TestCase):
                 self.assertEqual(status, HTTPStatus.INTERNAL_SERVER_ERROR)
                 self.assertNotIn('implementation detail', json.loads(body)['error'])
 
+    def test_model_service_failures_say_what_went_wrong(self):
+        import io
+        from urllib.error import HTTPError, URLError
+        from computational_study_agent import web_api
+
+        def http_error(status, **error):
+            return HTTPError('http://model.test', status, 'error', {}, io.BytesIO(json.dumps({'error': error}).encode()))
+
+        request = json.dumps({'goal': 'scan', 'study_mode': 'static'}).encode()
+        for failure, expected in (
+            (http_error(401, message='Incorrect API key provided: sk-se***ret'), 'rejected the API key'),
+            (http_error(429, code='rate_limit_exceeded'), 'too many requests'),
+            (http_error(429, code='insufficient_quota'), 'credit or spending limit'),
+            (http_error(503), 'temporarily unavailable'),
+            (TimeoutError('The read operation timed out'), 'timed out'),
+            (URLError(TimeoutError('timed out')), 'timed out'),
+            (URLError('no route to host'), 'could not be reached'),
+        ):
+            with self.subTest(expected=expected), patch.dict('os.environ', {
+                'PYSCF_AGENT_LLM_BASE_URL': 'http://model.test', 'PYSCF_AGENT_LLM_MODEL': 'test',
+            }), patch('urllib.request.urlopen', side_effect=failure), self.assertLogs(web_api.LOGGER, level='WARNING') as logged:
+                status, _, body = web_api.handle_study_llm_draft_request(request)
+                self.assertEqual(status, HTTPStatus.BAD_GATEWAY)
+                self.assertIn(expected, json.loads(body)['error'])
+                self.assertNotIn(b'sk-se', body)
+                self.assertNotIn('sk-se', str(logged.output))
+
+    def test_malformed_provider_response_and_missing_configuration(self):
+        from computational_study_agent import web_api
+        from pyscf_agent.request_builder.llm import LLMHTTPError
+
+        error = LLMHTTPError(401, '{"error":{"message":"private marker"}}')
+        self.assertNotIn('private marker', str(error))
+        request = b'{"goal":"scan"}'
+        with patch.dict(os.environ, {'PYSCF_AGENT_LLM_MODEL': '', 'PYSCF_AGENT_LLM_BASE_URL': ''}):
+            status, _, body = web_api.handle_study_llm_draft_request(request)
+            self.assertEqual(status, HTTPStatus.BAD_REQUEST)
+            self.assertIn('not configured', json.loads(body)['error'])
+        with patch.dict(os.environ, {'PYSCF_AGENT_LLM_BASE_URL': 'http://model.test',
+                                     'PYSCF_AGENT_LLM_MODEL': 'test'}), patch(
+            'computational_study_agent.llm_planner._default_http_post', return_value=[]
+        ), self.assertLogs(web_api.LOGGER, level='WARNING'):
+            status, _, body = web_api.handle_study_llm_draft_request(request)
+            self.assertEqual(status, HTTPStatus.BAD_GATEWAY)
+            self.assertIn('JSON object', json.loads(body)['error'])
+
     def test_busy_analysis_is_a_conflict_not_invalid_input(self):
         from computational_study_agent import web_api
         from computational_study_agent.execution_receipts import StudyExecutionBusy

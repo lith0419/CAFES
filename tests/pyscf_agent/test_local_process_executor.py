@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import subprocess
 import sys
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
+from pyscf_agent.contracts import TaskReport
 from pyscf_agent.executors import JobState, LocalProcessExecutor
-from pyscf_agent.executors.base import ExecutorContractError
+from pyscf_agent.executors.base import ExecutorContractError, SubmissionRejectedError
 from pyscf_agent.executors.local_process_control import PROCESS_FILENAME, process_snapshot
 
 
@@ -34,12 +37,61 @@ class FakeProcess:
 
 
 class LocalProcessExecutorTests(unittest.TestCase):
+    def test_run_claim_failure_is_rejected_before_worker_launch(self):
+        launch = Mock()
+        executor = LocalProcessExecutor(popen_factory=launch)
+        with tempfile.TemporaryDirectory() as root:
+            with patch('pyscf_agent.executors.local_process.claim_runs', side_effect=PermissionError('denied')):
+                with self.assertRaisesRegex(SubmissionRejectedError, 'denied'):
+                    executor.submit_task({}, work_dir=root, run_id='refused')
+            launch.assert_not_called()
+
+    def test_reconnect_before_handshake_detects_exit_and_allows_late_identity(self):
+        with tempfile.TemporaryDirectory() as root:
+            process = FakeProcess()
+            process.return_code = 1
+            executor = LocalProcessExecutor(popen_factory=lambda *a, **kw: process)
+            exited = executor.submit_task({}, work_dir=root, run_id='exited')
+            observer = LocalProcessExecutor()
+            self.assertEqual(observer.status(exited).state, JobState.FAILED)
+            process.return_code = None
+            starting = executor.submit_task({}, work_dir=root, run_id='starting')
+            with patch('pyscf_agent.executors.local_process._HANDSHAKE_TIMEOUT', -1):
+                with self.assertRaisesRegex(ExecutorContractError, 'startup is unconfirmed'):
+                    observer.status(starting)
+                with patch('pyscf_agent.executors.local_process.read_process_identity', return_value={'pid': 42}), \
+                        patch('pyscf_agent.executors.local_process.identity_is_running', return_value=True):
+                    self.assertEqual(observer.status(starting).state, JobState.QUEUED)
+
+    def test_interrupted_report_recovery_preserves_valid_and_conflicting_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            process = FakeProcess()
+            process.return_code = 1
+            executor = LocalProcessExecutor(popen_factory=lambda *a, **kw: process)
+            handle = executor.submit_task({}, work_dir=root, run_id='finished')
+            task = Path(root) / handle.run_id / 'task-report.json'
+            job = executor._report_path(handle)
+            expected = TaskReport(run_id=handle.run_id, work_dir=root, execution_status='succeeded').to_dict()
+            original = json.dumps(expected).encode()
+            task.write_bytes(original)
+            for invalid in (b'{', json.dumps(dict(expected, run_id='other')).encode(),
+                            json.dumps(dict(expected, execution_status='failed')).encode()):
+                job.write_bytes(invalid)
+                with self.assertRaises(ExecutorContractError):
+                    executor.fetch(handle)
+                self.assertEqual((task.read_bytes(), job.read_bytes()), (original, invalid))
+            job.unlink()
+            for _ in range(2):
+                self.assertEqual(LocalProcessExecutor().fetch(handle), expected)
+            self.assertEqual(task.read_bytes(), original)
+            self.assertEqual(executor.status(handle).task_status, 'succeeded')
+
     def test_spawn_failure_persists_a_failed_job(self):
         def fail(*args, **kwargs):
             raise OSError('executable missing')
         with tempfile.TemporaryDirectory() as root:
             executor = LocalProcessExecutor(popen_factory=fail)
-            with self.assertRaisesRegex(OSError, 'executable missing'):
+            with self.assertRaisesRegex(SubmissionRejectedError, 'executable missing'):
                 executor.submit_task({}, work_dir=root, run_id='spawn-failed')
             import json
             status = json.loads((Path(root) / 'spawn-failed' / 'job-state.json').read_text())
@@ -61,6 +113,8 @@ class LocalProcessExecutorTests(unittest.TestCase):
             with self.subTest(limit=limit), self.assertRaises(ValueError):
                 LocalProcessExecutor(wall_time_seconds=limit)
 
+    @patch.dict('os.environ', {'PYSCF_AGENT_LLM_API_KEY': 'test-only', 'OPENAI_API_KEY': 'test-only',
+                               'OMP_NUM_THREADS': '2'})
     def test_submit_and_cancel_terminate_worker_and_persist_cancelled_state(self):
         process = FakeProcess()
         popen_calls = []
@@ -86,6 +140,10 @@ class LocalProcessExecutorTests(unittest.TestCase):
             self.assertEqual(executor.status(handle).state, JobState.CANCELLED)
             self.assertTrue((Path(tmpdir) / 'cancel-me' / 'job-state.json').is_file())
             self.assertTrue(any('local_process_worker' in item for item in popen_calls[0][0]))
+            child = popen_calls[0][1]['env']
+            self.assertEqual(child['OMP_NUM_THREADS'], '2')
+            self.assertNotIn('PYSCF_AGENT_LLM_API_KEY', child)
+            self.assertNotIn('OPENAI_API_KEY', child)
 
     def test_descriptor_advertises_real_cancellation(self):
         description = LocalProcessExecutor(popen_factory=lambda *args, **kwargs: FakeProcess()).describe()

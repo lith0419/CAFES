@@ -12,13 +12,15 @@ from typing import Any, Dict, Optional, Tuple
 from pyscf_agent.application import CalculationApplicationService, CalculationFeatureUnavailableError, ExecutionTargetRegistry
 from pyscf_agent.executors import JobConflictError, JobHandle, JobNotReadyError, JobState, JobStatus, LocalExecutor, TaskExecutor
 from pyscf_agent.executors.job_paths import holds_job
+from pyscf_agent.request_builder import LLMServiceError
 
 
 LOGGER = logging.getLogger(__name__)
 
 
 def _handle_error(exc):
-    return api_exception_response(exc, LOGGER, client_errors=(ValueError,), conflict_errors=(JobConflictError,))
+    return api_exception_response(exc, LOGGER, client_errors=(ValueError,), conflict_errors=(JobConflictError,),
+                                  upstream_errors=(LLMServiceError,))
 
 
 def build_agent_request(payload: Dict[str, Any]) -> str:

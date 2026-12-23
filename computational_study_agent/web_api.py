@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pyscf_agent.pyscf_i18n import LOCALE_ERROR
+from pyscf_agent.request_builder import LLMServiceError
 from pyscf_agent.transport.json import api_exception_response, JsonResponse, json_response as _json_response, json_error as _json_error
 
 import json
@@ -17,7 +18,7 @@ from .application import (
     get_study_application_service,
 )
 from .llm_planner import PlannerDraftError, build_study_spec_from_goal_with_evidence, save_planner_diagnostic
-from .normalization import normalize_system_type, solver_contract
+from .normalization import normalize_study_mode, normalize_system_type, solver_contract
 from .costing import CostApprovalRequired
 from .execution_receipts import StudyExecutionInterrupted, StudyExecutionBusy
 from .gates.review_actions import StudyReviewActionError
@@ -45,7 +46,8 @@ LOGGER = logging.getLogger(__name__)
 
 
 def _handle_error(exc):
-    return api_exception_response(exc, LOGGER, client_errors=(ValueError, StudyApplicationError, StudyReviewActionError), conflict_errors=(StudyExecutionBusy,))
+    return api_exception_response(exc, LOGGER, client_errors=(ValueError, StudyApplicationError, StudyReviewActionError), conflict_errors=(StudyExecutionBusy,),
+                                  upstream_errors=(LLMServiceError,))
 
 
 def _validation_error_message(prefix: str, issues: Any) -> str:
@@ -830,13 +832,31 @@ def handle_study_result_analysis_request(request_body: bytes, *, llm_request_bui
     return _json_response(HTTPStatus.OK, result)
 
 
+def _draft_seed(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Use the same page mode for browser drafts and direct API requests."""
+    seed = payload.get('study_spec') if isinstance(payload.get('study_spec'), dict) else None
+    modes = [payload.get(key) for key in ('study_mode', 'studyMode', 'mode')]
+    modes.append((seed or {}).get('study_mode'))
+    supplied = [value for value in modes if value is not None and value != '']
+    if not supplied:
+        return seed
+    if any(not isinstance(value, str) or normalize_study_mode(value) not in ('adaptive', 'static')
+           for value in supplied):
+        raise ValueError('Study mode must be static or adaptive')
+    mode = normalize_study_mode(supplied[0])
+    if any(normalize_study_mode(value) != mode for value in supplied[1:]):
+        raise ValueError('The selected Study mode conflicts with the draft. Select one mode.')
+    # The planner preserves an explicit generated mode and checks whether the
+    # result's system supports the page mode before using it as a default.
+    return {**(seed or {}), 'study_mode': mode}
+
+
 def handle_study_llm_draft_request(request_body: bytes) -> JsonResponse:
     payload, error_response = _decode_json_request(request_body)
     if error_response is not None:
         return error_response
     assert payload is not None
     goal = payload.get('goal')
-    seed_spec = payload.get('study_spec') if isinstance(payload.get('study_spec'), dict) else None
     validation_issues = []
     try:
         if payload.get('study_id'):
@@ -846,6 +866,7 @@ def handle_study_llm_draft_request(request_body: bytes) -> JsonResponse:
                 selected_case_ids=payload.get('selected_case_ids'))
             if intent['intent'] in ('retry_cases', 'analyze') or intent.get('needs_input'):
                 return _json_response(HTTPStatus.OK, intent)
+        seed_spec = _draft_seed(payload)
         llm_result = build_study_spec_from_goal_with_evidence(str(goal or ''), seed_spec=seed_spec)
         adaptive_options = _adaptive_options_from_payload(payload)
         draft_spec = _inherit_seed_model_context(llm_result.get('study_spec') or {}, seed_spec)
@@ -856,9 +877,17 @@ def handle_study_llm_draft_request(request_body: bytes) -> JsonResponse:
         if _requires_model_solver_choice(study_spec, seed_spec):
             return _model_solver_choice_response(study_spec, wiki_evidence)
         try:
-            plan_result = get_study_application_service().prepare_plan(study_spec)
-            plan = plan_result.plan
-            validation_issues = list(plan_result.validation_issues)
+            service = get_study_application_service()
+            if normalize_study_mode(study_spec['study_mode']) == 'adaptive':
+                # Check what Build Plan will save: the initial scan. Settings such as
+                # a total-spin target belong to the methods chosen after it.
+                prepared = service.build_adaptive_plan(study_spec, options=adaptive_options)
+                plan = prepared['initial_scan_plan']
+                validation_issues = list(service.validate_spec(prepared['initial_scan_spec'])[1])
+            else:
+                plan_result = service.prepare_plan(study_spec)
+                plan = plan_result.plan.to_dict()
+                validation_issues = list(plan_result.validation_issues)
         except StudyApplicationValidationError as validation_exc:
             validation_issues = list(validation_exc.issues)
             active_space_review = _direct_casscf_preparation_response(
@@ -892,7 +921,7 @@ def handle_study_llm_draft_request(request_body: bytes) -> JsonResponse:
         return _handle_error(exc)
     return _json_response(HTTPStatus.OK, {
         'study_spec': study_spec,
-        'plan': plan.to_dict(),
+        'plan': plan,
         'validation_issues': issue_dicts(validation_issues),
         'wiki_evidence': _public_wiki_evidence(wiki_evidence),
     })

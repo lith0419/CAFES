@@ -13,13 +13,15 @@ import threading
 import time
 import uuid
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from pyscf_agent.identifiers import make_run_id, validate_run_id
 from pyscf_agent.paths import resolve_work_dir
 from ..contracts import TaskReport
-from .base import ExecutorContractError, JobNotFoundError, JobNotReadyError
+from .base import ExecutorContractError, JobNotFoundError, JobNotReadyError, SubmissionRejectedError
+from .commands import worker_environment
 from .contracts import JobHandle, JobState, JobStatus
 from .job_paths import claim_runs, release_runs
 from .local import (
@@ -29,13 +31,33 @@ from .local import (
 )
 from .local_process_control import (
     CANCEL_FILENAME, CHILD_PROCESS_FILENAME, PROCESS_FILENAME,
-    group_is_running, identity_is_running, read_process_identity, stop_process_group,
+    group_is_running, identity_is_running, read_process_identity, stop_process_group, write_process_identity,
 )
 
 
 LOCAL_PROCESS_REQUEST_FILENAME = 'job-request.json'
 LOCAL_PROCESS_STDOUT_FILENAME = 'job-worker-stdout.log'
 LOCAL_PROCESS_STDERR_FILENAME = 'job-worker-stderr.log'
+_LAUNCH_FILENAME = 'job-launch.json'
+_HANDSHAKE_TIMEOUT = 30.0
+
+
+def _saved_report(path: Path, handle: JobHandle) -> Optional[Dict[str, Any]]:
+    """Check an interrupted worker's output without modifying the evidence."""
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+        report = TaskReport.from_dict(payload)
+        if (report.run_id != handle.run_id
+                or (report.work_dir and Path(report.work_dir).resolve() != Path(handle.work_dir).resolve())
+                or report.execution_status not in ('succeeded', 'failed', 'unconverged', 'blocked')
+                or not isinstance(report.task_spec, dict)
+                or not all(isinstance(field, list) for field in (report.attempts, report.errors, report.artifacts))):
+            raise ValueError('Mismatched or incomplete TaskReport')
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError) as exc:
+        raise ExecutorContractError('Cannot recover TaskReport from {0}: {1}'.format(path, exc)) from exc
+    return payload
 
 
 class LocalProcessExecutor(LocalExecutor):
@@ -113,7 +135,10 @@ class LocalProcessExecutor(LocalExecutor):
         run_dir = self._job_dir(handle)
         token = uuid.uuid4().hex
         request_path = run_dir / LOCAL_PROCESS_REQUEST_FILENAME
-        claim_runs([run_dir], token)
+        try:
+            claim_runs([run_dir], token)
+        except OSError as exc:
+            raise SubmissionRejectedError('Could not reserve local run: {0}'.format(exc)) from exc
         try:
             from ..artifacts.arrays import compact_request
             payload = json.dumps({
@@ -132,11 +157,13 @@ class LocalProcessExecutor(LocalExecutor):
                 updated_at=submitted_at,
                 message='Accepted by the local process executor.',
             ))
-        except BaseException:
+        except BaseException as exc:
             # No worker exists yet, so the same run can be submitted again.
             for path in (request_path, run_dir / JOB_STATE_FILENAME):
                 path.unlink(missing_ok=True)
             release_runs([run_dir])
+            if isinstance(exc, OSError):
+                raise SubmissionRejectedError('Could not prepare the local job: {0}'.format(exc)) from exc
             raise
         stdout_path = run_dir / LOCAL_PROCESS_STDOUT_FILENAME
         stderr_path = run_dir / LOCAL_PROCESS_STDERR_FILENAME
@@ -152,6 +179,7 @@ class LocalProcessExecutor(LocalExecutor):
                         '--worker-token',
                         token,
                     ),
+                    env=worker_environment(),
                     stdin=subprocess.DEVNULL,
                     stdout=stdout_stream,
                     stderr=stderr_stream,
@@ -159,13 +187,25 @@ class LocalProcessExecutor(LocalExecutor):
                 )
         except OSError as exc:
             failed_at = _utc_timestamp()
+            message = 'Could not start local worker: {0}'.format(exc)
             self._write_status(JobStatus(
                 handle=handle, state=JobState.FAILED, updated_at=failed_at,
-                completed_at=failed_at, message='Could not start local worker: {0}'.format(exc),
+                completed_at=failed_at, message=message,
             ))
-            raise
+            raise SubmissionRejectedError(message) from exc
         with self._process_lock:
             self._processes[self._job_dir(handle)] = process
+        # A reconnect may precede the worker's own startup handshake. Keep
+        # launch evidence separate so it never authorizes process control.
+        pid = getattr(process, 'pid', None)
+        if isinstance(pid, int) and pid > 1:
+            try:
+                write_process_identity(run_dir / _LAUNCH_FILENAME, handle, pid, token)
+            except (OSError, ValueError, ExecutorContractError):
+                # The worker has started. Its own handshake may still succeed.
+                pass
+        if process.poll() is not None:
+            self.status(handle)
         return handle
 
     def execute_task(self, request: Any, **kwargs: Any) -> Dict[str, Any]:
@@ -177,30 +217,41 @@ class LocalProcessExecutor(LocalExecutor):
             status = self.status(handle)
         return self.fetch(handle)
 
+    def _failure_report(self, handle: JobHandle, status: JobStatus) -> Dict[str, Any]:
+        saved = json.loads((self._job_dir(handle) / LOCAL_PROCESS_REQUEST_FILENAME).read_text(encoding='utf-8'))
+        request = saved['request']
+        try:
+            spec = json.loads(request) if isinstance(request, str) else request
+        except (TypeError, ValueError):
+            spec = {'raw_request': str(request)}
+        if not isinstance(spec, dict):
+            spec = {'raw_request': str(request)}
+        return TaskReport(
+            run_id=handle.run_id, work_dir=handle.work_dir,
+            channel=saved.get('channel', 'agent'), task_spec=spec,
+            execution_status='failed', analysis_summary=status.message,
+            errors=[{'stage': 'execution', 'code': 'local_process_' + status.state.value,
+                     'message': status.message, 'details': {'job_handle': handle.to_dict()}}],
+        ).to_dict()
+
     def fetch(self, handle: Any) -> Dict[str, Any]:
         handle = self._coerce_handle(handle)
         status = self.status(handle)
         if status.terminal and not status.report_available:
-            # Close a reserved attempt after timeout/cancellation, including
-            # collection by a different process after the submitting client exits.
-            saved = json.loads((self._job_dir(handle) / LOCAL_PROCESS_REQUEST_FILENAME).read_text(encoding='utf-8'))
-            request = saved['request']
-            try:
-                spec = json.loads(request) if isinstance(request, str) else request
-            except (TypeError, ValueError):
-                spec = {'raw_request': str(request)}
-            if not isinstance(spec, dict):
-                spec = {'raw_request': str(request)}
-            report = TaskReport(
-                run_id=handle.run_id, work_dir=handle.work_dir,
-                channel=saved.get('channel', 'agent'), task_spec=spec,
-                execution_status='failed', analysis_summary=status.message,
-                errors=[{'stage': 'execution', 'code': 'local_process_' + status.state.value,
-                         'message': status.message, 'details': {'job_handle': handle.to_dict()}}],
-            ).to_dict()
-            _write_json_atomic(self._report_path(handle), report, kind='task-report')
-            _write_json_atomic(self._job_dir(handle) / 'task-report.json', report, kind='task-report')
-            self._write_status(replace(status, report_available=True, task_status='failed'))
+            # A crash can occur after the calculation finished but before its
+            # supervisor published the terminal job state. Preserve both files.
+            job_path = self._report_path(handle)
+            task_path = self._job_dir(handle) / 'task-report.json'
+            job = _saved_report(job_path, handle)
+            task = _saved_report(task_path, handle)
+            if job is not None and task is not None and job != task:
+                raise ExecutorContractError('Conflicting TaskReports for {0}'.format(handle.run_id))
+            report = job or task or self._failure_report(handle, status)
+            if job is None:
+                _write_json_atomic(job_path, report, kind='task-report')
+            if task is None:
+                _write_json_atomic(task_path, report, kind='task-report')
+            self._write_status(replace(status, report_available=True, task_status=report['execution_status']))
         return super().fetch(handle)
 
     def status(self, handle: Any) -> JobStatus:
@@ -212,8 +263,18 @@ class LocalProcessExecutor(LocalExecutor):
         with self._process_lock:
             process = self._processes.get(self._job_dir(normalized))
         if process is None:
-            identity = read_process_identity(self._job_dir(normalized) / PROCESS_FILENAME, normalized)
-            if identity is None or identity_is_running(identity):
+            directory = self._job_dir(normalized)
+            identity = read_process_identity(directory / PROCESS_FILENAME, normalized)
+            if identity is None:
+                launch = read_process_identity(directory / _LAUNCH_FILENAME, normalized)
+                if launch is None or identity_is_running(launch):
+                    submitted = datetime.fromisoformat(normalized.submitted_at.replace('Z', '+00:00'))
+                    if time.time() - submitted.timestamp() > _HANDSHAKE_TIMEOUT:
+                        raise ExecutorContractError(
+                            'Local worker startup is unconfirmed. Reconcile this job before resubmitting.'
+                        )
+                    return status
+            elif identity_is_running(identity):
                 return status
             return_code = 'unknown (worker no longer running)'
         else:

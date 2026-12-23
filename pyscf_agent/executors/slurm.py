@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from .job_paths import claim_runs, collectable_status as _collectable_status, job_directory, release_runs
 
-from pyscf_agent.executors.commands import run_bounded, command_timeout
+from pyscf_agent.executors.commands import run_bounded, command_timeout, worker_environment
 
 from pyscf_agent.timestamps import utc_timestamp as _utc_timestamp
 
@@ -128,6 +128,7 @@ _QUEUED_STATES = {
 }
 _RUNNING_STATES = {
     'RUNNING',
+    'SUSPENDED',
     'COMPLETING',
     'SIGNALING',
     'STAGE_OUT',
@@ -148,7 +149,7 @@ _FAILED_STATES = {
 
 def _default_command_runner(args: Sequence[str]) -> subprocess.CompletedProcess:
     return run_bounded(
-        list(args),
+        list(args), env=worker_environment(),
         capture_output=True,
         check=False,
         text=True,
@@ -385,6 +386,12 @@ class SlurmExecutor:
         return_code = int(getattr(result, 'returncode', 0))
         if return_code != 0:
             stderr = str(getattr(result, 'stderr', '') or '').strip()
+            # Some Slurm versions return an error for a job that left the
+            # queue. Only this diagnostic may fall through to accounting.
+            if (operation == 'squeue' and '--jobs' in args and
+                    re.fullmatch(r'(?:squeue: )?(?:slurm_load_jobs error: )?invalid job id specified',
+                                 stderr, re.IGNORECASE)):
+                return None
             raise ExecutorContractError(
                 '{0} failed with exit code {1}: {2}'.format(
                     operation,
@@ -487,7 +494,10 @@ class SlurmExecutor:
             for task in normalized_tasks
         ]
         run_directories = _run_directories(normalized_tasks)
-        claim_runs(run_directories, batch_id)
+        try:
+            claim_runs(run_directories, batch_id)
+        except OSError as exc:
+            raise SubmissionRejectedError('Could not reserve Slurm runs: {0}'.format(exc)) from exc
         try:
             runtime_identity = load_runtime_identity()
             manifest_path, script_path = self._write_batch_files(
@@ -648,8 +658,6 @@ class SlurmExecutor:
         cancel_requested = (
             self._job_dir(normalized) / SLURM_CANCEL_REQUEST_FILENAME
         ).is_file()
-        if state is None and cancel_requested and persisted_error is None:
-            state, raw_state = JobState.CANCELLED, 'no longer known after scancel'
         if state is None:
             if persisted_error is not None:
                 raise ExecutorContractError(
@@ -706,7 +714,7 @@ class SlurmExecutor:
         )
         try:
             return self.status(normalized)
-        except (ExecutorContractError, OSError):
+        except (ExecutorContractError, JobNotFoundError, OSError):
             return replace(current, message='Cancellation requested through scancel.')
 
     def fetch(self, handle: Any) -> Dict[str, Any]:
@@ -891,10 +899,15 @@ class SlurmExecutor:
         normalized_tasks = list(tasks)
         if not normalized_tasks:
             return []
+        if any(not isinstance(task, BatchTask) for task in normalized_tasks):
+            raise TypeError('tasks must contain BatchTask objects')
+        task_ids = [task.task_id for task in normalized_tasks]
+        if len(set(task_ids)) != len(task_ids):
+            raise SubmissionIncompleteError(
+                'BatchTask task_id values must be unique across all batches', unsubmitted=task_ids,
+            )
         groups: 'OrderedDict[str, List[BatchTask]]' = OrderedDict()
         for task in normalized_tasks:
-            if not isinstance(task, BatchTask):
-                raise TypeError('tasks must contain BatchTask objects')
             try:
                 profile_id = self._requested_or_automatic_profile(task, resource_profile)
             except ValueError as exc:
@@ -935,6 +948,9 @@ class SlurmExecutor:
         submitted = list(batches)
         if any(not isinstance(batch, BatchHandle) for batch in submitted):
             raise TypeError('batches must contain BatchHandle objects')
+        task_ids = [job.job_id.partition(':')[2] for batch in submitted for job in batch.jobs]
+        if '' in task_ids or len(set(task_ids)) != len(task_ids):
+            raise ExecutorContractError('Missing or duplicate Slurm task ID in batch receipts')
         reports: Dict[str, Dict[str, Any]] = {}
         artifacts: List[Dict[str, Any]] = []
         for batch in submitted:

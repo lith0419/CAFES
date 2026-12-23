@@ -3,6 +3,10 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict, Optional
 
+from pyscf_agent.backend.correlation.cas_execution import normalize_total_spin_options
+from pyscf_agent.input_validation import finite_float_list, integer
+from pyscf_agent.providers.block2.config import normalized_block2_provider_options
+
 
 CAS_METHODS = ('casci', 'casscf')
 
@@ -17,6 +21,39 @@ def normalize_active_space_solver_name(value: Any) -> Optional[str]:
     if normalized in ('block2', 'dmrg'):
         normalized = 'block2_dmrg'
     return normalized if normalized in ('fci', 'block2_dmrg') else None
+
+
+def validate_adaptive_solver(request: Dict[str, Any]) -> None:
+    """Validate declared CAS solver intent without requiring an already selected active space."""
+    solver = request.get('solver')
+    active = request.get('active_space')
+    active = active if isinstance(active, dict) else {}
+    for name, options in (
+        (solver.get('name'), solver.get('options')) if isinstance(solver, dict) else (solver, None),
+        (request.get('active_space_solver'), request.get('active_space_solver_options')),
+        (active.get('target_solver'), active.get('target_solver_options')),
+    ):
+        if name is None and options is None:
+            continue
+        if options is not None and not isinstance(options, dict):
+            raise ValueError('Adaptive molecular solver options must be an object.')
+        normalized = normalize_active_space_solver_name('fci' if name is None else name)
+        if not normalized:
+            raise ValueError('Unsupported adaptive molecular solver: {0}'.format(name))
+        if normalized == 'block2_dmrg':
+            normalized_block2_provider_options(options, include_defaults=False)
+        elif options:
+            system = request.get('system')
+            spin = request.get('spin', system.get('spin', 0) if isinstance(system, dict) else 0)
+            normalize_total_spin_options(options, integer(spin, 'spin'))
+            nroots = integer(options.get('nroots', 1), 'solver.options.nroots')
+            if nroots < 1:
+                raise ValueError('solver.options.nroots must be a positive integer.')
+            if options.get('state_average_weights') is not None:
+                weights = finite_float_list(options['state_average_weights'], 'solver.options.state_average_weights')
+                if nroots < 2 or len(weights) != nroots or min(weights) < 0 or abs(sum(weights) - 1.0) > 1e-8:
+                    raise ValueError('state_average_weights require multiple roots and one nonnegative '
+                                     'weight per root, summing to one.')
 
 
 def active_space_solver_contract_from_request(

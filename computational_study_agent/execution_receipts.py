@@ -207,10 +207,15 @@ def inspect_receipt(
     # purged by the scheduler; status polling must not reopen those receipts.
     if receipt.get('status') == 'collected':
         updated = copy.deepcopy(receipt)
-        count = len(jobs_from_receipt(receipt))
+        jobs = jobs_from_receipt(receipt)
+        count = len(jobs)
         # Collection keeps the final state of every job. Older receipts lack it.
         cases = (receipt.get('status_summary') or {}).get('cases') or []
-        cases = cases if len(cases) == count and all(item.get('terminal') for item in cases) else []
+        # After a partial retry only a subset of the original jobs is current.
+        cases = [item for item in cases if item.get('case_id') in jobs and item.get('terminal')
+                 and item.get('job_id', jobs[item['case_id']].job_id) == jobs[item['case_id']].job_id]
+        if len(cases) != count or {item['case_id'] for item in cases} != set(jobs):
+            cases = []
         updated['status_summary'] = {
             'status': 'collected', 'expected': count, 'terminal': count,
             'report_available': count,

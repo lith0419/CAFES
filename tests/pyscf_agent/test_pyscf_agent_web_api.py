@@ -449,16 +449,17 @@ class WebApiTests(unittest.TestCase):
         backend = DummyBackend()
         builder = DummyLLMBuilder({})
 
-        status, headers, body = web_api.handle_run_request(
-            json.dumps({'prepared_request': '{"basis": "sto-3g"}'}).encode('utf-8'),
-            task_executor=LocalExecutor(request_runner=backend.execute_request),
-            llm_request_builder=builder,
-        )
+        with tempfile.TemporaryDirectory() as root:
+            status, headers, body = web_api.handle_run_request(
+                json.dumps({'prepared_request': '{"basis": "sto-3g"}', 'work_dir': root}).encode('utf-8'),
+                task_executor=LocalExecutor(request_runner=backend.execute_request),
+                llm_request_builder=builder,
+            )
 
         payload = json.loads(body.decode('utf-8'))
         self.assertEqual(status.value, 200)
         self.assertEqual(headers['Content-Type'], 'application/json; charset=utf-8')
-        self.assertEqual(backend.calls, [('{"basis": "sto-3g"}', 'web', 'en', None, None)])
+        self.assertEqual([call[:4] for call in backend.calls], [('{"basis": "sto-3g"}', 'web', 'en', root)])
         self.assertEqual(payload['execution_status'], 'stubbed')
         self.assertEqual(payload['messages'][-1]['role'], 'assistant')
         self.assertEqual(len(builder.feedback_calls), 1)
@@ -661,7 +662,9 @@ class WebApiTests(unittest.TestCase):
             })}
             self.assertEqual(run(**saved_model), (200, [(root, 'builder-run')]))
             # The same input file again: a new run beside the first one.
-            self.assertEqual(run(**saved_model), (200, [(root, None)]))
+            status, [(work_dir, run_id)] = run(**saved_model)
+            self.assertEqual((status, work_dir), (200, root))
+            self.assertNotEqual(run_id, 'builder-run')
 
     def test_handle_prepare_request_returns_builder_payload(self):
         builder = DummyLLMBuilder({

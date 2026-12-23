@@ -1,12 +1,21 @@
 """Bounded control-plane commands; scientific jobs have separate lifetimes."""
 from __future__ import annotations
 
+import os
 import subprocess
 from typing import Any, Sequence
 
 CONTROL_TIMEOUT_SECONDS = 60.0
 DEPLOYMENT_TIMEOUT_SECONDS = 300.0
 BULK_TIMEOUT_SECONDS = 1800.0
+
+
+def worker_environment() -> dict[str, str]:
+    """Only the calling application needs the model connection and credentials."""
+    return {
+        name: value for name, value in os.environ.items()
+        if not name.startswith('PYSCF_AGENT_LLM_') and name != 'OPENAI_API_KEY'
+    }
 
 
 class CommandTimeoutError(TimeoutError):

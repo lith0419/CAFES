@@ -141,6 +141,21 @@ def validate_plan(self, plan: Any) -> Tuple[StudyPlan, List[ValidationIssue]]:
     return study_plan, issues
 
 
+def _build_reviewable(builder, *args):
+    """Report inputs that a plan builder rejects as validation issues."""
+    try:
+        return builder(*args)
+    except StudyApplicationValidationError:
+        raise
+    except ValueError as exc:
+        # Resolved case inputs are checked by their owning operation engine.
+        # Preserve the same reviewable validation outcome for every adapter.
+        raise StudyApplicationValidationError(
+            'study_plan',
+            [ValidationIssue(severity='error', code='study_plan_build_failed', message=str(exc))],
+        ) from exc
+
+
 def prepare_plan(
     self,
     spec: Any,
@@ -150,21 +165,7 @@ def prepare_plan(
     study_spec, spec_issues = self.validate_spec(spec)
     self._raise_for_issues('study_spec', spec_issues)
     study_spec = self._bind_spec_resources(study_spec, resource_profile)
-    try:
-        plan = self._plan_builder(study_spec)
-    except ValueError as exc:
-        # Resolved case inputs are checked by their owning operation engine.
-        # Preserve the same reviewable validation outcome for every adapter.
-        raise StudyApplicationValidationError(
-            'study_plan',
-            [
-                ValidationIssue(
-                    severity='error',
-                    code='study_plan_build_failed',
-                    message=str(exc),
-                )
-            ],
-        ) from exc
+    plan = _build_reviewable(self._plan_builder, study_spec)
     ensure_plan_cost_estimate(plan)
     plan_issues = list(self._plan_validator(plan))
     self._raise_for_issues('study_plan', plan_issues)
@@ -292,7 +293,7 @@ def build_adaptive_plan(
                 )
             ],
         )
-    payload = self._adaptive_plan_builder(study_spec, options or {})
+    payload = _build_reviewable(self._adaptive_plan_builder, study_spec, options or {})
     issues: List[ValidationIssue] = []
     initial_scan_spec = payload.get('initial_scan_spec')
     if isinstance(initial_scan_spec, dict):

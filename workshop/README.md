@@ -2,18 +2,18 @@
 
 Hands-on introduction to strong correlation and CAFES for graduate students in
 computational chemistry. No prior experience with multireference methods is
-assumed. All calculations run on one CPU core in seconds to about a minute.
+assumed. All calculations run on one CPU core in seconds to about two minutes.
 
 ## Contents
 
-| Notebook | Topic | Teaching time | Compute time* |
+| Notebook | Topic | Time slot | Compute time* |
 | --- | --- | --- | --- |
 | `00_setup.ipynb` | Environment check, where results go, CAFES entry points | 10 min | 2 s |
 | `01_why_strong_correlation.ipynb` | H₂ and N₂ bond breaking with plain PySCF: RHF/UHF/FCI, CCSD(T) failure, natural occupations | 20 min | 10 s |
-| `02_cafes_adaptive_scan.ipynb` | Single CAFES calculation and its records; adaptive N₂ Study: diagnostics → routing → active-space review → CASSCF + NEVPT2; spot check against PySCF | 30 min | 45 s |
-| `03_pes_correlation_map.ipynb` | 5 × 5 H₂O double-dissociation surface: correlation-risk map, active-space review, and a symmetry check that finds an inconsistent result | 20 min | 85 s |
-| `04_bonus_avoided_crossing_lif.ipynb` | *(bonus / homework)* LiF ionic–covalent avoided crossing with SA-CASSCF | homework | 2 s |
-| `05_model_hamiltonians.ipynb` | Hubbard dimer vs exact result; 6-site extended Hubbard ring U–V scan with grid refinement; saved honeycomb DMET example; Web UI | 20 min | 70 s |
+| `02_cafes_adaptive_scan.ipynb` | Single CAFES calculation and its records; adaptive N₂ Study: diagnostics → routing → active-space review → CASSCF + NEVPT2; spot check against PySCF | 25 min | 35 s |
+| `03_pes_correlation_map.ipynb` | The core case: 5 × 5 H₂O double-dissociation surface, checked by symmetry, against FCI reference energies (mean error, largest error, nonparallelity error) and at held-out geometries (interpolation error) | 30 min | 80 s |
+| `04_bonus_avoided_crossing_lif.ipynb` | *(homework)* LiF ionic–covalent avoided crossing with SA-CASSCF; estimate of the electronic coupling | homework | 4 s |
+| `05_model_hamiltonians.ipynb` | Hubbard dimer vs exact result; 6-site extended Hubbard ring U–V scan with automatic grid refinement; saved honeycomb DMET example; Web UI | 20 min | 90–140 s |
 
 \* Measured on one core (`OMP_NUM_THREADS=1`) of a laptop. Older laptops may need
 about twice as long.
@@ -22,23 +22,29 @@ Suggested schedule:
 
 | Minutes | Activity | What students decide or check |
 | --- | --- | --- |
-| 0–10 | Introduction, notebook 00 | Does my setup work? |
-| 10–30 | Notebook 01 | Which part of the CCSD(T) curve is unreliable? |
-| 30–60 | Notebook 02 | Would I approve these active spaces? |
-| 60–65 | Break (leave the kernels running) | |
-| 65–85 | Notebook 03 | All points succeeded: is the surface right? |
-| 85–105 | Notebook 05 with the Web interface | Can I find one point of my scan in the browser? |
-| 105–115 | Buffer to catch up, or the saved DMET example | |
-| 115–120 | Closing question | Which successful calculation would I check again, and why? |
+| 0–10 | Introduction, notebook 00 | Can I reproduce a known result here? |
+| 10–30 | Notebook 01 | Which part of the CCSD(T) curve is unreliable, and how do I notice? |
+| 30–55 | Notebook 02 | Would I approve these active spaces? (Write one sentence; notebook 03 returns to it.) |
+| 55–60 | Break (leave the kernels running) | |
+| 60–90 | Notebook 03 | Vote: smaller average error or more consistent error? Where would one more calculation help most? |
+| 90–110 | Notebook 05 with the Web interface | Where did the refinement spend its points, and what is still unresolved? |
+| 110–120 | Closing discussion | see below |
+
+**Closing question.** A calculation can converge, pass every automated check, and still
+give the wrong answer. What evidence would make you trust it?
+
+To save time in notebook 05, run the cells up to the scan and discuss the Hubbard dimer
+while the scan runs. The saved DMET example can be left for later.
 
 Notebook 04 is homework.
 
 `cafes_workshop.py` holds small helpers the notebooks import (waiting for a
 background Study, stripping units, printing tables, starting the Web interface).
 `check_env.py` is the environment check that notebook 00 runs,
-`execute_notebooks.py` refreshes the executed copies, and `requirements.txt` lists what pip installs. `executed/` contains copies of all
-notebooks with their outputs, as a fallback if a calculation fails or runs too
-slowly during the session.
+`execute_notebooks.py` refreshes the executed copies, and `requirements.txt` lists what pip installs.
+`data/` holds the FCI reference energies of H₂O for notebook 03 and the script that calculated them.
+`executed/` contains copies of all notebooks with their outputs, as a fallback if a
+calculation fails or runs too slowly during the session.
 
 ## Setup
 
@@ -49,11 +55,11 @@ about 450 MB), which is slow when a whole room downloads at once.
 1. Get the workshop folder together with the examples it uses:
 
    ```bash
-   git clone --branch v0.3.1rc6 --depth 1 https://github.com/lith0419/CAFES.git
+   git clone --branch v0.3.1rc8 --depth 1 https://github.com/lith0419/CAFES.git
    cd CAFES
    ```
 
-   (or download and unpack the source snapshot of the 0.3.1rc6 release).
+   (or download and unpack the source snapshot of the 0.3.1rc8 release).
 
 2. Install CAFES and JupyterLab with pip into a virtual environment:
 
@@ -102,13 +108,13 @@ its address, your username and the CAFES installation there. The steps are in th
 repository under
 [Remote and Slurm execution](https://github.com/lith0419/CAFES/blob/main/docs/guides/remote-execution.md#ssh-to-slurm).
 
-## Known issues (CAFES 0.3.1)
+## Known issues
 
-* **N₂ beyond 2.2 Å (fixed in 0.3.1).** CAFES 0.3.0 and earlier projected
+* **N₂ beyond 2.2 Å (only CAFES 0.3.0 and earlier).** These versions projected
   continued CASSCF orbitals in real space between geometries, which made the
-  2.4 Å point converge to a wrong local solution. In 0.3.1, CAS energies of
-  the adaptive N₂ Study match cold-start PySCF CASSCF up to 2.6 Å. Do not
-  extend the grid beyond 2.2 Å with CAFES 0.3.0.
+  2.4 Å point converge to a wrong local solution. Do not extend the grid beyond
+  2.2 Å with them. In later versions, CAS energies of the adaptive N₂ Study
+  match cold-start PySCF CASSCF up to 2.6 Å.
 * **Mirror-equivalent H₂O points.** In notebook 03, geometries related by
   r₁ ↔ r₂ should have identical energies, but in one or two of the ten pairs the CASSCF
   energies differ by up to about 1.4 mHa (about 2.5 mHa after NEVPT2). The fifth

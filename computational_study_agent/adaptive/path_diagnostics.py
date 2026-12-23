@@ -137,12 +137,7 @@ def _sample_rows(
             'path_restart_endpoint_side': row.get('path_restart_endpoint_side'),
         })
     samples.sort(key=lambda item: (item['x'], item['case_id']))
-    unique = []
-    for sample in samples:
-        if unique and abs(sample['x'] - unique[-1]['x']) < 1e-12:
-            continue
-        unique.append(sample)
-    return unique
+    return samples
 
 
 def _validated_endpoint_case_ids(report: Dict[str, Any]) -> set[str]:
@@ -424,10 +419,31 @@ def analyze_scan_path(report: Dict[str, Any]) -> Dict[str, Any]:
         'validated_findings': [],
         'summary': 'Energy diagnostics need four points. Orbital comparisons need adjacent compatible CASSCF results.',
     }
+    excluded = [
+        row.get('case_id') for row in rows
+        if row.get('publication_eligible') is not None and row.get('publication_eligible') is not True
+    ]
+    if excluded:
+        base['excluded_case_ids'] = excluded
+        base['summary'] = 'Path diagnostics skipped because the scan contains publication-ineligible points.'
+        return base
     if not coordinate or not energy:
         return base
 
+    for name in _case_variable_names(payload):
+        if name == coordinate:
+            continue
+        values = [
+            case['variables'].get(name) for case in payload.get('cases') or []
+            if isinstance(case, dict) and isinstance(case.get('variables'), dict)
+        ]
+        if any(value != values[0] for value in values[1:]):
+            base['summary'] = 'Path diagnostics require one series. Split the scan by {0}.'.format(name)
+            return base
     samples = _sample_rows(rows, coordinate, energy)
+    if any(abs(right['x'] - left['x']) < 1e-12 for left, right in zip(samples, samples[1:])):
+        base['summary'] = 'Path diagnostics require a unique sample at each coordinate.'
+        return base
     base['sample_count'] = len(samples)
     links = _active_space_links(payload, samples)
     if links:

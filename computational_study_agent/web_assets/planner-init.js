@@ -94,6 +94,18 @@ document.getElementById('study-spec').addEventListener('input', () => {
   snapshotCurrentTaskSession();
 });
 window.addEventListener('message', handleBuilderMessage);
+// Changes in controls can precede the corresponding StudySpec update (e.g. editing a grid tolerance).
+window.addEventListener('input', event => {
+  const session = activeTaskSession();
+  if (!session || event.target.id === 'goal' || currentSavedStudy) return;
+  if (event.target.closest('#study-inputs') || [
+    'work-dir', 'execution-target', 'resource-profile', 'study-system', 'study-mode', 'planner-template', 'study-spec',
+  ].includes(event.target.id) || event.target.id.startsWith('adaptive-')) {
+    session.inputRevision = (session.inputRevision || 0) + 1;
+    setStatus('draft-status', '');
+    setStatus('run-status', 'Inputs changed. Build the updated plan before running.');
+  }
+});
 updateEffectiveWorkDir();
 syncDatasetTemplateControls();
 syncAdaptiveActiveSpaceControls();

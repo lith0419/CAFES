@@ -1,6 +1,8 @@
 // This view reads the agent's saved artifacts. It owns no execution workflow.
 let savedStudyPollTimer = null;
 let savedStudyRefreshVersion = 0;
+let savedStudyListVersion = 0;
+let savedStudyOpenVersion = 0;
 let savedStudyStopping = false;
 
 function syncStudyStopButton(execution) {
@@ -59,8 +61,8 @@ function savedStudyRequest() {
 function syncSavedStudyControls() {
   const saved = Boolean(currentSavedStudy);
   syncStudyStopButton(null);
-  // Saved inputs belong to the agent; use New Task to draft a different Study.
-  ['build-plan', 'load-example', 'draft-with-llm', 'study-system', 'study-mode',
+  // Saved inputs stay locked. The conversation can still prepare retries or analyze results.
+  ['build-plan', 'load-example', 'study-system', 'study-mode',
     'planner-template', 'execution-target', 'resource-profile', 'study-inputs',
     'adaptive-initial-scan-strategy', 'adaptive-active-space-solver',
     'adaptive-active-space-localization', 'adaptive-orbital-ordering',
@@ -92,10 +94,14 @@ function takeSavedStudyLocation() {
 }
 
 async function listSavedStudies() {
+  const version = ++savedStudyListVersion;
+  const session = activeTaskSession();
+  const request = {work_dir: executionWorkDir(), execution_target: selectedExecutionTarget()};
+  const isCurrent = () => version === savedStudyListVersion && session === activeTaskSession()
+    && request.work_dir === executionWorkDir() && request.execution_target === selectedExecutionTarget();
   try {
-    const payload = await postJson('/api/study-list', {
-      work_dir: executionWorkDir(), execution_target: selectedExecutionTarget(),
-    });
+    const payload = await postJson('/api/study-list', request);
+    if (!isCurrent()) return;
     const options = payload.studies.map((study) => {
       const duplicate = payload.studies.filter(item => item.study_id === study.study_id).length > 1;
       const location = duplicate ? ` · ${study.work_dir}` : '';
@@ -108,6 +114,7 @@ async function listSavedStudies() {
     syncSelectedStudyButton();
     setStatus('saved-study-status', `${options.length} saved Studies in this work directory.`);
   } catch (error) {
+    if (!isCurrent()) return;
     setStatus('saved-study-status', error.message, 'error');
   }
 }
@@ -152,20 +159,26 @@ async function openSelectedStudy() {
 
 async function openReportExample(studyId) {
   if (!studyId) return;
+  const session = activeTaskSession();
+  const revision = session?.inputRevision;
+  const current = () => session === activeTaskSession() && session?.inputRevision === revision;
   const button = document.getElementById('open-selected-study');
   button.disabled = true;
   setStatus('saved-study-status', 'Generating example figures from saved results…');
   try {
     await executionTargetsReady;
+    if (!current()) return;
     const imported = await postJson('/api/study-example-import', {
       study_id: studyId, work_dir: executionWorkDir(),
     });
+    if (!current()) return;
     const opened = await openSavedStudy({studyId: imported.study_id, workDir: imported.work_dir,
       executionTarget: imported.execution_target});
+    if (!current() && currentSavedStudy?.studyId !== imported.study_id) return;
     if (!opened) throw new Error('The example could not be opened. See the Saved Study status.');
     setStatus('saved-study-status', 'Example loaded. Figures were generated from saved results.');
   } catch (error) {
-    setStatus('saved-study-status', error.message, 'error');
+    if (current()) setStatus('saved-study-status', error.message, 'error');
   } finally {
     syncSelectedStudyButton();
   }
@@ -182,9 +195,13 @@ async function openSavedStudy(options = {}) {
     execution_target: options.executionTarget || selectedExecutionTarget(),
   };
   const openingSession = activeTaskSession();
+  const revision = openingSession?.inputRevision;
+  const version = ++savedStudyOpenVersion;
+  const current = () => version === savedStudyOpenVersion && activeTaskSession() === openingSession
+    && openingSession?.inputRevision === revision;
   try {
     const saved = await postJson('/api/study-open', request);
-    if (activeTaskSession() !== openingSession) return;
+    if (!current()) return;
     const plan = saved.plan || saved.initial_scan_plan || {};
     const existing = taskSessions.find((session) => session.currentSavedStudy
       && session.currentSavedStudy.studyId === studyId
@@ -212,7 +229,7 @@ async function openSavedStudy(options = {}) {
     currentSavedStudy = { studyId, workDir: saved.work_dir, executionTarget: request.execution_target };
     return await refreshSavedStudy(saved);
   } catch (error) {
-    if (activeTaskSession() === openingSession) {
+    if (current()) {
       setStatus('saved-study-status', error.message, 'error');
     }
   }
@@ -244,9 +261,11 @@ async function refreshSavedStudy(loaded = null, reconcileCompletedReview = true)
     }
     lockWorkDirectory(`${saved.work_dir}/${saved.study_id}`, saved.work_dir);
     document.getElementById('study-mode').value = saved.mode;
-    document.getElementById('execution-target').value = identity.executionTarget;
     syncStudyModeControls();
     syncSavedStudyControls();
+    if (typeof restoreExecutionTargetSelection === 'function') {
+      restoreExecutionTargetSelection(identity.executionTarget, plan?.resource_policy?.resource_profile, true);
+    }
     if (saved.mode === 'adaptive' && !report) currentAdaptivePreview = saved;
     renderPlan(plan);
     const dataset = plan && plan.comparison && plan.comparison.dataset_spec;
@@ -321,14 +340,17 @@ async function startSavedStudy() {
     return;
   }
   if (!currentSavedStudy || currentReviewGate) return;
+  const identity = currentSavedStudy;
   invalidateStudyAnalysis();
   snapshotCurrentTaskSession();
   document.getElementById('run-study').disabled = true;
   try {
     const result = await postJson('/api/study-start', savedStudyRequest());
+    if (currentSavedStudy !== identity) return;
     setStatus('run-status', result.started ? 'Agent started. You can close this page and reopen the Study later under "Open a saved Study or example".' : 'Agent is already running.', 'ok');
     await refreshSavedStudy();
   } catch (error) {
+    if (currentSavedStudy !== identity) return;
     renderReturnedCostReview(error, currentStudyMode() === 'adaptive' ? 'initial' : 'static');
     setStatus('run-status', error.message, 'error');
   }
@@ -336,12 +358,15 @@ async function startSavedStudy() {
 
 async function collectSavedStudy() {
   if (!currentSavedStudy) return;
+  const identity = currentSavedStudy;
   document.getElementById('collect-saved-study').disabled = true;
   try {
     const result = await postJson('/api/study-execution-collect', savedStudyRequest());
+    if (currentSavedStudy !== identity) return;
     setStatus('run-status', result.message || 'Saved Study results collected.', 'ok');
     await refreshSavedStudy();
   } catch (error) {
+    if (currentSavedStudy !== identity) return;
     setStatus('saved-study-status', error.message, 'error');
   }
 }

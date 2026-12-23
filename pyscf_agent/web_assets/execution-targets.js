@@ -88,12 +88,12 @@
     renderRuntimeBinding(selected);
   }
 
-  function renderProfiles(select, payload, targetId) {
+  function renderProfiles(select, payload, targetId, preferredProfile) {
     const profiles = Array.isArray(payload.profiles) && payload.profiles.length
       ? payload.profiles
       : [{ id: 'auto', label: 'Auto' }];
     const ids = new Set(profiles.map((profile) => String(profile.id)));
-    const previous = storedProfile(targetId);
+    const previous = preferredProfile || storedProfile(targetId);
     const defaultProfile = String(payload.default_profile || 'auto');
     selectedProfile = ids.has(previous)
       ? previous
@@ -111,7 +111,7 @@
     rememberProfile(targetId, selectedProfile);
   }
 
-  async function initializeResourceProfileSelect(targetId, selectId) {
+  async function initializeResourceProfileSelect(targetId, selectId, {profile, locked = false} = {}) {
     const select = resourceSelect(selectId);
     if (!select) {
       return null;
@@ -131,7 +131,7 @@
       if (loadSerial !== profileLoadSerial || normalizedTarget !== selectedExecutionTarget()) {
         return null;
       }
-      renderProfiles(select, payload, normalizedTarget);
+      renderProfiles(select, payload, normalizedTarget, profile);
     } catch (error) {
       if (loadSerial !== profileLoadSerial || normalizedTarget !== selectedExecutionTarget()) {
         return null;
@@ -142,6 +142,7 @@
       }, normalizedTarget);
       select.title = error instanceof Error ? error.message : String(error);
     }
+    if (locked) select.disabled = true;
     if (select.dataset.profileListener !== 'true') {
       select.addEventListener('change', () => {
         selectedProfile = select.value || 'auto';
@@ -150,6 +151,24 @@
       select.dataset.profileListener = 'true';
     }
     return select.value;
+  }
+
+  function restoreExecutionTargetSelection(targetId, profile, locked = false) {
+    const target = targetSelect();
+    if (!targetId || !target) return;
+    const changed = target.value !== targetId;
+    target.value = targetId;
+    renderRuntimeBinding(targetId);
+    const select = resourceSelect();
+    if (!select || !target.value) return;
+    // Reuse the loaded options on repeated refreshes and when two drafts use the same target.
+    if (!changed && select.value && (!profile || [...select.options].some(option => option.value === profile))) {
+      if (profile) select.value = profile;
+      selectedProfile = select.value;
+      select.disabled = locked || select.options.length <= 1;
+      return;
+    }
+    return initializeResourceProfileSelect(targetId, undefined, {profile, locked});
   }
 
   async function initializeExecutionTargetSelect(selectId) {
@@ -198,6 +217,7 @@
 
   global.initializeExecutionTargetSelect = initializeExecutionTargetSelect;
   global.initializeResourceProfileSelect = initializeResourceProfileSelect;
+  global.restoreExecutionTargetSelection = restoreExecutionTargetSelection;
   global.selectedExecutionTarget = selectedExecutionTarget;
   global.selectedResourceProfile = selectedResourceProfile;
 })(window);

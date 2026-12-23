@@ -200,6 +200,18 @@ class RetryActionTests(unittest.TestCase):
         self.assertEqual(result['retry_action']['action']['case_ids'], ['case-0003'])
         self.assertEqual(result['retry_action']['execution_case_ids'], ['case-0003'])
 
+    def test_retry_command_uses_saved_id_and_typed_overrides(self):
+        from computational_study_agent.planner_intent import classify_goal
+
+        goal = 'Retry CASE-0001 max_cycle 050'
+        self.assertEqual(resolve_retry_cases(goal, self.first.to_dict()), ['case-0001'])
+        self.assertEqual(classify_goal(goal)['overrides'], {'runtime.max_cycle': 50})
+        self.assertIs(classify_goal('retry case-0001 impurity_scf_diis FALSE')['overrides'][
+            'solver.options.impurity_scf_diis'], False)
+        for invalid in ('max_cycle true', 'max_iterations 0', 'impurity_scf_diis 1'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                classify_goal('retry case-0001 ' + invalid)
+
     def test_status_selection_uses_saved_results_and_never_defaults_to_every_case(self):
         report = self.first.to_dict()
         report['cases'][1]['task_report']['structured_results']['converged'] = False

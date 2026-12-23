@@ -114,8 +114,7 @@ class LocalExecutor:
     ) -> Dict[str, Any]:
         if str(resource_profile or '').strip().lower() not in ('', 'auto'):
             raise ValueError('Local execution does not use Slurm resource profiles')
-        if not run_id:  # The workflow makes a unique one.
-            return self._execute(request, channel=channel, locale=locale, work_dir=work_dir, run_id=run_id)
+        run_id = str(run_id or '').strip() or make_run_id()
         validate_run_id(run_id)
         directory = resolve_work_dir(work_dir, run_id) / run_id
         if self._run_owner is None:

@@ -43,6 +43,39 @@ class StudyCancellationTests(unittest.TestCase):
         self.executor.cancel.assert_called_once()
         self.assertTrue(inspect_invocation(self.directory)['cancelled'])
         self.assertTrue((self.directory/'cases'/'one'/'job-state.json').exists())
+
+    def test_adaptive_stop_collects_only_started_cases_and_survives_restart(self):
+        from computational_study_agent.execution_receipts import StudyExecutionInterrupted
+        from pyscf_agent.executors import LocalProcessExecutor
+
+        worker = Mock(pid=None)
+        worker.poll.return_value = None
+        launch = Mock(return_value=worker)
+        executor = LocalProcessExecutor(popen_factory=launch)
+        service = StudyApplicationService(task_executor=executor)
+        root = str(self.root)
+        spec = {'name': 'N2', 'objective': 'scan', 'system_type': 'molecular', 'study_mode': 'adaptive',
+                'base_task': {'atom': 'N 0 0 0; N 0 0 $bond', 'basis': 'sto-3g', 'method': 'hf', 'restricted': True},
+                'observables': ['energy'], 'sweep': {'bond': [1.0, 1.5]}}
+        study_id = service.prepare_study(spec, work_dir=root)['study_id']
+        directory = self.root / study_id
+        prepared = service.load_study_preparation(study_id, work_dir=root)
+        with patch.object(executor, 'status', side_effect=RuntimeError('interrupted')):
+            with self.assertRaises(StudyExecutionInterrupted):
+                service.run_adaptive_study(prepared['study_spec'], options=prepared['options'],
+                                           work_dir=root, resume_study_id=study_id)
+        invocation = dict(self.inv, study_id=study_id, request={'mode': 'adaptive'})
+        (directory / 'study-invocation.json').write_text(json.dumps(invocation))
+        self.assertTrue(service.stop_study(study_id, work_dir=root)['cancelled'])
+        self.assertTrue((directory / 'adaptive-study-report.json').is_file())
+        restarted = StudyApplicationService(task_executor=LocalProcessExecutor(popen_factory=launch))
+        self.assertTrue(restarted.stop_study(study_id, work_dir=root)['cancelled'])
+        self.assertTrue(restarted.inspect_execution(study_id, work_dir=root)['can_collect'])
+        saved = restarted.collect_saved_study(study_id, work_dir=root)
+        self.assertIsNone(saved['adaptive']['refined_report'])
+        self.assertEqual(saved, restarted.collect_saved_study(study_id, work_dir=root))
+        launch.assert_called_once()
+
     def test_terminal_results_preserved_and_repeated_stop_is_safe(self):
         self.executor.status.return_value=SimpleNamespace(terminal=True,to_dict=lambda:{'state':'completed','terminal':True})
         self.assertTrue(self.stop()['cancelled']);self.assertTrue(self.stop()['cancelled'])

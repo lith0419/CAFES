@@ -5,6 +5,7 @@ from pyscf_agent.serialization import json_default
 import copy
 import hashlib
 import json
+import math
 from typing import Any, Dict, List, Optional
 
 from dataclasses import asdict, fields
@@ -21,6 +22,7 @@ from .active_space_contracts import (
     active_space_solver_contract_from_request,
     apply_strong_post_cas_correction,
     request_method_name,
+    validate_adaptive_solver,
 )
 from .initial_scan import (
     DEFAULT_METHOD_POLICY as DEFAULT_METHOD_POLICY,
@@ -32,6 +34,7 @@ from .initial_scan import (
     _normalize_options,
     _set_model_solver,
     initial_scan_method_for_options,
+    validate_adaptive_source,
 )
 from .study_active_space import resolve_study_active_space_contracts
 from ..planner import build_study_plan
@@ -214,6 +217,7 @@ def _configure_molecular_method_request(
 
     if method_name in CAS_METHODS:
         # Resolve the solver before a new orbital selection replaces active_space.
+        validate_adaptive_solver(request)
         solver, options = active_space_solver_contract_from_request(request)
         if solver:
             request['solver'] = {'name': solver, 'options': options}
@@ -341,10 +345,36 @@ def _decision_distance(variables: Dict[str, Any], decision: Dict[str, Any]) -> f
     return distance / max(comparable, 1)
 
 
-def _nearest_decision(variables: Dict[str, Any], decisions: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _nearest_decision(
+    variables: Dict[str, Any],
+    decisions: List[Dict[str, Any]],
+    *,
+    case_id: Optional[str] = None,
+    atom: Any = None,
+) -> Dict[str, Any]:
     if not decisions:
         raise ValueError('Cannot refine a study without initial-scan diagnostic decisions')
-    return min(decisions, key=lambda item: _decision_distance(variables, item))
+    matches = [item for item in decisions if case_id and item.get('case_id') == case_id]
+    if len(matches) > 1:
+        raise ValueError('Duplicate initial-scan decisions for {0}'.format(case_id))
+    if matches:
+        match = matches[0]
+        # A partial probe can reuse ordinal IDs for different coordinates.
+        # Only treat an ID as authoritative at the same point.
+        if not match.get('variables') or not variables or match['variables'] == variables:
+            if match.get('initial_scan_atom') is not None and match['initial_scan_atom'] != atom:
+                raise ValueError('Initial-scan geometry differs for {0}'.format(case_id))
+            return match
+    if not variables and case_id:
+        raise ValueError('No matching initial-scan decision for {0}'.format(case_id))
+    distances = [_decision_distance(variables, item) for item in decisions]
+    best = min(distances)
+    nearest = [item for item, distance in zip(decisions, distances) if math.isclose(distance, best, abs_tol=1e-12)]
+    if len(nearest) != 1:
+        raise ValueError('Ambiguous initial-scan decisions for {0}'.format(case_id or variables))
+    if best == 0 and nearest[0].get('initial_scan_atom') is not None and nearest[0]['initial_scan_atom'] != atom:
+        raise ValueError('Initial-scan geometry differs for {0}'.format(case_id))
+    return nearest[0]
 
 
 def _case_outputs_for_solver(original_outputs: List[str], solver: str) -> List[str]:
@@ -395,6 +425,7 @@ def _configure_active_space_solver_request(
 ) -> tuple[str, str]:
     if method not in CAS_METHODS:
         return method, method
+    validate_adaptive_solver(request)
     requested_solver, requested_options = active_space_solver_contract_from_request(request)
     solver = requested_solver or _active_space_solver_for_decision(
         selected_decision,
@@ -455,7 +486,7 @@ def _build_model_refined_plan_from_decisions(
     refined_cases: List[StudyCase] = []
     decision_log = []
     for case in base_plan.cases:
-        selected_decision = _nearest_decision(case.variables, decisions)
+        selected_decision = _nearest_decision(case.variables, decisions, case_id=case.case_id)
         solver = str(selected_decision.get('recommended_solver') or adaptive_options['method_policy']['weak']).lower()
         configured_solver_options = adaptive_options.get('model_solver_options')
         configured_solver_options = configured_solver_options if isinstance(configured_solver_options, dict) else {}
@@ -507,7 +538,9 @@ def _build_molecular_refined_plan_from_decisions(
     refined_cases: List[StudyCase] = []
     decision_log = []
     for case in base_plan.cases:
-        selected_decision = _nearest_decision(case.variables, study_decisions)
+        selected_decision = _nearest_decision(
+            case.variables, study_decisions, case_id=case.case_id, atom=case.request.get('atom'),
+        )
         method = str(
             selected_decision.get('recommended_method')
             or selected_decision.get('recommended_solver')
@@ -608,6 +641,7 @@ def build_refined_plan_from_decisions(
     if base_plan.system_type == 'model_hamiltonian':
         refined_payload = _build_model_refined_plan_from_decisions(base_plan, decisions, adaptive_options)
     elif base_plan.system_type == 'molecular':
+        validate_adaptive_source(base_spec_payload, base_plan.cases)
         refined_payload = _build_molecular_refined_plan_from_decisions(base_plan, decisions, adaptive_options)
     else:
         raise ValueError('Adaptive scan currently supports molecular or model_hamiltonian studies only')

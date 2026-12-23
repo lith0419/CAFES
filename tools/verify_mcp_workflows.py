@@ -70,19 +70,22 @@ class Campaign:
         self.persist()
         return result['study_id']
 
-    async def start(self, study_id, expected_runs):
+    async def start(self, study_id, expected_runs, *, retry_action=None):
         count = self.data['planned_task_runs'] + expected_runs
         if count > 10:
             raise ValueError('Campaign refuses more than ten planned Task runs')
         self.data['planned_task_runs'] = count
         self.persist()
+        if retry_action is not None:
+            # The campaign authorizes this previewed H2 subset only.
+            return await self.call('start_retry', study_id=study_id,
+                                   action_id=retry_action['action_id'], approve_cost=True)
         try:
             return await self.call('submit_study', study_id=study_id)
         except RuntimeError as exc:
             if 'CostApprovalRequired' not in str(exc):
                 raise
             # This opt-in campaign authorizes only the bounded H2 requests above.
-            # Changed retry inputs may require a fresh cost review.
             await self.call('review_study', study_id=study_id, action_id='approve_cost_estimate')
             return await self.call('submit_study', study_id=study_id)
 
@@ -150,12 +153,18 @@ class Campaign:
         self.data['studies']['retry']['initial_statuses'] = statuses
         self.check('mixed_real_convergence_results', statuses == ['unconverged', 'succeeded'])
         self.check('recovery_collect_does_not_resubmit', len(self.runs(study_id)) == 2)
-        await self.call('review_study', study_id=study_id, action_id='increase_recovery_max_cycle',
-                        case_ids=[initial['cases'][0]['case_id']], plan_kind='static')
+        selected = [initial['cases'][0]['case_id']]
+        review = await self.call('review_study', study_id=study_id, action_id='increase_recovery_max_cycle',
+                                 case_ids=selected, plan_kind='static')
+        retry = review['retry_action']
+        self.check('retry_scope_is_bounded', retry['execution_case_ids'] == selected)
         pending = await self.call('get_study_status', study_id=study_id)
-        self.check('review_survives_protocol_restart', pending['pending_review']['can_run'])
-        await self.start(study_id, 1)
+        self.check('review_survives_protocol_restart', pending['pending_review']['can_run'] and
+                   pending['pending_review']['action_id'] == retry['action_id'])
+        started = await self.start(study_id, 1, retry_action=retry)
+        self.check('started_saved_retry', started['mode'] == 'retry' and started['action_id'] == retry['action_id'])
         final = await self.collect(study_id)
+        self.check('retry_uses_reviewed_limit', final['cases'][0]['request']['runtime']['max_cycle'] == 400)
         self.check('selected_retry_succeeds', final['status'] == 'succeeded')
         self.check('unselected_result_is_unchanged', final['cases'][1] == initial['cases'][1])
         self.check('three_runs_and_attempts_2_1', len(self.runs(study_id)) == 3 and

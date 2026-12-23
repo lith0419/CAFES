@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cafes"
-version = "0.3.1rc6"
+version = "0.3.1rc8"
 description = "CAFES: A Correlation-Aware Agentic Framework for Electronic Structure"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -18,7 +18,7 @@ authors = [
 maintainers = [
   { name = "Tenghui Li", email = "tenghui.li@rutgers.edu" }
 ]
-dependencies = ["pyscf-agent==0.3.1rc6"]
+dependencies = ["pyscf-agent==0.3.1rc8"]
 
 [project.urls]
 Homepage = "https://github.com/lith0419/CAFES"
@@ -30,10 +30,10 @@ Paper = "https://arxiv.org/abs/2610.00943"
 DOI = "https://doi.org/10.5281/zenodo.24870924"
 
 [project.optional-dependencies]
-mcp = ["pyscf-agent[mcp]==0.3.1rc6"]
-block2 = ["pyscf-agent[block2]==0.3.1rc6"]
-embedding-runtime = ["pyscf-agent[embedding-runtime]==0.3.1rc6"]
-dmft-runtime = ["pyscf-agent[dmft-runtime]==0.3.1rc6"]
+mcp = ["pyscf-agent[mcp]==0.3.1rc8"]
+block2 = ["pyscf-agent[block2]==0.3.1rc8"]
+embedding-runtime = ["pyscf-agent[embedding-runtime]==0.3.1rc8"]
+dmft-runtime = ["pyscf-agent[dmft-runtime]==0.3.1rc8"]
 
 [tool.setuptools]
 packages = []

@@ -98,6 +98,22 @@ class PostprocessingContractTests(unittest.TestCase):
         for actual, expected in zip(measured['frame'], (16.0, 12.8)):
             self.assertAlmostEqual(actual, expected)
 
+    def test_plotting_leaves_the_callers_backend_and_figures_alone(self):
+        # In a notebook a changed backend silently hides every later figure.
+        import matplotlib
+        import matplotlib.pyplot as plt
+
+        original = matplotlib.get_backend()
+        self.addCleanup(plt.switch_backend, original)
+        plt.switch_backend('svg')  # any backend that differs from the one used for the files
+        own_figure = plt.figure()
+        self.addCleanup(plt.close, own_figure)
+        with tempfile.TemporaryDirectory() as folder:
+            pp.run_postprocessing(sample_report(), [{'x': 'U', 'y': 'energy'}], output_dir=folder)
+            self.assertTrue(list(Path(folder).glob('*.png')))
+        self.assertEqual(matplotlib.get_backend(), 'svg')
+        self.assertEqual(plt.get_fignums(), [own_figure.number])
+
     def test_fixed_plot_layouts_with_bundled_font_and_missing_preferred_font(self):
         # Linux commonly lacks Arial. Exercise its actual wider bundled fallback
         # even on hosts where Arial is installed, rather than mocking text bounds.

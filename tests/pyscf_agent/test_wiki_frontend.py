@@ -177,7 +177,10 @@ pending.resolve({candidates:[{candidate_id:'a/b',title:'Candidate'}],reused:true
 assert.match(p.nodes['study-wiki-extraction-status'].textContent,/previously staged/);
 assert.equal(p.nodes['study-wiki-extraction-links'].children[0].children[0].href,'/wiki/?candidate=a%2Fb');
 const saved=JSON.parse(JSON.stringify(c.taskSessions[0]));
+let restored;
+c.restoreExecutionTargetSelection=(target,profile,locked)=>{restored={target,locked};};
 c.restoreTaskSession(saved);
+assert.deepEqual(restored,{target:'local',locked:true});
 assert.equal(p.eval('currentAnalysisSnapshot.analysis_id'),'study-analysis');
 assert.equal(p.nodes['study-result-analysis'].textContent,'Study insight');
 c.currentReport.pending_review={status:'approved'};c.renderStudyAnalysisSnapshot();

@@ -612,22 +612,33 @@ function executionConversationIntent(message) {
 }
 
 async function draftWithLlm() {
-  const goal = document.getElementById('goal').value.trim();
+  const input = document.getElementById('goal');
+  const button = document.getElementById('draft-with-llm');
+  const goal = input.value.trim();
   if (!goal) {
     setStatus('draft-status', 'Send a planner message first.', 'error');
     return;
   }
-  appendPlannerMessage('user', goal);
-  document.getElementById('goal').value = '';
+  const session = activeTaskSession();
+  const revision = session?.inputRevision;
+  const view = session?.viewRevision;
+  let originalSpec = document.getElementById('study-spec').value;
+  const identity = typeof currentSavedStudy !== 'undefined' ? currentSavedStudy : null;
+  const sameTask = () => activeTaskSession() === session && session?.viewRevision === view
+    && (typeof currentSavedStudy !== 'undefined' ? currentSavedStudy : null) === identity;
+  const unchanged = () => sameTask() && session?.inputRevision === revision
+    && document.getElementById('study-spec').value === originalSpec;
   const executionIntent = executionConversationIntent(goal);
   if (executionIntent) {
+    appendPlannerMessage('user', goal);
+    input.value = '';
     setStatus('draft-status', executionIntent === 'collect' ? 'Collecting the recoverable execution...' : 'Checking the recoverable execution...');
     if (executionIntent === 'collect') {
       await collectCurrentExecution();
     } else {
       await inspectCurrentExecution();
     }
-    setStatus('draft-status', 'Planner execution check completed.', 'ok');
+    if (sameTask()) setStatus('draft-status', 'Planner execution check completed.', 'ok');
     return;
   }
   if (isHamiltonianDatasetPlanner()) {
@@ -636,36 +647,43 @@ async function draftWithLlm() {
     setStatus('draft-status', message, 'ok');
     return;
   }
-  if (!LLM_CONFIGURED && !currentSavedStudy) {
+  if (!LLM_CONFIGURED && !identity) {
     const message = 'LLM is not configured. Set PYSCF_AGENT_LLM_BASE_URL and PYSCF_AGENT_LLM_MODEL.';
     appendPlannerMessage('system', message);
     setStatus('draft-status', message, 'error');
     return;
   }
-  const requestContext = plannerRequestContext();
-  const draftIdentity = typeof currentSavedStudy !== 'undefined' ? currentSavedStudy : null;
-  const currentSpec = requestContext.studySpec;
-  appendPlannerMessage('trace', planningDecomposition(goal, currentSpec));
-  setStatus('draft-status', 'Planner is drafting an updated plan...');
-  document.getElementById('draft-with-llm').disabled = true;
+  const buildButton = document.getElementById('build-plan');
+  if (button.disabled || (!identity && buildButton.disabled)) return;
   try {
+    const requestContext = plannerRequestContext();
+    const currentSpec = requestContext.studySpec;
     // The structured StudySpec is the authoritative context. Feeding old
     // assistant errors back as part of the goal makes a one-point revision
     // look like a new incomplete study to the LLM.
-    const payload = await postJson('/api/study-llm-draft', {
-      ...(typeof currentSavedStudy !== 'undefined' && currentSavedStudy ? savedStudyRequest() : {}),
+    const request = {
+      ...(identity ? savedStudyRequest() : {}),
       goal,
       study_spec: currentSpec,
       study_mode: requestContext.mode,
       adaptive: requestContext.adaptive,
       study_state: studyStateForReviewAction(),
-    });
-    if ((typeof currentSavedStudy !== 'undefined' ? currentSavedStudy : null) !== draftIdentity) return;
+    };
+    const trace = planningDecomposition(goal, currentSpec);
+    appendPlannerMessage('user', goal);
+    appendPlannerMessage('trace', trace);
+    input.value = '';
+    setStatus('draft-status', 'Planner is drafting an updated plan...');
+    button.disabled = true;
+    buildButton.disabled = true;
+    const payload = await postJson('/api/study-llm-draft', request);
+    if (!unchanged()) return;
     if (payload.intent === 'retry_cases' || payload.needs_input) {
       if (payload.retry_action) {
         plannerState.pendingAction = payload.retry_action;
         renderRetryPreview();
         await refreshSavedStudy();
+        if (!sameTask()) return;
       }
       appendPlannerMessage('assistant', payload.message || (payload.retry_action
         ? `Retry preview ready: ${payload.retry_action.execution_case_ids.join(', ')}. Review and confirm below.`
@@ -677,7 +695,15 @@ async function draftWithLlm() {
       await analyzeStudyResults();
       return;
     }
+    if (identity) {
+      // A revised spec needs its own editable task. Keep the saved plan and its results together.
+      const spec = payload.study_spec;
+      if (!spec) throw new Error('The Planner returned no draft. The saved Study is unchanged.');
+      appendPlannerMessage('assistant', 'Opening a separate draft. Your saved Study remains available in the task list.');
+      createTaskSession({studySpec: spec, systemType: spec.system_type, studyMode: spec.study_mode});
+    }
     document.getElementById('study-spec').value = prettyJson(payload.study_spec);
+    originalSpec = document.getElementById('study-spec').value;
     syncStudySystemFromSpec(payload.study_spec);
     syncModelInputFileFromStudySpec();
     currentReport = null;
@@ -696,19 +722,33 @@ async function draftWithLlm() {
     appendPlannerMessage('assistant', `${payload.message || 'Draft updated.'} Select Build Plan to save the Study for review and execution.\n\n${summary}`);
     setStatus('draft-status', validationSummary(payload.validation_issues) || 'Draft ready. Build Plan to save it.', 'ok');
   } catch (error) {
+    if (!unchanged()) return;
+    if (!input.value) input.value = goal;
     const message = errorDetailMessage(error.payload || {}, error.message);
     appendPlannerMessage('system', message);
     setStatus('draft-status', message, 'error');
   } finally {
-    document.getElementById('draft-with-llm').disabled = false;
+    if (sameTask()) {
+      button.disabled = false;
+      buildButton.disabled = Boolean(identity);
+    }
   }
 }
 
 async function buildPlan() {
   const button = document.getElementById('build-plan');
   if (currentSavedStudy || button.disabled) return;
+  if (document.getElementById('execution-target').value === '' || document.getElementById('resource-profile').value === '') {
+    setStatus('run-status', 'Wait for execution targets and resource profiles to load before building.', 'error');
+    return;
+  }
   button.disabled = true;
   const session = activeTaskSession();
+  if (session) session.preparing = true;
+  const revision = session?.inputRevision;
+  const originalSpec = document.getElementById('study-spec').value;
+  const unchanged = () => session?.inputRevision === revision
+    && (activeTaskSession() !== session || document.getElementById('study-spec').value === originalSpec);
   const executionTarget = selectedExecutionTarget();
   setStatus('run-status', 'Preparing and saving the Study...');
   try {
@@ -721,6 +761,7 @@ async function buildPlan() {
       ...inputs, work_dir: executionWorkDir(), execution_target: executionTarget,
       resource_profile: selectedResourceProfile(),
     });
+    if (!unchanged()) return;
     const identity = { studyId: saved.study_id, workDir: saved.work_dir, executionTarget };
     if (session) session.currentSavedStudy = deepCopy(identity);
     if (session !== activeTaskSession()) {
@@ -730,17 +771,20 @@ async function buildPlan() {
     }
     currentSavedStudy = identity;
     await refreshSavedStudy(saved);
+    if (session !== activeTaskSession() || currentSavedStudy !== identity) return;
     const message = saved.message || 'Study saved. Review the plan before selecting Run Plan.';
     appendPlannerMessage('assistant', `${saved.study_id}: ${message}`);
     setStatus('draft-status', '');
     setStatus('run-status', validationSummary(saved.validation_issues) || message, 'ok');
     snapshotCurrentTaskSession();
   } catch (error) {
+    if (session !== activeTaskSession() || !unchanged()) return;
     const message = errorDetailMessage(error.payload || {}, error.message);
     appendPlannerMessage('system', message);
     setStatus('run-status', message, 'error');
   } finally {
-    button.disabled = Boolean(currentSavedStudy);
+    if (session) session.preparing = false;
+    if (session === activeTaskSession()) button.disabled = Boolean(currentSavedStudy);
   }
 }
 

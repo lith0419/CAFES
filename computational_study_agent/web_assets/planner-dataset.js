@@ -72,6 +72,7 @@ function resetDatasetPlan(message) {
 }
 
 async function handleDatasetSeedFileChange(event) {
+  const session = activeTaskSession();
   const file = event.target.files && event.target.files[0];
   if (!file) {
     currentDatasetSeedGeometries = [];
@@ -81,12 +82,16 @@ async function handleDatasetSeedFileChange(event) {
     snapshotCurrentTaskSession();
     return;
   }
+  const selected = () => session === activeTaskSession() && event.target.files?.[0] === file;
   try {
-    currentDatasetSeedGeometries = parseDatasetSeedGeometries(await file.text());
+    const text = await file.text();
+    if (!selected()) return;
+    currentDatasetSeedGeometries = parseDatasetSeedGeometries(text);
     currentDatasetSeedFileName = file.name;
     renderDatasetSeedStatus();
     resetDatasetPlan(`Loaded ${currentDatasetSeedGeometries.length} seed geometries. Build the dataset plan when ready.`);
   } catch (error) {
+    if (!selected()) return;
     currentDatasetSeedGeometries = [];
     currentDatasetSeedFileName = file.name;
     renderDatasetSeedStatus();

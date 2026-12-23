@@ -46,6 +46,19 @@ def _report(energies, methods):
 
 
 class ScanPathDiagnosticsTests(unittest.TestCase):
+    def test_declines_mixed_series_duplicate_coordinates_and_ineligible_points(self):
+        for kind in ('mixed', 'duplicate', 'ineligible'):
+            report = _report([-1.00, -1.08, -1.14, -1.18, -1.20], ['ccsd'] * 5)
+            if kind == 'mixed':
+                for index, case in enumerate(report['cases']):
+                    case['variables']['basis'] = 'sto-3g' if index < 2 else 'cc-pvdz'
+            elif kind == 'duplicate':
+                report['comparison_table'][1]['bond_factor'] = 1.0
+            else:
+                report['comparison_table'][2]['publication_eligible'] = False
+            with self.subTest(kind=kind):
+                self.assertEqual(analyze_scan_path(report)['status'], 'not_applicable')
+
     def test_active_space_review_counts_only_current_path_window(self):
         def case(case_id, approved):
             return {
@@ -662,7 +675,7 @@ class ScanPathDiagnosticsTests(unittest.TestCase):
             variables = {'bond_factor': float(index)}
             initial_request = {
                 'task_type': 'molecular',
-                'atom': 'H 0 0 0; H 0 0 0.74',
+                'atom': 'H 0 0 0; H 0 0 {0}'.format(index * 0.74),
                 'basis': 'sto-3g',
                 'method': 'mp2',
             }

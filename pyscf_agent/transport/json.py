@@ -35,10 +35,14 @@ def json_error(status: HTTPStatus, message: str) -> JsonResponse:
 
 def api_exception_response(
     exc: Exception, logger: logging.Logger, *, client_errors: tuple[type[Exception], ...] = (ValueError,),
-    conflict_errors: tuple[type[Exception], ...] = (),
+    conflict_errors: tuple[type[Exception], ...] = (), upstream_errors: tuple[type[Exception], ...] = (),
 ) -> JsonResponse:
     if isinstance(exc, conflict_errors):
         return json_error(HTTPStatus.CONFLICT, str(exc))
+    if isinstance(exc, upstream_errors):
+        # An upstream traceback can contain the original HTTP response.
+        logger.warning('External service failure (%s, status %s)', type(exc).__name__, getattr(exc, 'status', 'unknown'))
+        return json_error(HTTPStatus.BAD_GATEWAY, getattr(exc, 'user_message', str(exc)))
     if isinstance(exc, FileNotFoundError):
         return json_error(HTTPStatus.NOT_FOUND, str(exc))
     if isinstance(exc, TimeoutError):

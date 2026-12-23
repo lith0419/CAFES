@@ -127,6 +127,11 @@ def verify_clean_install(
     if resolved_wheelhouse is not None and not resolved_wheelhouse.is_dir():
         raise ValueError('Wheelhouse directory was not found: {0}'.format(resolved_wheelhouse))
 
+    # The installed CLI starts its own Python subprocesses. None may resolve
+    # the source checkout in preference to the wheel under verification.
+    child_env = os.environ.copy()
+    child_env.pop('PYTHONPATH', None)
+    child_env.pop('PYTHONHOME', None)
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix='pyscf-agent-install-verify-') as directory:
         workspace = Path(directory)
@@ -141,7 +146,7 @@ def verify_clean_install(
             '--outdir',
             str(wheels),
             str(root),
-        ), cwd=workspace)
+        ), cwd=workspace, env=child_env)
         built_wheels = sorted(wheels.glob('pyscf_agent-*.whl'))
         if len(built_wheels) != 1:
             raise RuntimeError('Expected one pyscf-agent wheel, found {0}'.format(len(built_wheels)))
@@ -160,11 +165,11 @@ def verify_clean_install(
             package_paths = json.loads(_run((
                 source_python, '-c',
                 'import json, site; print(json.dumps(site.getsitepackages()))',
-            ), cwd=workspace).stdout)
+            ), cwd=workspace, env=child_env).stdout)
             target_packages = Path(_run((
                 str(environment_python), '-c',
                 'import sysconfig; print(sysconfig.get_path("purelib"))',
-            ), cwd=workspace).stdout.strip())
+            ), cwd=workspace, env=child_env).stdout.strip())
             (target_packages / 'verification-dependencies.pth').write_text(
                 ''.join(str(Path(path).resolve()) + '\n' for path in package_paths),
                 encoding='utf-8',
@@ -189,7 +194,7 @@ def verify_clean_install(
         else:
             install_command.extend(('--no-deps', '--ignore-installed'))
         install_command.append(str(built_wheels[0]))
-        _run(install_command, cwd=workspace)
+        _run(install_command, cwd=workspace, env=child_env)
 
         smoke_root = workspace / 'outside-source-tree'
         smoke_root.mkdir()
@@ -197,13 +202,13 @@ def verify_clean_install(
         location = _run((
             str(environment_python), '-c',
             'import pyscf_agent, sys; print(pyscf_agent.__file__); print(sys.prefix)',
-        ), cwd=smoke_root).stdout.splitlines()
+        ), cwd=smoke_root, env=child_env).stdout.splitlines()
         from_wheel = Path(location[-2]).resolve().is_relative_to(Path(location[-1]).resolve())
         # The installed package checks itself; a failed check exits with status 1.
         completed = subprocess.run(
             (str(environment_python), '-m', 'pyscf_agent.configure', 'verify-install',
              '--output', str(report_path)),
-            cwd=str(smoke_root), capture_output=True, check=False, text=True,
+            cwd=str(smoke_root), env=child_env, capture_output=True, check=False, text=True,
         )
         if not report_path.is_file():
             raise RuntimeError('Installed-package verification did not finish:\n{0}'.format(

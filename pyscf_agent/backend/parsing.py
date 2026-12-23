@@ -712,6 +712,8 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
                 details={'solver': task_spec.solver.name},
             )
         if model_spec and not model_spec.get('_load_error'):
+            # An inline model gets the same defaults and checks as one from a file.
+            model_spec = normalize_model_spec(model_spec)
             for message in validate_model_hamiltonian_spec(model_spec, solver_name=task_spec.solver.name):
                 _append_validation_issue(
                     errors,
@@ -727,7 +729,7 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
             ):
                 errors.append(option_error)
                 validation_errors.append(option_error['message'])
-            task_spec.model_hamiltonian.spec = normalize_model_spec(model_spec)
+            task_spec.model_hamiltonian.spec = model_spec
         state['task_spec'] = task_spec_to_dict(task_spec)
         state['applied_defaults'] = copy.deepcopy(applied_defaults)
         state['errors'] = [

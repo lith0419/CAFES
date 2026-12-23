@@ -7,6 +7,7 @@ import subprocess
 import unittest
 
 from tests.computational_study_agent.support import StudyAgentTestCase, planner_ui_source
+from computational_study_agent.application import StudyApplicationService
 from computational_study_agent.web_ui import build_study_index_html
 
 
@@ -120,6 +121,26 @@ class PlannerWebUiTests(StudyAgentTestCase):
             dmrg_recovery_summary: 'Select a larger memory profile.'}), 'Select a larger memory profile.');
         """
         subprocess.run(['node', '--input-type=commonjs', '-'], input=script, check=True, capture_output=True, text=True)
+
+    @unittest.skipUnless(shutil.which('node'), 'node unavailable')
+    def test_blank_task_accepts_a_scan_written_as_sweep(self):
+        # The language model starts from the blank draft and keeps its fields.
+        source = (Path(__file__).parents[2] / 'computational_study_agent/web_assets/planner-spec.js').read_text()
+        script = ("const normalizeSystemType = (value) => value;\n"
+                  + source[source.index('function blankStudySpecForSystem('):source.index('function updatePlannerComposerForSystem(')]
+                  + "\nconsole.log(JSON.stringify(['molecular', 'model_hamiltonian'].map(blankStudySpecForSystem)));")
+        molecular, model = json.loads(subprocess.run(
+            ['node', '-e', script], check=True, capture_output=True, text=True).stdout)
+        molecular.update(objective='N2 scan', sweep={'bond': [1.0, 1.5]}, base_task={
+            'atom': 'N 0 0 0; N 0 0 $bond', 'basis': 'sto-3g', 'method': 'hf'})
+        model.update(objective='U scan', sweep={'U': [2, 4]}, base_model_spec={
+            'nsites': 2, 'nelec': [1, 1], 'sites': [{'id': 0, 'U': 1}, {'id': 1, 'U': 1}],
+            'bonds': [{'source': 0, 'target': 1, 't': 1}]})
+        for draft in (molecular, model):
+            with self.subTest(system=draft['system_type']):
+                result = StudyApplicationService().prepare_plan(draft)
+                self.assertEqual(len(result.plan.cases), 2)
+                self.assertEqual(list(result.validation_issues), [])
 
     @unittest.skipUnless(shutil.which('node'), 'node is not installed')
     def test_molecular_task_preview_resolves_scan_coordinates(self):

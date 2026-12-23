@@ -649,6 +649,70 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
         self.assertEqual([site['U'] for site in last_sites], [4, 16, 4, 16])
 
 
+    def test_draft_without_a_study_mode_keeps_the_mode_selected_on_the_page(self):
+        draft = {
+            'name': 'n2', 'objective': 'Stretch N2', 'system_type': 'molecular',
+            'base_task': {'atom': 'N 0 0 0; N 0 0 $bond', 'basis': 'sto-3g', 'method': 'hf'},
+            'sweep': {'bond': [1.1, 2.0]}, 'observables': ['energy'],
+        }
+        for written, expected in (({}, 'adaptive'), ({'study_mode': 'static'}, 'static')):
+            with self.subTest(written=written):
+                payload = self._draft_from_answer({**draft, **written}, study_mode='adaptive')
+                self.assertEqual(payload['study_spec']['study_mode'], expected)
+                self.assertEqual(len(payload['plan']['cases']), 2)
+
+        api_only = self._draft_from_answer(draft, study_mode='adaptive', seed_mode=False)
+        self.assertEqual(api_only['study_spec']['study_mode'], 'adaptive')
+        status, _, body = handle_study_llm_draft_request(json_dumps({
+            'goal': 'Scan N2', 'study_mode': 'static', 'study_spec': {'study_mode': 'adaptive'},
+        }))
+        self.assertEqual(status.value, 400)
+        self.assertIn('conflicts', json_loads(body)['error'])
+
+    def _draft_from_answer(self, spec, *, study_mode, seed_mode=True):
+        page = {'name': 'molecular-study', 'objective': '', 'system_type': 'molecular', 'base_task': {},
+                'observables': ['energy']}
+        if seed_mode:
+            page['study_mode'] = study_mode
+        answer = {'choices': [{'message': {'content': json_dumps(spec).decode()}}]}
+        with unittest.mock.patch.dict('os.environ', {
+            'PYSCF_AGENT_LLM_BASE_URL': 'http://model.test', 'PYSCF_AGENT_LLM_MODEL': 'test',
+        }), unittest.mock.patch('computational_study_agent.llm_planner._default_http_post', return_value=answer):
+            status, _headers, body = handle_study_llm_draft_request(json_dumps({
+                'goal': 'draft a study', 'study_spec': page, 'study_mode': study_mode, 'adaptive': {},
+            }))
+        self.assertEqual(status.value, 200, body)
+        return json_loads(body)
+
+    def test_adaptive_draft_is_checked_like_the_study_that_build_plan_saves(self):
+        # The spin target belongs to the CASSCF cases chosen after the HF scan.
+        draft = {
+            'name': 'n2', 'objective': 'Stretch N2', 'system_type': 'molecular',
+            'base_task': {'atom': 'N 0 0 0; N 0 0 $bond', 'basis': 'sto-3g', 'method': 'hf',
+                          'solver': {'name': 'fci', 'options': {'total_spin': 0}}},
+            'sweep': {'bond': [1.1, 2.0]}, 'observables': ['energy'],
+        }
+        adaptive = self._draft_from_answer({**draft, 'study_mode': 'adaptive'}, study_mode='adaptive')
+        self.assertEqual([case['request']['method'] for case in adaptive['plan']['cases']], ['hf', 'hf'])
+        self.assertEqual(adaptive['study_spec']['base_task']['solver']['options'], {'total_spin': 0})
+        # A static HF scan would run with the setting, so it is still rejected.
+        static = self._draft_from_answer({**draft, 'study_mode': 'static'}, study_mode='adaptive')
+        self.assertEqual(static['status'], 'needs_input')
+        # An adaptive draft that cannot be planned comes back for review.
+        broken = self._draft_from_answer(
+            {**draft, 'study_mode': 'adaptive', 'sweep': {'other': [1.1, 2.0]}}, study_mode='adaptive')
+        self.assertEqual(broken['status'], 'needs_input')
+        self.assertEqual(broken['study_spec']['name'], 'n2')
+
+    def test_page_mode_is_not_applied_to_a_system_that_does_not_support_it(self):
+        payload = self._draft_from_answer({
+            'name': 'hubbard', 'objective': 'Scan U', 'system_type': 'model_hamiltonian',
+            'base_model_spec': hubbard_dimer_spec(), 'base_task': {'solver': 'fci'},
+            'sweep': {'U': [2, 4]}, 'observables': ['energy'],
+        }, study_mode='adaptive')
+        self.assertEqual(payload['study_spec']['study_mode'], 'static')
+        self.assertEqual(len(payload['plan']['cases']), 2)
+
     def test_invalid_resolved_site_group_preserves_the_draft_for_review(self):
         # A reference may look scalar in the template but resolve to a group.
         # Validate its value in the shared operation engine after substitution.

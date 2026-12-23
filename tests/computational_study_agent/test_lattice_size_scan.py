@@ -237,6 +237,20 @@ const singleKuhf = {
 };
 parseStudySpec = () => deepCopy(singleKuhf);
 assert.deepEqual(prepareStudySpecForRequest('static'), singleKuhf);
+for (const name of ['fci', 'block2_dmrg', 'imported_solver']) {
+  const paired = {...singleKuhf, base_task:{solver:{name, options:{nroots:4}}},
+    case_design:{mode:'cases', cases:[
+      {label:'small', variables:{Lx:2,Ly:2}, request_updates:{spin:0}},
+      {label:'large', variables:{Lx:4,Ly:4}, request_updates:{spin:2}},
+    ]}};
+  parseStudySpec = () => deepCopy(paired);
+  syncPlannerModelSolverControls(paired);
+  syncLatticeSizeScanControls(paired);
+  assert.deepEqual(prepareStudySpecForRequest('static'), paired);
+  let count;
+  withLatticeSizeScan(paired, {Lx:'2,4',Ly:'2,6'}, size => {count = size;});
+  assert.equal(count,8);
+}
 """
         proc = subprocess.run(['node', '--input-type=commonjs', '-'], input=script, text=True, capture_output=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)

@@ -66,12 +66,17 @@ class StudyBackgroundTests(unittest.TestCase):
         self.assertEqual(self.executor.submit_count, 1)
 
     def test_reviewed_subset_uses_same_agent_and_keeps_other_result(self):
+        from computational_study_agent.gates.review_actions import StudyReviewActionError
+
         self.start()
         first = self.collect()
         review = self.service.review_study(self.plan.study_id, 'increase_recovery_max_cycle',
             work_dir=str(self.root), case_ids=['case-0001'], plan_kind='static')
         self.assertEqual(self.executor.submit_count, 1)
-        self.assertIn('pending_review', self.service.load_report(self.plan.study_id, work_dir=str(self.root)))
+        with self.assertRaisesRegex(StudyReviewActionError, 'start_retry'):
+            self.service.review_study(self.plan.study_id, 'approve_cost_estimate', work_dir=str(self.root))
+        pending = self.service.load_report(self.plan.study_id, work_dir=str(self.root))['pending_review']
+        self.assertEqual(pending['action_id'], review['retry_action']['action_id'])
         self.start()
         result = self.collect()
         self.assertEqual([case['attempt_count'] for case in result['cases']], [2, 1])

@@ -95,6 +95,9 @@ def cas_spin_state(
         payload.update(status='unavailable', reason='The CAS solver returned no CI vector.')
         return payload
     roots = list(ci_states) if isinstance(ci_states, (list, tuple)) else [ci_states]
+    if not roots:
+        payload.update(status='unavailable', reason='The CAS solver returned no CI roots.')
+        return payload
     from pyscf.fci import spin_op  # pylint: disable=import-outside-toplevel
 
     nelec = getattr(mc, 'nelecas', nelecas)
@@ -103,6 +106,9 @@ def cas_spin_state(
         nelec = ((total + int(spin_2s)) // 2, (total - int(spin_2s)) // 2)
     nelec = tuple(int(value) for value in nelec)
     root_spin_square = [float(spin_op.spin_square0(ci, int(ncas), nelec)[0]) for ci in roots]
+    if not all(math.isfinite(value) for value in root_spin_square):
+        payload.update(status='unavailable', reason='A CAS root returned a nonfinite spin measurement.')
+        return payload
     root_total_spin = [0.5 * (max(0.0, 1.0 + 4.0 * value) ** 0.5 - 1.0) for value in root_spin_square]
     checked_roots = list(range(len(roots))) if spin_penalty is not None else [0]
     deviations = [abs(root_spin_square[index] - target_spin_square) for index in checked_roots]
@@ -1011,6 +1017,10 @@ def run_cas_method(
         ),
         'solver': 'fci',
     }
+    if not unrestricted and result['converged'] and result['spin_state']['status'] == 'unavailable':
+        # A restricted CAS calculation requires a verifiable spin before its
+        # energy or orbitals can be used as a reference for another step.
+        raise ValueError(result['spin_state']['reason'])
     if checkpoint_orbital_restart is not None:
         result['initial_orbital_guess'] = 'orbital_restart_manifest'
         result['orbital_restart'] = copy.deepcopy(checkpoint_orbital_restart)

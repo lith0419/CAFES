@@ -5,7 +5,7 @@ from typing import Any, Dict, Iterable, List, Tuple
 
 from ...registry import default_registry
 from ...input_validation import boolean, finite_float, integer, integer_list
-from .spec import model_spec_graph_view, normalize_model_representation, type_model_fields
+from .spec import assign_bond_ids, model_spec_graph_view, normalize_model_representation, type_model_fields
 
 
 MODEL_OPERATION_NAMES = frozenset(
@@ -305,14 +305,16 @@ def _set_bond_parameter(model_spec: Dict[str, Any], operation: Dict[str, Any], m
     if parameter not in BOND_PARAMETERS:
         raise ValueError('Unsupported bond parameter: {0}'.format(parameter))
     value = _operation_value(operation, mode)
+    assign_bond_ids(model_spec.get('bonds'))
     lookup = _bond_lookup(model_spec)
     bond_ids = resolve_bond_ids(model_spec, operation)
     if not bond_ids:
         raise ValueError('Bond selector did not match any bonds')
-    for bond_id in bond_ids:
+    for bond_id in dict.fromkeys(bond_ids):
         if bond_id not in lookup:
             raise ValueError('Unknown bond id: {0}'.format(bond_id))
-        current = float(lookup[bond_id].get(parameter, 0.0))
+        bond = lookup[bond_id]
+        current = float(bond.get('effective_' + parameter, bond.get(parameter, 0.0)))
         lookup[bond_id][parameter] = {
             'set': value,
             'shift': current + value,
@@ -429,8 +431,8 @@ def describe_model_changes(before: Dict[str, Any], after: Dict[str, Any]) -> Lis
     before_bonds, after_bonds = _bond_lookup(before), _bond_lookup(after)
     for bond_id in sorted(set(before_bonds).intersection(after_bonds)):
         for parameter in sorted(BOND_PARAMETERS):
-            old = before_bonds[bond_id].get(parameter, 0.0)
-            new = after_bonds[bond_id].get(parameter, 0.0)
+            old = before_bonds[bond_id].get('effective_' + parameter, before_bonds[bond_id].get(parameter, 0.0))
+            new = after_bonds[bond_id].get('effective_' + parameter, after_bonds[bond_id].get(parameter, 0.0))
             if old != new:
                 changes.append({
                     'scope': 'bond', 'id': bond_id, 'parameter': parameter,

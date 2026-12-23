@@ -254,6 +254,7 @@ async function applyPlannerReviewAction(action, caseIds, gate) {
   const approvalToken = reviewGate.approval_token || null;
   setStatus('run-status', 'Applying review action...');
   if (!currentSavedStudy) throw new Error('Build Plan to save the Study before reviewing it.');
+  const identity = currentSavedStudy;
   const result = await postJson('/api/study-review-action', {
     ...savedStudyRequest(),
     action_id: action,
@@ -261,7 +262,9 @@ async function applyPlannerReviewAction(action, caseIds, gate) {
     approval_token: approvalToken,
     plan_kind: reviewGate.plan_kind || reviewGate.active_plan_kind || null,
   });
+  if (currentSavedStudy !== identity) return;
   await refreshSavedStudy();
+  if (currentSavedStudy !== identity) return;
   appendPlannerMessage('system', result.message || 'Review action applied.');
   setStatus(
     'run-status',
@@ -311,9 +314,11 @@ async function handleReviewGateAction(event) {
   ]);
   if (backendReviewActions.has(action)) {
     const gate = deepCopy(currentReviewGate);
+    const identity = currentSavedStudy;
     try {
       await applyPlannerReviewAction(action, reviewCaseIds, gate);
     } catch (error) {
+      if (currentSavedStudy !== identity) return;
       const message = errorDetailMessage(error.payload || {}, error.message);
       appendPlannerMessage('system', message);
       setStatus('run-status', message, 'error');
@@ -397,6 +402,14 @@ function snapshotCurrentTaskSession() {
     studySpec = {};
   }
   session.studySpec = deepCopy(studySpec);
+  session.goal = document.getElementById('goal').value;
+  const target = document.getElementById('execution-target').value;
+  const profile = document.getElementById('resource-profile').value;
+  if (target) {
+    if (target !== session.executionTarget) session.resourceProfile = null;
+    session.executionTarget = target;
+    if (profile) session.resourceProfile = profile;
+  }
   session.workDir = document.getElementById('work-dir').value;
   session.workDirLocked = Boolean(document.getElementById('work-dir').disabled);
   session.workDirRoot = session.workDirLocked
@@ -454,10 +467,14 @@ function restoreTaskSession(session) {
     return;
   }
   isRestoringTaskSession = true;
+  session.viewRevision = (session.viewRevision || 0) + 1;
   try {
+    // An in-flight message belongs to the previous view and cannot unlock this one.
+    document.getElementById('draft-with-llm').disabled = false;
     artifactPreviewUrls.forEach((url) => URL.revokeObjectURL(url));
     artifactPreviewUrls = [];
     document.getElementById('work-dir').value = session.workDir || '';
+    document.getElementById('goal').value = session.goal || '';
     document.getElementById('work-dir').disabled = Boolean(session.workDirLocked);
     document.getElementById('planner-template').value = session.plannerTemplate || 'standard';
     document.getElementById('dataset-id').value = session.datasetId || 'qh9-small-1000';
@@ -528,6 +545,9 @@ function restoreTaskSession(session) {
   }
   renderTaskSessionSelector();
   if (typeof syncSavedStudyControls === 'function') syncSavedStudyControls();
+  if (session.preparing) document.getElementById('build-plan').disabled = true;
+  restoreExecutionTargetSelection(currentSavedStudy?.executionTarget || session.executionTarget,
+    session.resourceProfile, Boolean(currentSavedStudy));
 }
 
 function createTaskSession(options = {}) {
@@ -546,6 +566,8 @@ function createTaskSession(options = {}) {
     createdAt: Date.now(),
     updatedAt: Date.now(),
     studySpec,
+    executionTarget: document.getElementById('execution-target').value,
+    resourceProfile: document.getElementById('resource-profile').value,
     plannerTemplate: options.plannerTemplate || document.getElementById('planner-template').value || 'standard',
     studySystem: systemType,
     studyMode: options.studyMode || document.getElementById('study-mode').value || (systemType === 'molecular' ? 'adaptive' : 'static'),

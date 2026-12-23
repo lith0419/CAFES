@@ -163,9 +163,19 @@ def stop_study(self, study_id, *, work_dir=None, expected_started_at=None):
         _write(directory, invocation)
         # Reconcile terminal workers into the ordinary saved results without
         # advancing refinement or retrying any case.
-        if not errors and (directory / 'study-state.json').is_file():
+        if not errors:
             try:
-                self.collect_study(study_id, work_dir=str(directory.parent))
+                if (directory / 'study-state.json').is_file():
+                    self.collect_study(study_id, work_dir=str(directory.parent))
+                elif ((directory / 'adaptive-study-request.json').is_file()
+                      and any((directory / 'initial-scan').glob('*/study-state.json'))):
+                    # The initial scan has a child checkpoint before the parent
+                    # has a report. Collect only stages that already started.
+                    prepared = self.load_study_preparation(study_id, work_dir=str(directory.parent))
+                    self.collect_adaptive_study(
+                        prepared['study_spec'], study_id=study_id,
+                        options=prepared['options'], work_dir=str(directory.parent),
+                    )
             except Exception as exc:
                 invocation['collection_warning'] = str(exc)
                 _write(directory, invocation)

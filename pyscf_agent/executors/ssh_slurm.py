@@ -638,6 +638,8 @@ class SshSlurmExecutor:
         if any(not isinstance(task, BatchTask) for task in normalized):
             raise TypeError('tasks must contain BatchTask objects')
         try:
+            if len({task.task_id for task in normalized}) != len(normalized):
+                raise ValueError('BatchTask task_id values must be unique across all batches')
             self._verify_destination()
             for task in normalized:
                 _validate_remote_restart_manifest(task.request)

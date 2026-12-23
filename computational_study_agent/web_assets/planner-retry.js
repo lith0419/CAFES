@@ -31,12 +31,14 @@ async function openRetryEditor(caseIds) {
     const context = await postJson('/api/study-retry-context', savedStudyRequest());
     if (identity !== plannerState.savedStudy || version !== retryPreviewVersion) return;
     retrySelection = {identity, context, caseIds: [...caseIds]};
+    document.getElementById('preview-retry').disabled = false;
     document.getElementById('retry-case-label').textContent = caseIds.join(', ');
     document.getElementById('retry-editor').hidden = false;
     document.getElementById('retry-dependents').checked = false;
     document.getElementById('retry-parameter').value = '';
     document.getElementById('retry-value').value = '';
   } catch (error) {
+    if (identity !== plannerState.savedStudy || version !== retryPreviewVersion) return;
     setStatus('run-status', error.message, 'error');
   }
 }
@@ -64,9 +66,10 @@ async function prepareSelectedRetry() {
     document.getElementById('retry-editor').hidden = true;
     setStatus('run-status', 'Retry preview ready. Review the scope before confirming.', 'ok');
   } catch (error) {
+    if (selection.identity !== plannerState.savedStudy || version !== retryPreviewVersion) return;
     setStatus('run-status', error.message, 'error');
   } finally {
-    button.disabled = false;
+    if (selection.identity === plannerState.savedStudy && version === retryPreviewVersion) button.disabled = false;
   }
 }
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 
@@ -36,7 +35,14 @@ def classify_goal(goal, *, http_post=None):
             path = (
                 'runtime.max_cycle' if name == 'max_cycle' else 'solver.options.' + name
             )
-            changes[path] = json.loads(value.lower())
+            if name == 'impurity_scf_diis':
+                if value.lower() not in ('true', 'false'):
+                    raise ValueError('impurity_scf_diis must be true or false')
+                changes[path] = value.lower() == 'true'
+            else:
+                if not value.isdecimal() or int(value) < 1:
+                    raise ValueError(f'{name} must be a positive integer')
+                changes[path] = int(value)
         return {'intent': 'retry_cases', 'overrides': changes}
     base_url, model = os.getenv(LLM_BASE_URL_ENV), os.getenv(LLM_MODEL_ENV)
     if not base_url or not model:
@@ -87,9 +93,18 @@ def classify_goal(goal, *, http_post=None):
 
 
 def resolve_retry_cases(goal, report, selected_case_ids=None):
-    explicit = list(dict.fromkeys(re.findall(r'\bcase-[\w-]+\b', goal)))
     selected = selected_case_ids or []
     known = {c['case_id'] for c in report.get('cases') or []}
+    explicit = []
+    for token in dict.fromkeys(re.findall(r'\bcase-[\w-]+\b', goal, re.I)):
+        if token not in known:
+            matches = [case_id for case_id in known if case_id.casefold() == token.casefold()]
+            if len(matches) > 1:
+                raise ValueError('Ambiguous case ID. Use its exact spelling.')
+            if matches:
+                token = matches[0]
+        if token not in explicit:
+            explicit.append(token)
     if explicit:
         ids = explicit
         if selected and set(ids) != set(selected):

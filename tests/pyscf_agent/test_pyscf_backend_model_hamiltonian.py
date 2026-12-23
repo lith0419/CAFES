@@ -25,6 +25,7 @@ from pyscf_agent.backend.model_hamiltonian.solver import (
     validate_model_hamiltonian_spec,
 )
 from pyscf_agent.backend.model_hamiltonian.bloch import build_bloch_hamiltonian
+from pyscf_agent.backend.model_hamiltonian.operations import apply_model_operations
 from pyscf_agent.backend.model_hamiltonian.observables import _compute_strong_correlation_diagnostics
 
 
@@ -161,6 +162,27 @@ def bloch_chain_spec(*, ssh=False, u=0):
 
 
 class ModelHamiltonianBackendTests(unittest.TestCase):
+    def test_bond_scaling_uses_unique_ids_and_the_effective_hamiltonian(self):
+        spec = bloch_chain_spec(ssh=True)
+        first, second = spec['bonds']
+        first['id'] = second['id']
+        operations = [{'op': 'scale_bond_parameter', 'parameter': 't', 'factor': 2, 'selector': {'kind': 'all'}}]
+        self.assertTrue(validate_model_hamiltonian_spec(spec))
+        with self.assertRaisesRegex(ValueError, 'unique'):
+            apply_model_operations(spec, operations)
+        second.pop('id')
+        second['effective_t'] = second.pop('t')
+        scaled = apply_model_operations(spec, operations)
+        self.assertEqual([bond['t'] for bond in scaled['bonds']], [-2.4, -1.6])
+        self.assertAlmostEqual(build_bloch_hamiltonian(scaled, [0])[0, 1].real, -4.0)
+
+    def test_malformed_bonds_and_ragged_lattice_vectors_are_validation_errors(self):
+        malformed = dict(hubbard_dimer_spec(), bonds=2)
+        self.assertTrue(validate_model_hamiltonian_spec(normalize_model_spec(malformed)))
+        ragged = dict(bloch_chain_spec(), dimension=2, lattice_vectors=[[1, 0], [0, 1, 0]])
+        errors = validate_model_hamiltonian_spec(normalize_model_spec(ragged))
+        self.assertIn('same number of components', ' '.join(errors))
+
     def test_generated_script_preserves_literal_input_and_solver_options(self):
         text = 'ΔE MODEL_SPEC_JSON SOLVER_NAME OUTPUTS SOLVER_OPTIONS RUNTIME_OPTIONS """\ntrailing\\'
         spec = hubbard_dimer_spec()
@@ -367,6 +389,22 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
             self.assertIn('result-model-bloch-kmesh.tsv', artifact_names)
             self.assertIn('result-model-bloch-hamiltonian-samples.json', artifact_names)
             self.assertIn('representation=bloch', report['analysis_summary'])
+
+    def test_malformed_bloch_settings_are_rejected_from_a_file_and_inline(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for field, value in (('occupation', 0.5), ('occupation', {'electron_per_cell': 0.5}),
+                                 ('reciprocal_space', [8]), ('reciprocal_space', {'dos': 5})):
+                spec = {**bloch_chain_spec(), field: value}
+                path = Path(tmpdir) / 'model.json'
+                path.write_text(json.dumps(spec), encoding='utf-8')
+                errors = []
+                for source in ({'input_file': str(path)}, {'spec': spec}):
+                    request = json.dumps({'task_type': 'model_hamiltonian', 'solver': 'tight_binding',
+                                          'model_hamiltonian': source})
+                    errors.append(spec_validator(spec_builder(intent_parser(default_state(request))))['validation_errors'])
+                with self.subTest(field=field, value=value):
+                    self.assertTrue(errors[0])
+                    self.assertEqual(errors[0], errors[1])
 
     def test_retry_artifact_filename_omits_attempt_for_first_run(self):
         self.assertEqual(retry_artifact_filename('result-structured', 'json', 0), 'result-structured.json')

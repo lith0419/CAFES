@@ -19,7 +19,9 @@ from pyscf_agent.executors import (
     LocalExecutor,
     SlurmExecutor,
 )
-from pyscf_agent.executors.base import ExecutorContractError, JobConflictError, SubmissionRejectedError
+from pyscf_agent.executors.base import (
+    ExecutorContractError, JobConflictError, JobNotFoundError, SubmissionIncompleteError, SubmissionRejectedError,
+)
 from pyscf_agent.executors.slurm_worker import (
     SLURM_BATCH_MANIFEST_SCHEMA,
     run_manifest_task,
@@ -567,15 +569,48 @@ class SlurmRunOwnershipTests(unittest.TestCase):
 
     def test_cancellation_is_a_request_until_the_scheduler_confirms_it(self):
         handle = self.submit(_Scheduler())
-        state = SlurmExecutor(command_runner=_Scheduler(squeue='RUNNING')).cancel(handle)
+        scheduler = mock.Mock(side_effect=[_CommandResult(stdout=state) for state in
+                                           ('RUNNING', '', 'SUSPENDED', 'RUNNING')])
+        executor = SlurmExecutor(command_runner=scheduler)
+        state = executor.cancel(handle)
         self.assertEqual(state.state, JobState.RUNNING)
+        self.assertIn('SUSPENDED', state.message)
         self.assertIn('cancellation requested', state.message)
+        self.assertEqual(executor.status(handle).state, JobState.RUNNING)
+        for queue in ('', 'UNKNOWN_TRANSITION'):
+            with self.subTest(queue=queue), self.assertRaises(JobNotFoundError):
+                SlurmExecutor(command_runner=_Scheduler(squeue=queue)).status(handle)
         for accounting, expected in (
-            ('COMPLETED|', JobState.COMPLETED), ('CANCELLED by 5|', JobState.CANCELLED), ('', JobState.CANCELLED),
+            ('COMPLETED|', JobState.COMPLETED), ('CANCELLED by 5|', JobState.CANCELLED),
         ):
             with self.subTest(accounting=accounting):
                 later = SlurmExecutor(command_runner=_Scheduler(sacct=accounting)).status(handle)
                 self.assertEqual(later.state, expected)
+
+    def test_only_departed_jobs_fall_back_to_accounting_after_queue_error(self):
+        handle = self.submit(_Scheduler())
+        scheduler = _Scheduler(squeue=RuntimeError('slurm_load_jobs error: Invalid job id specified'), sacct='TIMEOUT|')
+        executor = SlurmExecutor(command_runner=scheduler)
+        self.assertEqual(executor.status(handle).state, JobState.FAILED)
+        scheduler.answers['squeue'] = RuntimeError('controller unavailable')
+        with self.assertRaisesRegex(ExecutorContractError, 'controller unavailable'):
+            executor.status(handle)
+
+    def test_duplicate_ids_and_failed_claims_never_reach_the_scheduler(self):
+        scheduler = mock.Mock(return_value=_CommandResult(stdout='42'))
+        executor = SlurmExecutor(command_runner=scheduler, max_array_size=1)
+        tasks = [BatchTask(task_id='same', run_id=run, request={}, work_dir=self.root) for run in ('one', 'two')]
+        with self.assertRaisesRegex(SubmissionIncompleteError, 'unique'):
+            executor.submit_independent_tasks(tasks)
+        with mock.patch('pyscf_agent.executors.slurm.claim_runs', side_effect=PermissionError('denied')):
+            with self.assertRaises(SubmissionIncompleteError) as caught:
+                executor.submit_independent_tasks(tasks[:1])
+            self.assertEqual((caught.exception.unknown, caught.exception.unsubmitted), ([], ['same']))
+        scheduler.assert_not_called()
+        batch, = executor.submit_independent_tasks(tasks[:1])
+        with self.assertRaisesRegex(ExecutorContractError, 'duplicate'):
+            executor.fetch_independent_tasks([batch, batch])
+        scheduler.assert_called_once()
 
 
 if __name__ == '__main__':  # pragma: no cover

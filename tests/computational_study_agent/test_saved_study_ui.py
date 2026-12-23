@@ -8,6 +8,50 @@ from pathlib import Path
 
 @unittest.skipUnless(shutil.which('node'), 'Node is required for browser-state tests')
 class SavedStudyUiTests(unittest.TestCase):
+    def test_restore_target_and_profile_ignores_late_profile_response(self):
+        assets = Path(__file__).resolve().parents[2] / 'pyscf_agent' / 'web_assets'
+        script = r"""
+const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
+const nodes = {}, pending = {};
+const control = id => nodes[id] ||= {
+  dataset:{}, addEventListener() {}, appendChild(option) {this.options.push(option);},
+  replaceChildren(...options) {this.options=options; this.value=options[0]?.value || '';},
+};
+const context = {
+  document:{getElementById:control, createElement:() => ({dataset:{}})},
+  Option: function(text,value) {this.value=value;}, URLSearchParams,
+  window:{}, AgentUI:{appUrl:path=>path},
+  fetch: async path => ({ok:true, json:async () => {
+    if (path === '/api/execution-targets') return {targets:[{id:'local'},
+      {id:'cluster',runtime_match_required:true,runtime_release_id:'v2'}]};
+    if (path.endsWith('cluster')) return new Promise(resolve => {pending.cluster=resolve;});
+    return {profiles:[{id:'small'},{id:'large'}]};
+  }}),
+};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync(process.argv[1] + '/execution-targets.js','utf8'),context);
+async function main() {
+  const ui = context.window;
+  await ui.initializeExecutionTargetSelect();
+  const other = ui.restoreExecutionTargetSelection('cluster', 'big', true);
+  assert.equal(control('resource-profile').value, '');
+  assert.match(control('runtime-binding-detail').textContent, /v2/);
+  await ui.restoreExecutionTargetSelection('local', 'large');
+  pending.cluster({profiles:[{id:'big'}]});
+  await other;
+  assert.equal(ui.selectedExecutionTarget(), 'local');
+  assert.equal(ui.selectedResourceProfile(), 'large');
+  assert.equal(control('runtime-binding-detail').textContent, '');
+  assert.equal(control('resource-profile').disabled, false);
+  ui.restoreExecutionTargetSelection('local', 'small', true);
+  assert.equal(ui.selectedResourceProfile(), 'small');
+  assert.equal(control('resource-profile').disabled, true);
+}
+main().catch(error => {console.error(error); process.exitCode = 1;});
+"""
+        result = subprocess.run(['node', '-e', script, str(assets)], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_startup_consumes_study_link_and_reload_stays_at_new_task(self):
         assets = Path(__file__).resolve().parents[2] / 'computational_study_agent' / 'web_assets'
         script = r"""
@@ -185,6 +229,7 @@ let payload, sessionStatus, tableRows;
 const context = {
   document: {getElementById: id => nodes[id] ||= {value: ''}},
   LLM_CONFIGURED: true, currentExecution: null, currentPlan: null, currentReport: null,
+  taskSessions: [{id: 'a'}, {id: 'b'}], activeTaskSessionId: 'a', currentSavedStudy: null,
   currentAdaptivePreview: null, currentAnalysisRows: [],
   isHamiltonianDatasetPlanner: () => false,
   plannerRequestContext: () => ({studySpec: {}, mode: 'static', adaptive: {}}),
@@ -250,6 +295,65 @@ async function main() {
   assert.equal(sessionStatus, oldStatus);
   assert.equal(nodes['draft-with-llm'].disabled, false);
   assert.equal(messages.at(-1).role, 'system');
+  assert.equal(nodes.goal.value, 'Keep the scan and change the solver option');
+  // A control validation error leaves the editor intact and sends no request.
+  const requestContext = context.plannerRequestContext;
+  let release;
+  context.postJson = () => new Promise(resolve => {release = resolve;});
+  context.plannerRequestContext = () => {throw new Error('Invalid tolerance');};
+  nodes.goal.value = '  preserve my prompt  ';
+  await context.draftWithLlm();
+  assert.equal(nodes.goal.value, '  preserve my prompt  ');
+  assert.equal(release, undefined);
+  assert.match(nodes['draft-status'].textContent, /Invalid tolerance/);
+  context.plannerRequestContext = requestContext;
+  for (const action of ['edit', 'switch', 'return']) {
+    context.activeTaskSessionId = 'a';
+    nodes['draft-with-llm'].disabled = false;
+    nodes['build-plan'].disabled = false;
+    nodes.goal.value = 'update this draft';
+    const pending = context.draftWithLlm();
+    if (action === 'edit') context.taskSessions[0].inputRevision = 1;
+    if (action === 'switch') context.activeTaskSessionId = 'b';
+    if (action === 'return') {
+      context.taskSessions[0].viewRevision = 2;
+      nodes['draft-with-llm'].disabled = false;
+      nodes['build-plan'].disabled = false;
+    }
+    nodes['study-spec'].value = '{"name":"newer"}';
+    nodes['draft-status'].textContent = 'Working on another version';
+    release(fixtures[2]);
+    await pending;
+    assert.equal(nodes['study-spec'].value, '{"name":"newer"}');
+    assert.equal(nodes['draft-status'].textContent, 'Working on another version');
+  }
+  // Saved Studies retain their immutable inputs and allow follow-up messages.
+  const identity = {studyId:'original'};
+  context.currentSavedStudy = identity;
+  context.savedStudyRequest = () => ({study_id:identity.studyId});
+  nodes['build-plan'].disabled = true;
+  for (let i=0; i<2; i++) {
+    nodes.goal.value = 'retry';
+    const pending = context.draftWithLlm();
+    release({intent:'retry_cases', needs_input:true, message:'Which case?'});
+    await pending;
+    assert.equal(nodes['draft-with-llm'].disabled, false);
+    assert.equal(nodes['build-plan'].disabled, true);
+    assert.equal(context.currentSavedStudy, identity);
+    assert.equal(messages.at(-1).content, 'Which case?');
+  }
+  let draft;
+  context.createTaskSession = options => {
+    draft = options;
+    context.currentSavedStudy = null;
+    context.activeTaskSessionId = 'b';
+  };
+  nodes.goal.value = 'make a new version';
+  const revised = context.draftWithLlm();
+  release(fixtures[2]);
+  await revised;
+  assert.equal(draft.studySpec, fixtures[2].study_spec);
+  assert.equal(context.currentSavedStudy, null);
 }
 main().catch(error => {console.error(error); process.exitCode = 1;});
 """
@@ -458,6 +562,17 @@ vm.runInContext(require('node:fs').readFileSync(process.argv[1] + '/../../pyscf_
   assert.equal(timers.size, 0);
   assert.equal(calls.filter(call => call.route === '/api/study-open').length, 1);
   assert(calls.every(call => !call.route.includes('start') && !call.route.includes('collect')));
+  let finish;
+  context.postJson = () => new Promise(resolve => {finish = resolve;});
+  context.renderPostprocessArtifacts = () => assert.fail('rendered a stale plot');
+  const pending = context.runPostprocessing([{}]);
+  context.currentReport = {study_id: 'other', artifacts: []};
+  nodes['generate-selected-plots'].disabled = true;
+  nodes['generate-default-plots'].disabled = true;
+  finish({postprocessing: {artifacts: [{path: 'old.png'}], status: 'succeeded'}});
+  await pending;
+  assert.equal(context.currentReport.artifacts.length, 0);
+  assert.equal(nodes['generate-default-plots'].disabled, true);
 }
 (async () => {
   await check('succeeded'); await check('failed');
@@ -510,6 +625,8 @@ async function main() {
   context.syncSavedStudyControls();
   context.currentSavedStudy = identity;
   context.syncSavedStudyControls();
+  assert.equal(nodes['build-plan'].disabled, true);
+  assert.equal(Boolean(nodes['draft-with-llm']?.disabled), false);
   assert.equal(new URL(context.window.location.href).searchParams.has('study'), false);
   const plan = {study_id: 'example', cases: [{case_id: 'a'}], cost_estimate: {approved: false}};
   const fullPlan = {...plan, cases: [{case_id: 'a'}, {case_id: 'b'}]};

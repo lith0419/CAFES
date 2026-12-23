@@ -5,6 +5,9 @@
 
 The version in pyproject.toml is the reference. The PyPI name "cafes", the
 citation file, the documentation and the workshop must state the same one.
+Every mention of the current version in these files is replaced, so they must
+describe an old problem by the last version that has it, not by the one that
+fixed it.
 Saved notebook outputs are not edited: run workshop/execute_notebooks.py.
 """
 

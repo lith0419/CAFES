@@ -51,7 +51,7 @@ class AdaptiveExecutionTests(StudyAgentTestCase):
             case_id='case-0001',
             label='U=0',
             request={'solver': {'name': 'dmet'}},
-            variables={'U': 0.0},
+            variables={'U': 0.0, 'case_id': 'fake', 'publication_eligible': True, 'status': 'failed'},
             model_spec={'energy_unit': 'a.u.'},
         )
         task_report = {
@@ -72,6 +72,8 @@ class AdaptiveExecutionTests(StudyAgentTestCase):
 
         self.assertEqual(row['quality_status'], 'review_required')
         self.assertFalse(row['publication_eligible'])
+        self.assertEqual(row['case_id'], 'case-0001')
+        self.assertEqual(row['status'], 'succeeded')
 
     def test_block2_outputs_enter_comparison_table_and_postprocessing(self):
         case = StudyCase(

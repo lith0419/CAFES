@@ -138,7 +138,6 @@ class LocalGridTests(unittest.TestCase):
             self.assertEqual([d['axis'] for d in report.grid_refinement['decisions']], ['U','V'])
 
     def test_heatmap_uses_leaf_cells_and_masks_failed_centers(self):
-        import matplotlib.pyplot as plt
         from matplotlib.collections import PolyCollection
         from computational_study_agent import postprocessing as pp
         _, _, report, _ = self.run_surface(grid_spec(['U','V'],max_rounds=2), lambda u,v:u*u+v*v)
@@ -160,10 +159,10 @@ class LocalGridTests(unittest.TestCase):
             automatic = pp.run_postprocessing(payload, output_dir=output)
         self.assertEqual(automatic['status'], 'succeeded')
         self.assertTrue(all(s['tool'] == 'heatmap' for s in automatic['plot_specs']))
-        figures=[];original=plt.subplots
+        figures=[];original=pp._new_figure
         def capture(*args,**kwargs):
             result=original(*args,**kwargs);figures.append(result);return result
-        with tempfile.TemporaryDirectory() as output, patch.object(plt,'subplots',side_effect=capture):
+        with tempfile.TemporaryDirectory() as output, patch.object(pp,'_new_figure',side_effect=capture):
             pp.run_plot_spec(context, {'tool':'heatmap','x':'V','y':'U','color':'energy_per_site'}, output_dir=Path(output))
         ax=figures[0][1]
         self.assertIsInstance(ax.collections[0], PolyCollection)

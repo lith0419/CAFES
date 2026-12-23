@@ -44,17 +44,59 @@ def _llm_config_key(base_url: Optional[str] = None, model: Optional[str] = None)
     return '{0}|{1}'.format(normalized_base_url.rstrip('/'), normalized_model)
 
 
-class LLMHTTPError(RuntimeError):
+class LLMServiceError(RuntimeError):
+    """The configured model service gave no answer."""
+
+    @property
+    def user_message(self) -> str:
+        return str(self)
+
+
+def _unsupported_response_format(error: Dict[str, Any], detail: str) -> bool:
+    """Distinguish unsupported output formats from an invalid schema."""
+    code = error.get('code')
+    if (error.get('param') in ('response_format', 'json_schema')
+            and code in ('unsupported_parameter', 'unsupported_value', 'unsupported_response_format')):
+        return True
+    if code not in (None, '', 'invalid_request_error'):
+        return False
+    message = str(error.get('message') or detail).lower()
+    if re.search(r'\bresponse_format(?:\s+type)?\s+is\s+(?:currently\s+)?unavailable\b', message):
+        return True
+    return (not code
+            and any(field in message for field in ('response_format', 'json_schema', 'structured output'))
+            and any(reason in message for reason in ('unsupported', 'not supported', 'does not support')))
+
+
+class LLMHTTPError(LLMServiceError):
     def __init__(self, status: int, detail: str):
         self.status = status
         try:
             payload = json.loads(detail)
         except ValueError:
             payload = {}
-        self.error = payload.get('error', {}) if isinstance(payload, dict) else {}
-        if not isinstance(self.error, dict):
-            self.error = {}
-        super().__init__(f'LLM HTTP error {status}: {detail}')
+        error = payload.get('error') if isinstance(payload, dict) else None
+        if not isinstance(error, dict):
+            error = {}
+        # Provider details can quote credentials. Keep only the classification
+        # needed for retries and messages, including in str(exc) and reports.
+        self.unsupported_format = status in (400, 422) and _unsupported_response_format(error, detail)
+        code = str(error.get('code') or error.get('type') or '').lower()
+        if status == 401:
+            reason = 'rejected the API key. Check the key, or enter another one.'
+        elif self.status == 402 or 'quota' in code or 'spend_limit' in code:
+            reason = 'reports that the credit or spending limit of this API key is used up.'
+        elif self.status == 403:
+            reason = 'refused access. The API key may not be allowed to use this model.'
+        elif self.status == 404:
+            reason = 'did not find the model or the address. Check the model name and the base URL.'
+        elif self.status == 429:
+            reason = 'is receiving too many requests. Wait a minute and try again.'
+        elif self.status >= 500:
+            reason = 'is temporarily unavailable. Try again later.'
+        else:
+            reason = 'did not accept the request. Check the model and request settings.'
+        super().__init__(f'The language model service {reason} (HTTP {status})')
 
 
 def _structured_output_policy() -> str:
@@ -103,8 +145,14 @@ def _extract_json_object(text: str) -> Dict[str, Any]:
     return payload
 
 
+def _response_choices(response: Dict[str, Any]) -> Any:
+    if not isinstance(response, dict):
+        raise LLMServiceError('The language model service returned an invalid response. Expected a JSON object.')
+    return response.get('choices')
+
+
 def _extract_response_text(response: Dict[str, Any]) -> str:
-    choices = response.get('choices')
+    choices = _response_choices(response)
     if not isinstance(choices, list) or not choices:
         raise ValueError('LLM response is missing choices')
     message = choices[0].get('message') if isinstance(choices[0], dict) else None
@@ -126,7 +174,7 @@ def _extract_response_text(response: Dict[str, Any]) -> str:
 
 
 def _extract_structured_payload(response: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    choices = response.get('choices')
+    choices = _response_choices(response)
     if not isinstance(choices, list) or not choices:
         return None
     message = choices[0].get('message') if isinstance(choices[0], dict) else None
@@ -165,13 +213,23 @@ def _default_http_post(url: str, body: Dict[str, Any], headers: Dict[str, str], 
     )
     try:
         with urllib_request.urlopen(request, timeout=timeout) as response:
-            payload = response.read().decode('utf-8')
+            payload = response.read()
     except urllib_error.HTTPError as exc:
         detail = exc.read().decode('utf-8', errors='replace')
-        raise LLMHTTPError(exc.code, detail) from exc
-    except urllib_error.URLError as exc:
-        raise RuntimeError('LLM request failed: {0}'.format(exc.reason)) from exc
-    return json.loads(payload)
+        raise LLMHTTPError(exc.code, detail) from None
+    except OSError as exc:
+        reason = getattr(exc, 'reason', exc)
+        if isinstance(reason, TimeoutError):
+            raise LLMServiceError(
+                f'The language model service did not answer within {timeout:g} s (timed out). Try again.') from None
+        raise LLMServiceError('The language model service could not be reached. Check the connection.') from None
+    try:
+        result = json.loads(payload)
+    except (ValueError, UnicodeError):
+        raise LLMServiceError('The language model service returned invalid JSON.') from None
+    if not isinstance(result, dict):
+        raise LLMServiceError('The language model service returned an invalid response. Expected a JSON object.')
+    return result
 
 
 def _llm_timeout() -> float:
@@ -358,26 +416,11 @@ def _should_retry_without_structured_output(exc: Exception) -> bool:
     if _structured_output_policy() != 'auto':
         return False
     if isinstance(exc, LLMHTTPError):
-        if exc.status not in (400, 422):
-            return False
-        if (exc.error.get('param') in ('response_format', 'json_schema')
-                and exc.error.get('code') in ('unsupported_parameter', 'unsupported_value', 'unsupported_response_format')):
-            return True
-        if exc.error.get('code') not in (None, '', 'invalid_request_error'):
-            return False
-    elif not isinstance(exc, RuntimeError) or not re.match(r'LLM HTTP error (400|422):', str(exc)):
-        return False
-    # Some gateways use a generic invalid_request_error with param=null for
-    # unavailable response formats. Match that capability message narrowly;
-    # specific schema-validation codes must never trigger a fallback.
-    message = str(exc.error.get('message') or str(exc)).lower() if isinstance(exc, LLMHTTPError) else str(exc).lower()
-    if re.search(r'\bresponse_format(?:\s+type)?\s+is\s+(?:currently\s+)?unavailable\b', message):
-        return True
-    if isinstance(exc, LLMHTTPError) and exc.error.get('code'):
-        return False
-    # Legacy compatibility for providers without structured error codes.
-    return (any(field in message for field in ('response_format', 'json_schema', 'structured output'))
-            and any(reason in message for reason in ('unsupported', 'not supported', 'does not support')))
+        return exc.unsupported_format
+    # Older adapters signal capability errors with a plain RuntimeError.
+    return (isinstance(exc, RuntimeError)
+            and bool(re.match(r'LLM HTTP error (400|422):', str(exc)))
+            and _unsupported_response_format({}, str(exc)))
 
 
 def _call_llm(messages, task_spec_seed, *, http_post: Optional[HttpPost] = None) -> Dict[str, Any]:

@@ -17,6 +17,7 @@ from pyscf_agent.providers import close_temporary_scf_checkpoint
 from pyscf_agent.application.calculation_service import CalculationApplicationService
 from pyscf_agent.backend.correlation.cas_execution import (
     CAS_SPIN_SQUARE_TOLERANCE,
+    cas_spin_state,
     normalize_total_spin_options,
     run_cas_method,
 )
@@ -39,6 +40,13 @@ def o2_request(method='casci', **solver_options):
 
 
 class TotalSpinOptionTests(unittest.TestCase):
+    def test_missing_or_nonfinite_root_measurement_cannot_match(self):
+        for roots in ([], [object()]):
+            mc = mock.Mock(ci=roots, nelecas=(1, 1))
+            with mock.patch('pyscf.fci.spin_op.spin_square0', return_value=(float('nan'), 1)):
+                result = cas_spin_state(mc, ncas=2, nelecas=2, spin_2s=0, spin_penalty=None, unrestricted=False)
+            self.assertEqual(result['status'], 'unavailable')
+
     def test_normalizes_reachable_targets(self):
         self.assertIsNone(normalize_total_spin_options({}, 0))
         self.assertEqual(normalize_total_spin_options({'total_spin': 0}, 0)['spin_square'], 0.0)

@@ -320,6 +320,9 @@ def inspect_execution(
             result['status'] = 'prepared'
     if invocation and invocation.get('cancelled') and not invocation['running']:
         result['status'] = 'cancelled'
+        if (invocation['mode'] == 'adaptive' and not (study_root / 'study-state.json').is_file()
+                and not (study_root / 'adaptive-study-report.json').is_file()):
+            result['can_collect'] = False
     active_jobs = any(
         (receipt.get('summary', {}).get('terminal', 0)
          < receipt.get('summary', {}).get('expected', 0))

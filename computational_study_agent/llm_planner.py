@@ -35,6 +35,7 @@ from pyscf_agent.backend.model_hamiltonian.solver import (
 from pyscf_agent.schema_contracts import STUDY_SPEC_SCHEMA, validate_public_payload
 from pyscf_agent.registry.platform import default_registry, task_input_fields
 
+from .normalization import normalize_study_mode, supported_study_modes
 from .schema import StudySpec
 from .transformations import validate_model_parameter_updates
 from .wiki_retriever import build_study_wiki_query, build_wiki_evidence_pack, format_wiki_evidence_for_prompt
@@ -158,6 +159,10 @@ def _study_spec_from_llm(payload: Dict[str, Any], seed_spec: Optional[Dict[str, 
     """Validate generated drafts before legacy input defaults can fill omissions."""
     candidate = copy.deepcopy(payload)
     candidate.setdefault('schema', STUDY_SPEC_SCHEMA)
+    page_mode = (seed_spec or {}).get('study_mode')
+    if (not candidate.get('study_mode') and page_mode
+            and normalize_study_mode(page_mode) in supported_study_modes(candidate.get('system_type'))):
+        candidate['study_mode'] = page_mode  # keep the mode selected on the page
     try:
         validate_public_payload(candidate, expected_schema=STUDY_SPEC_SCHEMA)
     except (TypeError, ValueError) as exc:
@@ -393,12 +398,12 @@ def build_study_spec_from_goal_with_evidence(
     if not isinstance(goal, str) or not goal.strip():
         raise ValueError('Study goal is required')
     if not llm_request_builder_is_configured():
-        raise RuntimeError('LLM request builder is not configured')
+        raise ValueError('LLM request builder is not configured. Set the model and base URL before drafting.')
 
     base_url = os.getenv(LLM_BASE_URL_ENV)
     model = os.getenv(LLM_MODEL_ENV)
     if not base_url or not model:
-        raise RuntimeError('LLM request builder is not configured')
+        raise ValueError('LLM request builder is not configured. Set the model and base URL before drafting.')
     config_key = _llm_config_key(base_url, model)
     endpoint = _llm_endpoint(base_url)
     post = http_post or _default_http_post

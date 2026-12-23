@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use CAFES, please cite the paper in preferred-citation below."
 title: "CAFES: A Correlation-Aware Agentic Framework for Electronic Structure"
 type: software
-version: 0.3.1rc6
+version: 0.3.1rc8
 authors:
   - family-names: "Li"
     given-names: "Tenghui"

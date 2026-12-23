@@ -399,8 +399,11 @@ def collect_saved_study(
                 if (directory / 'study-invocation.json').exists()
                 else {}
             )
-            if invocation.get('finished_at') and not invocation.get('error'):
+            if (invocation.get('finished_at') and not invocation.get('error')
+                    and self._saved_report_path(study_id, work_dir).is_file()):
                 return self.load_report(study_id, work_dir=work_dir)
+            if invocation.get('cancelled') and not any((directory / 'initial-scan').glob('*/study-state.json')):
+                raise ValueError('The adaptive Study was cancelled before any stage could be collected.')
             return self.collect_adaptive_study(
                 prepared['study_spec'],
                 study_id=study_id,
@@ -478,6 +481,11 @@ def _review_saved_study(
         }
     previous_review = state.pop('pending_review', None) or {}
     action_id = str(action_id or '').strip().lower()
+    if previous_review.get('kind') == 'retry_cases' and action_id == 'approve_cost_estimate':
+        raise StudyReviewActionError(
+            'A retry is pending. Review its cost and use start_retry with the saved '
+            'action_id and approve_cost=True to approve this retry.'
+        )
     recovery = action_id in _RETRY_ACTIONS or action_id in ('expand_active_space', 'promote_casscf_recovery')
     if recovery:
         # Explicit static reruns also exist outside a recovery queue.

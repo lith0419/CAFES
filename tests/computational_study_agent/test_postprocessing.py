@@ -281,6 +281,22 @@ class PostprocessingTests(unittest.TestCase):
         self.assertEqual(specs[0]['tool'], 'line_plot')
         self.assertEqual(specs[0]['group'], 'solver')
 
+    def test_methods_chosen_case_by_case_are_not_joined_into_one_curve(self):
+        for name, points, tool in (
+            ('routed', [(1, 'ccsd_t'), (2, 'ccsd_t'), (3, 'casscf'), (4, 'casscf')], 'scatter_plot'),
+            ('sparse comparison', [(1, 'ccsd_t'), (2, 'ccsd_t'), (3, 'casscf')], 'scatter_plot'),
+            ('single method', [(1, 'casscf'), (2, 'casscf'), (3, 'casscf')], 'line_plot'),
+            ('compared on one grid', [(1, 'ccsd_t'), (2, 'ccsd_t'), (1, 'casscf'), (2, 'casscf')], 'line_plot'),
+        ):
+            with self.subTest(name=name):
+                rows = [{'case_id': str(i), 'r': r, 'method': method, 'final_energy': -i - 1.0}
+                        for i, (r, method) in enumerate(points)]
+                axes = ('r', 'method') if name == 'sparse comparison' else ('r',)
+                cases = [{'case_id': row['case_id'], 'variables': {k: row[k] for k in axes}} for row in rows]
+                spec = suggest_plot_specs(report_with_cases_and_rows(cases, rows))[0]
+                self.assertEqual(spec['tool'], tool)
+                self.assertEqual(spec.get('group'), None if name == 'single method' else 'method')
+
     def test_postprocessing_excludes_internal_execution_metadata(self):
         report = report_with_cases_and_rows(
             [

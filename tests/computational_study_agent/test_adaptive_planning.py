@@ -10,6 +10,7 @@ from computational_study_agent.adaptive.executor import (
     build_refined_plan_from_decisions,
 )
 from computational_study_agent.adaptive.refinement import (
+    _nearest_decision,
     build_casscf_active_space_probe_plan,
     build_casscf_active_space_review_plan,
     build_casscf_active_space_review_from_probe,
@@ -22,6 +23,55 @@ from computational_study_agent.transformations import resolve_templates
 
 
 class AdaptivePlanningTests(StudyAgentTestCase):
+    def test_partial_probe_ordinals_do_not_override_coordinates(self):
+        decisions = [
+            {'case_id': 'case-0001', 'variables': {'r': 1}, 'initial_scan_atom': 'H 0 0 1'},
+            {'case_id': 'case-0002', 'variables': {'r': 3}, 'initial_scan_atom': 'H 0 0 3'},
+        ]
+        selected = _nearest_decision({'r': 1.1}, decisions, case_id='case-0002', atom='H 0 0 1.1')
+        self.assertEqual(selected['case_id'], 'case-0001')
+
+    def test_initial_probe_validates_original_method_and_solver_before_rewriting(self):
+        task = {'atom': 'H 0 0 0; H 0 0 0.74', 'method': 'hf', 'basis': 'sto-3g'}
+        spec = {'name': 'probe', 'objective': 'compare', 'system_type': 'molecular', 'base_task': task}
+        for update in (
+            {'method': 'misspelled_hf'}, {'method': 'dft'},
+            {'solver': {'name': 'fc1', 'options': {'total_spin': 0}}},
+            {'solver': {'name': 'fci', 'options': {'total_spin': 0.5}}},
+        ):
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                build_adaptive_initial_scan_plan(dict(spec, base_task={**task, **update}), {})
+        for change in (
+            {'sweep': {'method': ['hf', 'mp2']}},
+            {'case_design': {'mode': 'cases', 'cases': [
+                {'request_updates': {'restricted': value}} for value in (True, False)
+            ]}},
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'static study'):
+                build_adaptive_initial_scan_plan({**spec, **change}, {})
+        task['solver'] = {'name': 'fci', 'options': {'total_spin': 0}}
+        self.assertEqual(len(build_adaptive_initial_scan_plan(spec, {})['initial_scan_plan']['cases']), 1)
+
+    def test_explicit_geometries_reuse_their_own_probe_decisions(self):
+        atoms = ['H 0 0 0; H 0 0 0.74', 'H 0 0 0; H 0 0 1.5']
+        spec = {
+            'name': 'explicit', 'objective': 'compare', 'system_type': 'molecular',
+            'base_task': {'method': 'hf', 'basis': 'sto-3g'},
+            'case_design': {'mode': 'cases', 'cases': [
+                {'request_updates': {'atom': atom}} for atom in atoms
+            ]},
+        }
+        decisions = [
+            {'case_id': 'case-0002', 'initial_scan_atom': atoms[1], 'recommended_method': 'ccsd_t'},
+            {'case_id': 'case-0001', 'initial_scan_atom': atoms[0], 'recommended_method': 'mp2'},
+        ]
+        refined = build_refined_plan_from_decisions(spec, decisions, {})
+        cases = refined['refined_plan']['cases']
+        self.assertEqual([case['request']['method'] for case in cases], ['mp2', 'ccsd_t'])
+        decisions[0]['initial_scan_atom'] = atoms[0]
+        with self.assertRaisesRegex(ValueError, 'geometry'):
+            build_refined_plan_from_decisions(spec, decisions, {})
+
     def test_study_resolution_preserves_manual_and_approved_choices(self):
         alternative = {
             'method': 'chemical_valence', 'status': 'available',
