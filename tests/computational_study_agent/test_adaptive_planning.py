@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 
+from computational_study_agent.application import StudyApplicationService, StudyApplicationValidationError
 from computational_study_agent.planner import build_study_plan
 from computational_study_agent.adaptive.executor import (
     _active_space_contract_from_case_report,
@@ -23,6 +24,35 @@ from computational_study_agent.transformations import resolve_templates
 
 
 class AdaptivePlanningTests(StudyAgentTestCase):
+    def test_dft_functional_is_checked_after_template_and_overrides(self):
+        spec = {
+            'system_type': 'molecular', 'study_mode': 'adaptive',
+            'base_task': {'atom': 'H 0 0 0; H 0 0 $r', 'method': 'dft', 'basis': 'sto-3g'},
+            'case_design': {'mode': 'grid', 'variables': {'r': [0.7, 1.0]},
+                            'template': {'request_updates': {'xc': 'pbe'}}},
+        }
+        service = StudyApplicationService()
+        self.assertEqual(len(service.build_adaptive_plan(spec)['initial_scan_plan']['cases']), 2)
+        spec['case_design']['overrides'] = [{'selector': {'r': 1.0}, 'request_updates': {'xc': None}}]
+        with self.assertRaisesRegex(StudyApplicationValidationError, 'xc functional'):
+            service.build_adaptive_plan(spec)
+
+    def test_explicit_invalid_observables_are_rejected_before_diagnostics_are_added(self):
+        spec = {'system_type': 'molecular', 'base_task': {'atom': 'He 0 0 0', 'basis': 'sto-3g'}}
+        service = StudyApplicationService()
+        for value in ([], {}, False, 0, ''):
+            request = {**spec, 'observables': value}
+            with self.subTest(value=value):
+                with self.assertRaises(StudyApplicationValidationError) as raised:
+                    service.build_adaptive_plan(request)
+                code = 'empty_observables' if isinstance(value, list) else 'invalid_observables'
+                self.assertEqual(raised.exception.issues[0].code, code)
+                for build in (build_study_plan, build_adaptive_initial_scan_plan):
+                    with self.assertRaisesRegex(ValueError, 'observables must'):
+                        build(request)
+        for request in (spec, {**spec, 'observables': None}):
+            self.assertEqual(service.validate_spec(request)[0].observables, ['energy'])
+
     def test_partial_probe_ordinals_do_not_override_coordinates(self):
         decisions = [
             {'case_id': 'case-0001', 'variables': {'r': 1}, 'initial_scan_atom': 'H 0 0 1'},

@@ -11,7 +11,7 @@ from .capabilities import (
     molecular_request_contract_issues,
 )
 from .planner import build_study_plan
-from .schema import StudyPlan, StudySpec
+from .schema import StudyPlan, StudySpec, observables_shape_issue
 from .transformations import validate_model_parameter_updates
 from .costing import estimate_case_cost
 from .normalization import (
@@ -206,11 +206,10 @@ def _validate_observables(observables: Any, *, system_type: str, registry: Study
     issues: List[ValidationIssue] = []
     if observables is None:
         return issues
-    if not isinstance(observables, list):
-        return [_issue('error', 'invalid_observables', 'observables must be a list', path)]
-    if not observables:
-        issues.append(_issue('error', 'empty_observables', 'observables must contain at least one item', path))
-        return issues
+    shape_issue = observables_shape_issue(observables)
+    if shape_issue:
+        code, message = shape_issue
+        return [_issue('error', code, message, path)]
     for index, observable in enumerate(observables):
         observable_id = str(observable or '').strip()
         observable_path = '{0}[{1}]'.format(path, index)
@@ -296,9 +295,10 @@ def validate_study_spec(spec: Any, registry: StudyCapabilityView = None) -> List
         base_task = study_spec.base_task
         if not isinstance(base_task, dict):
             issues.append(_issue('error', 'invalid_base_task', 'base_task must be an object', 'base_task'))
-        else:
+        elif not study_spec.sweep and not study_spec.case_design:
+            # For scans, each resolved request supplies its own method and functional.
             method = str(base_task.get('method') or 'hf').lower()
-            if not study_spec.sweep and not study_spec.case_design and not capability_registry.supports_molecular_method(method):
+            if not capability_registry.supports_molecular_method(method):
                 issues.append(_issue('error', 'unsupported_molecular_method', 'Unsupported molecular method: {0}'.format(method), 'base_task.method'))
             if method == 'dft' and not base_task.get('xc'):
                 issues.append(_issue('error', 'missing_xc', 'DFT molecular studies require an xc functional', 'base_task.xc'))

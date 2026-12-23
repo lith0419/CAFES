@@ -33,6 +33,9 @@ class ScientificInputBoundaryTests(unittest.TestCase):
             {'runtime': {'conv_tol': float('nan')}}, {'runtime': {'conv_tol': float('inf')}},
             {'runtime': {'conv_toll': 1e-12}}, {'runtime': 'invalid'}, {'conv_toll': 1e-12},
             {'active_space': {'nelecas': [2, 'bad']}}, {'outputs': ['energy', 7]},
+            {'unit': 'nm'}, {'unit': 'Bhor'}, {'unit': 5}, {'system': {'unit': 'pm'}},
+            {'unit': 'Angstrom', 'system': {'unit': 'Bohr'}},
+            {'unit': 'Bohr', 'system': {'unit': 'nm'}},
         ):
             with self.subTest(update=update):
                 result = self.service.validate_task_spec({**self.base, **update})
@@ -44,6 +47,29 @@ class ScientificInputBoundaryTests(unittest.TestCase):
         self.assertTrue(result['valid'], result['errors'])
         self.assertEqual(result['task_spec']['runtime']['max_cycle'], 50)
         self.assertFalse(result['task_spec']['system']['symmetry'])
+        for expected, names in (('Angstrom', (None, 'angstrom', 'Å')), ('Bohr', ('bohr', 'AU', 'a.u.'))):
+            for name in names:
+                with self.subTest(unit=name):
+                    result = self.service.validate_task_spec({**self.base, 'unit': name})
+                    self.assertEqual(result['task_spec']['system']['unit'], expected)
+
+        for name in (None, '', 'a.u.'):
+            with self.subTest(nested_unit='Bohr', unit=name):
+                result = self.service.validate_task_spec({**self.base, 'unit': name, 'system': {'unit': 'Bohr'}})
+                self.assertTrue(result['valid'], result['errors'])
+                self.assertEqual(result['task_spec']['system']['unit'], 'Bohr')
+
+    def test_geometry_validation_uses_the_same_coordinate_fields_as_pyscf(self):
+        for atom in ('H 0 0 0; H,0.5 0 0 1.4', 'H 0 0 0; #H 0 0 1', 'H,0,0,1e400',
+                     '1\n\nH 0 0 0\nH 0 0 1.4'):
+            with self.subTest(atom=atom):
+                result = self.service.validate_task_spec({**self.base, 'atom': atom})
+                self.assertIn('invalid_atom_format', [error['code'] for error in result['errors']])
+
+        atom = '3\r\n\r\nH@1,0,0,0\r\nH 0 0 7.4e-1\r\nghost-H 0 0 1.5'
+        result = self.service.validate_task_spec({**self.base, 'atom': atom})
+        self.assertTrue(result['valid'], result['errors'])
+        self.assertEqual(result['task_spec']['system']['atom'], 'H@1 0 0 0\nH 0 0 7.4e-1\nghost-H 0 0 1.5')
 
     def test_new_requests_reject_unknown_fields_while_readers_accept_extensions(self):
         payload = task_spec_to_dict(task_spec_from_dict({'system': {'atom': self.base['atom'], 'basis': 'sto-3g'}}))

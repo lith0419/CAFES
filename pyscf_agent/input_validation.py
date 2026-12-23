@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import unicodedata
 from dataclasses import fields, is_dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping, Union, get_args, get_origin, get_type_hints
@@ -54,6 +55,23 @@ def boolean(value: Any, path: str = 'value') -> bool:
         if normalized in ('false', 'no', 'off', '0'):
             return False
     raise ValueError('{0} must be a boolean'.format(path))
+
+
+_LENGTH_UNITS = {
+    **dict.fromkeys(('angstrom', 'angstroms', 'ang', 'a'), 'Angstrom'),
+    **dict.fromkeys(('bohr', 'bohrs', 'b', 'au'), 'Bohr'),
+}
+
+
+def length_unit(value: Any, path: str = 'unit') -> str:
+    """Return the unit name for PySCF, which reads every unknown name as Angstrom."""
+    if value is None or value == '':
+        return 'Angstrom'
+    text = unicodedata.normalize('NFKD', value) if isinstance(value, str) else ''
+    name = ''.join(c for c in text if c.isalpha() or c.isdigit()).lower()
+    if name not in _LENGTH_UNITS:
+        raise ValueError('{0} must be Angstrom or Bohr, not {1!r}'.format(path, value))
+    return _LENGTH_UNITS[name]
 
 
 def reject_unknown_fields(value: Mapping[str, Any], allowed, path: str) -> None:

@@ -6,6 +6,7 @@ import unittest.mock
 from pathlib import Path
 
 from computational_study_agent import StudyCase, StudyPlan
+from computational_study_agent.application import StudyApplicationService
 from computational_study_agent.executor import run_study
 from computational_study_agent.gates.presentation import build_initial_plan_workflow, build_report_workflow
 from computational_study_agent.costing import (
@@ -19,6 +20,24 @@ from tests.computational_study_agent.support import StudyAgentTestCase
 
 
 class StudyExecutionAndCostingTests(StudyAgentTestCase):
+    def test_equivalent_system_inputs_preserve_fci_cost_review(self):
+        service = StudyApplicationService()
+        system = {'atom': 'H 0 0 0; H 0 0 1.4', 'basis': 'sto-3g', 'unit': 'Bohr'}
+        for request in (system, {'system': system},
+                        {**system, 'system': {'unit': 'a.u.'}, 'unit': None}):
+            with self.subTest(request=request):
+                plan = service.build_plan({
+                    'system_type': 'molecular', 'base_task': {**request, 'method': 'fci'},
+                    'resource_policy': {'determinant_review_threshold': 2, 'approved': 'false'},
+                })
+                resolved = plan.cases[0].prepared_task['task_spec']['system']
+                self.assertEqual(resolved['unit'], 'Bohr')
+                self.assertEqual(plan.cost_estimate['cases'][0]['determinant_count'], 4)
+                self.assertEqual(plan.cost_estimate['status'], 'review_required')
+                plan.cost_estimate['approved'] = 'false'
+                with self.assertRaises(CostApprovalRequired):
+                    require_plan_cost_approval(plan)
+
     def test_block2_active_space_cost_uses_tensor_network_proxy(self):
         case = StudyCase(
             case_id='case-dmrg',

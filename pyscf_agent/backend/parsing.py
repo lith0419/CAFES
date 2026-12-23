@@ -56,10 +56,9 @@ from .request_parser import (
     _normalize_method_name,
     parse_user_request,
 )
+from .system_input import resolve_system_input, validate_atom_format
 from .validation import (
     MOLECULAR_MD_PROFILES,
-    _normalize_atom_text,
-    _validate_atom_format,
     _validate_basis_format,
     _validate_embedding_spec,
     _validate_initial_state_spec,
@@ -103,7 +102,6 @@ def task_spec_from_partial(raw_spec: Dict[str, Any]) -> TaskSpec:
     reject_unknown_fields(raw_spec, task_input_fields(), 'task_spec')
     explicit_task_type = 'task_type' in raw_spec
     nested_keys = (
-        'system',
         'method',
         'job',
         'analysis',
@@ -136,18 +134,7 @@ def task_spec_from_partial(raw_spec: Dict[str, Any]) -> TaskSpec:
     elif isinstance(raw_spec.get('periodic'), dict):
         task_spec.task_type = 'periodic'
 
-    if 'atom' in raw_spec:
-        task_spec.system.atom = _normalize_atom_text(raw_spec['atom'])
-    if 'basis' in raw_spec:
-        task_spec.system.basis = raw_spec['basis']
-    if 'unit' in raw_spec:
-        task_spec.system.unit = raw_spec['unit']
-    if 'charge' in raw_spec:
-        task_spec.system.charge = _coerce_int(raw_spec['charge'], task_spec.system.charge)
-    if 'spin' in raw_spec:
-        task_spec.system.spin = _coerce_int(raw_spec['spin'], task_spec.system.spin)
-    if 'symmetry' in raw_spec:
-        task_spec.system.symmetry = _coerce_bool(raw_spec['symmetry'], task_spec.system.symmetry)
+    task_spec.system = resolve_system_input(raw_spec)
 
     if 'method' in raw_spec:
         method_payload = raw_spec['method']
@@ -578,7 +565,6 @@ def spec_builder(state: Dict[str, Any]) -> Dict[str, Any]:
             'validation_failed', details={'error_count': 1},
         )
         return state
-    task_spec.system.atom = _normalize_atom_text(task_spec.system.atom)
     if task_spec.task_type == 'model_hamiltonian' and task_spec.model_hamiltonian.input_file:
         # Builder output is the canonical source for mutable model Hamiltonians.
         # Inline specs may be stale UI state from an earlier preparation.
@@ -809,7 +795,7 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
             question=t('question_missing_basis'),
         )
 
-    atom_error = _validate_atom_format(task_spec.system.atom)
+    atom_error = validate_atom_format(task_spec.system.atom)
     if atom_error is not None:
         errors.append(atom_error)
         validation_errors.append(atom_error['message'])

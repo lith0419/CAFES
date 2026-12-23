@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hmac
 import ipaddress
-from http.cookies import CookieError, SimpleCookie
 from typing import Any, Optional
 from urllib.parse import urlparse
 
@@ -25,11 +24,13 @@ def token_matches(candidate: Optional[str], token: str) -> bool:
 
 
 def cookie_token(headers: Any, name: str) -> Optional[str]:
-    try:
-        cookie = SimpleCookie(headers.get('Cookie') or '')
-    except CookieError:
-        return None
-    return cookie[name].value if name in cookie else None
+    # Other programs on this host share the header. SimpleCookie stops at the
+    # first value it cannot parse (such as JSON), so read the pairs one by one.
+    for pair in (headers.get('Cookie') or '').split(';'):
+        key, separator, value = pair.partition('=')
+        if separator and key.strip() == name:
+            return value.strip()
+    return None
 
 
 def is_same_origin(headers: Any) -> bool:

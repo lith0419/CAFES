@@ -38,7 +38,7 @@ from .initial_scan import (
 )
 from .study_active_space import resolve_study_active_space_contracts
 from ..planner import build_study_plan
-from ..costing import ensure_plan_cost_estimate
+from ..costing import ensure_plan_cost_estimate, molecular_dimensions
 from ..normalization import normalize_system_type
 from ..schema import StudyCase, StudyPlan
 from ..study_state import checkpoint_artifact
@@ -101,29 +101,11 @@ def _active_space_candidate_from_case_or_decision(case: StudyCase, decision: Dic
 
 def _molecular_size_for_case(case: StudyCase) -> Dict[str, Optional[int]]:
     request = case.request if isinstance(case.request, dict) else {}
-    atom = request.get('atom')
-    basis = request.get('basis')
-    if atom and basis:
-        try:
-            from pyscf import gto  # pylint: disable=import-outside-toplevel
-
-            mol = gto.M(
-                atom=atom,
-                basis=basis,
-                unit=request.get('unit') or 'Angstrom',
-                charge=int(request.get('charge') or 0),
-                spin=int(request.get('spin') or 0),
-                verbose=0,
-            )
-            return {
-                'norb': int(mol.nao_nr()),
-                'nelec': int(mol.nelectron),
-            }
-        except Exception:
-            pass
+    size = molecular_dimensions(request)
+    alpha, beta = size['nalpha'], size['nbeta']
     return {
-        'norb': None,
-        'nelec': None,
+        'norb': size['norb'],
+        'nelec': alpha + beta if alpha is not None and beta is not None else None,
     }
 
 

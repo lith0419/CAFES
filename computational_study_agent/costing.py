@@ -10,6 +10,9 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from pyscf_agent.registry import default_registry as default_platform_capability_registry
 from pyscf_agent.backend.model_hamiltonian.fci_observables import full_diagonalization_resource_estimate
+from pyscf_agent.backend.system_input import resolve_system_input, validate_atom_format
+from pyscf_agent.contracts import SystemSpec
+from pyscf_agent.input_validation import boolean
 
 
 DEFAULT_RESOURCE_POLICY = {
@@ -60,7 +63,8 @@ def normalize_resource_policy(payload: Any = None) -> Dict[str, Any]:
         except (TypeError, ValueError):
             value = policy[key]
         policy[key] = max(1, value)
-    policy['review_work_estimates'] = bool(source.get('review_work_estimates', False))
+    for key in ('review_work_estimates', 'approved'):
+        policy[key] = boolean(source.get(key, False), 'resource_policy.' + key)
     try:
         memory_limit_mb = int(source.get('memory_limit_mb'))
     except (TypeError, ValueError):
@@ -68,7 +72,6 @@ def normalize_resource_policy(payload: Any = None) -> Dict[str, Any]:
     policy['memory_limit_mb'] = memory_limit_mb if memory_limit_mb and memory_limit_mb > 0 else None
     policy['memory_limit_source'] = str(source.get('memory_limit_source') or '').strip() or None
     policy['resource_profile'] = str(source.get('resource_profile') or '').strip() or None
-    policy['approved'] = bool(source.get('approved', False))
     return policy
 
 
@@ -97,16 +100,17 @@ def _electron_partition(total_electrons: Any, spin: Any = 0) -> Tuple[Optional[i
     return (total + spin_value) // 2, (total - spin_value) // 2
 
 
-def _atom_electron_count(atom: Any, charge: Any) -> Optional[int]:
+def _atom_electron_count(system: SystemSpec) -> Optional[int]:
     """Use PySCF when possible; return unknown rather than guessing chemistry."""
     try:
         from pyscf import gto  # pylint: disable=import-outside-toplevel
 
         mol = gto.M(
-            atom=atom,
+            atom=system.atom,
             basis='sto-3g',
-            charge=int(charge or 0),
-            spin=0,
+            unit=system.unit,
+            charge=system.charge,
+            spin=system.spin,
             verbose=0,
         )
         return int(mol.nelectron)
@@ -114,24 +118,31 @@ def _atom_electron_count(atom: Any, charge: Any) -> Optional[int]:
         return None
 
 
-def _molecular_dimensions(request: Dict[str, Any]) -> Dict[str, Any]:
-    system = request.get('system') if isinstance(request.get('system'), dict) else request
-    atom = system.get('atom') if isinstance(system, dict) else None
-    basis = system.get('basis') if isinstance(system, dict) else None
-    charge = system.get('charge', request.get('charge', 0)) if isinstance(system, dict) else request.get('charge', 0)
-    spin = system.get('spin', request.get('spin', 0)) if isinstance(system, dict) else request.get('spin', 0)
+def molecular_dimensions(request: Dict[str, Any]) -> Dict[str, Any]:
+    """Use the same validated geometry for cost gates and adaptive recovery."""
     result: Dict[str, Any] = {
         'norb': None,
         'nalpha': None,
         'nbeta': None,
         'source': 'unavailable',
     }
-    if not atom or not basis:
+    try:
+        system = resolve_system_input(request)
+    except ValueError:
+        # Estimates run before the task validator can report all case-specific
+        # errors. Do not build a molecule or invent dimensions for invalid input.
+        return result
+    result['spin'] = system.spin
+    # PySCF evaluates coordinate text, so only a checked geometry may reach it.
+    if not system.atom or not system.basis or validate_atom_format(system.atom):
         return result
     try:
         from pyscf import gto  # pylint: disable=import-outside-toplevel
 
-        mol = gto.M(atom=atom, basis=basis, charge=int(charge or 0), spin=int(spin or 0), verbose=0)
+        mol = gto.M(
+            atom=system.atom, basis=system.basis, unit=system.unit,
+            charge=system.charge, spin=system.spin, verbose=0,
+        )
         result.update({
             'norb': int(mol.nao_nr()),
             'nalpha': int(mol.nelec[0]),
@@ -140,8 +151,8 @@ def _molecular_dimensions(request: Dict[str, Any]) -> Dict[str, Any]:
         })
         return result
     except Exception:
-        total = _atom_electron_count(atom, charge)
-        nalpha, nbeta = _electron_partition(total, spin)
+        total = _atom_electron_count(system)
+        nalpha, nbeta = _electron_partition(total, system.spin)
         result.update({'nalpha': nalpha, 'nbeta': nbeta, 'source': 'electron_count_only'})
         return result
 
@@ -160,13 +171,13 @@ def _model_dimensions(request: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _active_space_dimensions(request: Dict[str, Any]) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+def _active_space_dimensions(request: Dict[str, Any], spin: int) -> Tuple[Optional[int], Optional[int], Optional[int]]:
     active = request.get('active_space') if isinstance(request.get('active_space'), dict) else {}
     try:
         ncas = int(active.get('ncas'))
     except (TypeError, ValueError):
         return None, None, None
-    nalpha, nbeta = _electron_partition(active.get('nelecas'), request.get('spin', 0))
+    nalpha, nbeta = _electron_partition(active.get('nelecas'), spin)
     return ncas, nalpha, nbeta
 
 
@@ -351,7 +362,12 @@ def estimate_case_cost(case: Any, system_type: str) -> Dict[str, Any]:
     method = _method_name(request, normalized_system)
     solver = _solver_name(request)
     job = _job_name(request)
-    dimensions = _model_dimensions(request) if normalized_system == 'model_hamiltonian' else _molecular_dimensions(request)
+    if normalized_system == 'model_hamiltonian':
+        dimensions = _model_dimensions(request)
+        spin = request.get('spin', 0)
+    else:
+        dimensions = molecular_dimensions(request)
+        spin = dimensions.get('spin', 0)
     norb = dimensions.get('norb')
     nalpha = dimensions.get('nalpha')
     nbeta = dimensions.get('nbeta')
@@ -386,7 +402,7 @@ def estimate_case_cost(case: Any, system_type: str) -> Dict[str, Any]:
             nbeta = dimensions.get('nbeta')
 
     if block2_options is not None:
-        active_norb, active_alpha, active_beta = _active_space_dimensions(request)
+        active_norb, active_alpha, active_beta = _active_space_dimensions(request, spin)
         if active_norb is not None:
             norb, nalpha, nbeta = active_norb, active_alpha, active_beta
         from pyscf_agent.providers.block2.config import normalize_block2_options
@@ -407,7 +423,7 @@ def estimate_case_cost(case: Any, system_type: str) -> Dict[str, Any]:
             )
     elif method in ('fci', 'casci', 'casscf'):
         if method in ('casci', 'casscf'):
-            active_norb, active_alpha, active_beta = _active_space_dimensions(request)
+            active_norb, active_alpha, active_beta = _active_space_dimensions(request, spin)
             if active_norb is not None:
                 norb, nalpha, nbeta = active_norb, active_alpha, active_beta
             model = 'cas_determinant_space'
@@ -659,17 +675,18 @@ def ensure_plan_cost_estimate(plan: Any) -> Dict[str, Any]:
         isinstance(existing, dict)
         and existing.get('plan_fingerprint') == fingerprint
     )
-    existing_approved = bool(
-        isinstance(existing, dict)
-        and (existing.get('approved') or (existing.get('policy') or {}).get('approved'))
-    )
+    existing_approved = False
+    if isinstance(existing, dict) and existing:
+        saved_policy = existing.get('policy') or {}
+        existing_approved = boolean(
+            existing.get('approved', saved_policy.get('approved', False)), 'cost_estimate.approved',
+        )
     policy = normalize_resource_policy(getattr(plan, 'resource_policy', None))
     # An explicit policy approval is accepted while first building a plan.  On
     # later runs, approval survives only when the previously reviewed plan has
     # the same cost fingerprint.
-    policy['approved'] = bool(policy.get('approved')) if not isinstance(existing, dict) or not existing else (
-        existing_is_current and existing_approved
-    )
+    if isinstance(existing, dict) and existing:
+        policy['approved'] = existing_is_current and existing_approved
     plan.resource_policy = copy.deepcopy(policy)
     estimate = estimate_plan_cost(
         getattr(plan, 'cases', []),

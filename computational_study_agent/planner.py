@@ -6,6 +6,7 @@ import math
 from typing import Any, Dict, Iterable, List
 
 from pyscf_agent.identifiers import make_run_id
+from pyscf_agent.backend.system_input import resolve_geometry, validate_atom_format
 from pyscf_agent.input_validation import integer
 from pyscf_agent.backend.model_hamiltonian.solver import load_model_spec_from_file, normalize_model_spec
 from pyscf_agent.backend.model_hamiltonian.lattice_resize import SIZE_AXES, resize_periodic_lattice
@@ -31,7 +32,7 @@ from .normalization import (
     solver_payload,
     supported_study_modes,
 )
-from .schema import StudyCase, StudyPlan, StudySpec
+from .schema import StudyCase, StudyPlan, StudySpec, observables_shape_issue
 from .transformations import (
     apply_model_operations, resolve_templates,
     validate_model_parameter_updates,
@@ -39,9 +40,12 @@ from .transformations import (
 
 
 def _as_study_spec(spec: Any) -> StudySpec:
-    if isinstance(spec, StudySpec):
-        return spec
-    return StudySpec.from_dict(spec)
+    study_spec = spec if isinstance(spec, StudySpec) else StudySpec.from_dict(spec)
+    # Check raw inputs before static or adaptive planning adds diagnostic outputs.
+    issue = observables_shape_issue(study_spec.observables)
+    if issue:
+        raise ValueError(issue[1])
+    return study_spec
 
 
 def _model_study_observables(observables: Any, registry: StudyCapabilityView) -> List[str]:
@@ -106,24 +110,45 @@ def _case_design_overrides(case_design: Dict[str, Any]) -> List[Dict[str, Any]]:
     return normalized
 
 
+def _same_case_value(actual: Any, candidate: Any) -> bool:
+    if isinstance(actual, bool) or isinstance(candidate, bool):
+        return actual is candidate
+    if all(isinstance(value, (int, float)) for value in (actual, candidate)):
+        return math.isclose(float(actual), float(candidate), rel_tol=1e-10, abs_tol=1e-12)
+    return actual == candidate
+
+
+def _selector_values(expected: Any) -> List[Any]:
+    return expected if isinstance(expected, list) else [expected]
+
+
 def _case_design_selector_matches(selector: Dict[str, Any], variables: Dict[str, Any]) -> bool:
-    for name, expected in selector.items():
-        if name not in variables:
-            return False
-        actual = variables[name]
-        candidates = expected if isinstance(expected, list) else [expected]
-        matched = False
-        for candidate in candidates:
-            if isinstance(actual, (int, float)) and not isinstance(actual, bool) and isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
-                if math.isclose(float(actual), float(candidate), rel_tol=1e-10, abs_tol=1e-12):
-                    matched = True
-                    break
-            elif actual == candidate:
-                matched = True
-                break
-        if not matched:
-            return False
-    return True
+    return all(
+        name in variables and any(_same_case_value(variables[name], value) for value in _selector_values(expected))
+        for name, expected in selector.items()
+    )
+
+
+def _check_override_selectors(case_design: Dict[str, Any], cases: List[StudyCase]) -> None:
+    """An override that selects nothing would leave its cases on the base settings."""
+    for index, override in enumerate(_case_design_overrides(case_design)):
+        selector = override['selector']
+        path = 'case_design.overrides[{0}].selector'.format(index)
+        for name, expected in selector.items():
+            for value in _selector_values(expected):
+                if not any(name in case.variables and _same_case_value(case.variables[name], value) for case in cases):
+                    raise ValueError('{0}: no planned case has {1}={2}'.format(path, name, value))
+        if not any(_case_design_selector_matches(selector, case.variables) for case in cases):
+            raise ValueError('{0}: no planned case matches {1}'.format(path, selector))
+
+
+def _check_grid_bindings(case_design: Dict[str, Any], used_variables: set[str], hint: str) -> None:
+    """A grid coordinate that changes no input would label identical calculations differently."""
+    if not case_design or _case_design_mode(case_design) != 'grid':
+        return
+    unbound = set(_case_design_variables(case_design)) - used_variables
+    if unbound:
+        raise ValueError('Unbound grid variables: {0}. {1}'.format(', '.join(sorted(unbound)), hint))
 
 
 def _matching_case_design_overrides(case_design: Dict[str, Any], variables: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -169,7 +194,12 @@ def _case_design_case_items(case_design: Dict[str, Any]) -> Iterable[Dict[str, A
         }
 
 
-def _case_design_operations(case_design: Dict[str, Any], case_item: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _case_design_operations(
+    case_design: Dict[str, Any],
+    case_item: Dict[str, Any],
+    *,
+    used_variables: set[str] | None = None,
+) -> List[Dict[str, Any]]:
     variables = case_item.get('variables') or {}
     template = _case_design_template(case_design)
     operations = template.get('operations', [])
@@ -186,7 +216,11 @@ def _case_design_operations(case_design: Dict[str, Any], case_item: Dict[str, An
         if not isinstance(extra_operations, list):
             raise ValueError('case_design.overrides[].operations must be a list')
         override_operations.extend(extra_operations)
-    return resolve_templates(operations + case_operations + override_operations, variables)
+        if extra_operations and used_variables is not None:
+            used_variables.update(override['selector'])
+    return resolve_templates(
+        operations + case_operations + override_operations, variables, used_variables=used_variables,
+    )
 
 
 def _case_design_request_updates(
@@ -236,6 +270,18 @@ def _validate_molecular_case(request: Dict[str, Any], registry: StudyCapabilityV
     if not method:
         raise ValueError('Unsupported molecular method in study case: {0}'.format(request.get('method') or 'hf'))
     request['method'] = method
+    atom, unit = resolve_geometry(request)
+    atom_error = validate_atom_format(atom)
+    if atom_error:
+        entry = (atom_error.get('details') or {}).get('entry')
+        raise ValueError(atom_error['message'] + (' Entry: {0}'.format(entry) if entry else ''))
+    # Keep the public request shape while recording the same geometry and
+    # units that the task builder will hand to PySCF.
+    for fields in (request, request.get('system', {})):
+        if 'unit' in fields:
+            fields['unit'] = unit
+        if 'atom' in fields:
+            fields['atom'] = atom
     if method == 'dft' and not request.get('xc'):
         raise ValueError('DFT study cases require an xc functional')
 
@@ -278,13 +324,10 @@ def _molecular_cases(spec: StudySpec, registry: StudyCapabilityView) -> List[Stu
             variables=copy.deepcopy(variables),
             operations=[],
         ))
-    if spec.case_design and _case_design_mode(spec.case_design) == 'grid':
-        unbound = set(_case_design_variables(spec.case_design)) - grid_bindings
-        if unbound:
-            raise ValueError(
-                'Unbound molecular grid variables: {0}. Reference each coordinate in the '
-                'base task, request template or a matching override.'.format(', '.join(sorted(unbound)))
-            )
+    _check_grid_bindings(
+        spec.case_design, grid_bindings,
+        'Reference each coordinate in the base task, request template or a matching override.',
+    )
     return cases
 
 
@@ -304,6 +347,44 @@ def _validate_model_sweep(sweep: Dict[str, List[Any]], registry: StudyCapability
             raise ValueError('Unsupported model Hamiltonian sweep parameter: {0}'.format(parameter))
 
 
+def _effective_model_request(case: StudyCase) -> Dict[str, Any]:
+    # A later site or bond edit can supersede a global assignment. The solver
+    # reads the final coefficients, while globals retains the earlier value.
+    model = case.request.get('model_hamiltonian')
+    if not isinstance(model, dict) or not isinstance(model.get('spec'), dict):
+        return case.request
+    spec = {k: v for k, v in model['spec'].items() if k != 'globals'}
+    return {**case.request, 'model_hamiltonian': {**model, 'spec': spec}}
+
+
+def _check_model_grid_effects(case_design: Dict[str, Any], cases: List[StudyCase]) -> None:
+    """Detect varying operations erased across an entire axis by subsequent edits."""
+    from .grid.refinement import key
+
+    for axis, values in _case_design_variables(case_design).items():
+        if len(values) < 2:
+            continue
+        # Hold all other axes fixed. A single effective variation suffices,
+        # so local overrides and coincident points remain valid.
+        anchors: Dict[str, StudyCase] = {}
+        operations_vary = False
+        for case in cases:
+            fixed = {k: v for k, v in case.variables.items() if k != axis}
+            anchor = anchors.setdefault(key(fixed), case)
+            if anchor is case:
+                continue
+            if _effective_model_request(anchor) != _effective_model_request(case):
+                break
+            if anchor.operations != case.operations:
+                operations_vary = True
+        else:
+            if operations_vary:
+                raise ValueError(
+                    'Grid variable {0} changes operations but never changes the final request. '
+                    'Check for overwritten parameters or use explicit cases for repeated inputs.'.format(axis)
+                )
+
+
 def _model_cases(
     spec: StudySpec,
     registry: StudyCapabilityView,
@@ -321,6 +402,8 @@ def _model_cases(
     if not default_solver_options and default_solver == base_model_solver:
         default_solver_options = base_model_solver_options
     cases = []
+    is_grid = bool(spec.case_design) and _case_design_mode(spec.case_design) == 'grid'
+    grid_bindings = set(SIZE_AXES)
     if spec.case_design:
         case_items = _case_design_case_items(spec.case_design)
     else:
@@ -335,8 +418,10 @@ def _model_cases(
         operations: List[Dict[str, Any]] = []
         request_updates: Dict[str, Any] = {}
         if spec.case_design:
-            operations = _case_design_operations(spec.case_design, case_item)
-            request_updates = _case_design_request_updates(spec.case_design, case_item)
+            operations = _case_design_operations(spec.case_design, case_item, used_variables=grid_bindings)
+            request_updates = _case_design_request_updates(
+                spec.case_design, case_item, used_variables=grid_bindings,
+            )
             if operations or not sizes:
                 model_spec = apply_model_operations(
                     model_spec, operations, path='cases[{0}].operations'.format(index - 1),
@@ -368,6 +453,15 @@ def _model_cases(
                 solver_options = copy.deepcopy(base_model_solver_options)
             elif solver == model_solver:
                 solver_options = copy.deepcopy(model_solver_options)
+        if is_grid and 'solver' in variables:
+            axis_solver, axis_options = solver_contract(variables['solver'])
+            if (registry.canonical_model_solver(axis_solver) != solver
+                    or any(solver_options.get(k) != v for k, v in axis_options.items())):
+                raise ValueError(
+                    'Grid solver {0!r} conflicts with the resolved solver in case {1}. '
+                    'Remove the conflicting solver override.'.format(variables['solver'], index)
+                )
+            grid_bindings.add('solver')
         # The model carries the solver name. Options belong to the task's solver payload.
         model_spec['solver'] = solver
         if sizes:
@@ -416,6 +510,13 @@ def _model_cases(
             operations=copy.deepcopy(operations),
             model_spec=model_spec,
         ))
+    _check_grid_bindings(
+        spec.case_design, grid_bindings,
+        'Use each one in an operation, for example {"op": "set_global_parameter", "parameter": "V", "value": "$V"}, '
+        'in a request template or in a matching override.',
+    )
+    if is_grid:
+        _check_model_grid_effects(spec.case_design, cases)
     return cases
 
 
@@ -465,6 +566,8 @@ def build_study_plan(spec: Any, registry: StudyCapabilityView = None) -> StudyPl
         raise ValueError('Unsupported study system_type: {0}'.format(study_spec.system_type))
     if not cases:
         raise ValueError('Study plan contains no cases')
+    if study_spec.case_design and not size_policy:
+        _check_override_selectors(study_spec.case_design, cases)
     resource_policy = normalize_resource_policy(study_spec.resource_policy)
     platform_registry = default_platform_capability_registry()
     workflow_configuration = compile_study_workflow(

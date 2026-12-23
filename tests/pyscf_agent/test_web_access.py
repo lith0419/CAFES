@@ -80,6 +80,7 @@ class WebAccessTests(unittest.TestCase):
         self.assertIn(str(self.port), cookie)
         self.assertEqual(self.request('/', Cookie=cookie, Host='hub.example')[0], 200)
         self.assertEqual(self.request('/api/capabilities', method='POST', body='{}', Cookie=cookie)[0], 200)
+        self.assertEqual(self.request('/', Cookie='prefs={"theme": "dark"}; ' + cookie)[0], 200)  # another local program
         self.assertEqual(self.request('/', Cookie=cookie + 'x')[0], 403)
         # The cookie alone does not let another site act for the user.
         self.assertEqual(self.request('/api/capabilities', method='POST', body='{}', Cookie=cookie,

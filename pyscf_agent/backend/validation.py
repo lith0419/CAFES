@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import copy
 import math
-import re
 from typing import Any, Dict, List, Optional
 
 from ..input_validation import finite_float, integer_list
@@ -13,79 +12,13 @@ from ..contracts import SAFE_TOKEN_PATTERN, SUPPORTED_AUXBASIS_SETS, TaskSpec, n
 from .active_space_probe import ACTIVE_SPACE_PROBE_MODULE_ID
 from .one_particle_state import _atom_symbols
 from .state import _make_error
+from .system_input import atom_entries
 from ..pyscf_i18n import t
 
 
 MOLECULAR_MD_PROFILES = default_registry().capability(
     'molecular_dynamics', namespace='molecular.job',
 ).metadata['profiles']
-
-
-def _normalize_atom_text(atom: Any) -> Any:
-    if not isinstance(atom, str):
-        return atom
-
-    stripped = atom.strip()
-    if not stripped:
-        return stripped
-
-    lines = [line.strip() for line in stripped.replace('\r\n', '\n').replace('\r', '\n').split('\n') if line.strip()]
-    if len(lines) >= 3 and re.fullmatch(r'\d+', lines[0]):
-        atom_count = int(lines[0])
-        coordinate_lines = lines[2:]
-        if atom_count > 0 and len(coordinate_lines) >= atom_count:
-            candidate_lines = coordinate_lines[:atom_count]
-            if all(len(entry.split()) >= 4 for entry in candidate_lines):
-                return '\n'.join(candidate_lines)
-    return stripped
-
-
-def _validate_atom_format(atom: Any) -> Optional[Dict[str, Any]]:
-    if atom is None:
-        return None
-    if isinstance(atom, (list, tuple)):
-        return _make_error(
-            'validation',
-            'invalid_atom_format',
-            t('validation_invalid_atom_type'),
-            details={'received_type': type(atom).__name__},
-        )
-    if not isinstance(atom, str) or not atom.strip():
-        return _make_error(
-            'validation',
-            'invalid_atom_format',
-            t('validation_invalid_atom_string'),
-        )
-
-    entries = [entry.strip() for entry in re.split(r';|\n', atom) if entry.strip()]
-    if not entries:
-        return _make_error(
-            'validation',
-            'invalid_atom_format',
-            t('validation_invalid_atom_empty'),
-        )
-
-    for entry in entries:
-        parts = entry.split()
-        if len(parts) != 4:
-            return _make_error(
-                'validation',
-                'invalid_atom_format',
-                t('validation_invalid_atom_entry'),
-                details={'entry': entry},
-            )
-        try:
-            float(parts[1])
-            float(parts[2])
-            float(parts[3])
-        except ValueError:
-            return _make_error(
-                'validation',
-                'invalid_atom_format',
-                t('validation_invalid_atom_numeric'),
-                details={'entry': entry},
-            )
-    return None
 
 
 def _validate_basis_format(basis: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -541,8 +474,7 @@ def _validate_molecular_dynamics_spec(task_spec: TaskSpec) -> List[Dict[str, Any
         ))
     atom_symbols = {
         entry.split()[0].strip().capitalize()
-        for entry in re.split(r';|\n', str(task_spec.system.atom or ''))
-        if entry.strip() and entry.split()
+        for entry in atom_entries(str(task_spec.system.atom or ''))
     }
     unsupported_symbols = sorted(atom_symbols.difference(('H', 'C', 'N', 'O', 'F')))
     if unsupported_symbols:

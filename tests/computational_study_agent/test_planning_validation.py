@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 from computational_study_agent.executor import run_study
 from computational_study_agent.capabilities import default_study_capabilities
@@ -48,6 +50,63 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
         design['overrides'] = [{'selector': {'distance': 2.0}, 'request_updates': {'atom': 'H 0 0 0; H 0 0 2'}}]
         cases = build_study_plan(spec).cases
         self.assertNotEqual(cases[0].request['atom'], cases[1].request['atom'])
+        design['variables']['distance'] = [0.74, 1.0]
+        spec['base_task']['atom'] = 'H 0 0 0; H 0 0 $distance'
+        design['overrides'][0]['selector'] = {'distance': True}
+        with self.assertRaisesRegex(ValueError, 'no planned case has distance=True'):
+            build_study_plan(spec)
+        design['overrides'][0]['selector'] = {'distance': 1}
+        self.assertEqual(build_study_plan(spec).cases[1].request['atom'], 'H 0 0 0; H 0 0 2')
+
+    def test_grid_inputs_that_would_change_nothing_are_rejected(self):
+        operation = {'op': 'set_global_parameter', 'parameter': 'U', 'value': '$U'}
+        model = {
+            'system_type': 'model_hamiltonian', 'base_task': {'solver': 'fci'},
+            'base_model_spec': {'model': 'hubbard', 'dimension': 1, 'boundary': 'open', 'nelec': [1, 1],
+                                'sites': [{'id': i, 'x': float(i), 'y': 0.0, 'epsilon': 0.0, 'U': 4.0} for i in range(2)],
+                                'bonds': [{'source': 0, 'target': 1, 't': -1.0, 'V': 0.0}]},
+        }
+        design = {'mode': 'grid', 'variables': {'U': [2, 4], 'V': [0, 1]}, 'template': {'operations': [operation]}}
+        with self.assertRaisesRegex(ValueError, 'Unbound grid variables: V'):
+            build_study_plan({**model, 'case_design': design})
+        design['template']['operations'].append({**operation, 'parameter': 'V', 'value': '$V'})
+        self.assertEqual(len(build_study_plan({**model, 'case_design': design}).cases), 4)
+        for selector in ({'u': 2}, {'U': 3}, {'U': [2, 3]}):
+            design['overrides'] = [{'selector': selector, 'operations': [{**operation, 'value': 8}]}]
+            with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, 'no planned case has'):
+                build_study_plan({**model, 'case_design': design})
+
+    def test_model_grid_checks_final_solver_and_effective_coefficients(self):
+        operation = {'op': 'set_global_parameter', 'parameter': 'U', 'value': '$U'}
+        template = {'operations': [operation]}
+        design = {'mode': 'grid', 'variables': {'solver': ['fci', 'mp2'], 'U': [2, 4]}, 'template': template}
+        spec = {'system_type': 'model_hamiltonian', 'base_model_spec': hubbard_dimer_spec(),
+                'base_task': {'solver': 'fci'}, 'case_design': design}
+        template['request_updates'] = {'solver': 'fci'}
+        with self.assertRaisesRegex(ValueError, 'Grid solver.*mp2'):
+            build_study_plan(spec)
+        template['request_updates'] = {'solver': '$solver'}
+        template['operations'].append({**operation, 'value': 4})
+        with self.assertRaisesRegex(ValueError, 'Grid variable U'):
+            build_study_plan(spec)
+        # Retaining a different globals entry is insufficient if all sites were overwritten.
+        template['operations'][-1] = {'op': 'set_site_parameter', 'parameter': 'U',
+                                      'selector': {'kind': 'all'}, 'value': 4}
+        with self.assertRaisesRegex(ValueError, 'Grid variable U'):
+            build_study_plan(spec)
+        # A fixed reference for just one solver leaves the other solver's U scan intact.
+        design['overrides'] = [{'selector': {'solver': 'fci'}, 'operations': [template['operations'].pop()]}]
+        cases = build_study_plan(spec).cases
+        self.assertEqual([(case.request['solver'], case.model_spec['sites'][0]['U']) for case in cases],
+                         [('fci', 4), ('fci', 4), ('mp2', 2), ('mp2', 4)])
+
+    def test_invalid_geometry_text_is_reported_before_pyscf_evaluates_it(self):
+        spec = {'system_type': 'molecular', 'base_task': {'atom': 'H 0 0 0; H 0 0 $r', 'basis': 'sto-3g', 'method': 'hf'}}
+        with mock.patch('builtins.breakpoint') as evaluated:
+            for value in ('abc', 'breakpoint()', '1e400'):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'must be numeric.*' + re.escape(value)):
+                    build_study_plan({**spec, 'sweep': {'r': [value]}})
+        evaluated.assert_not_called()
 
     def test_model_studies_reject_adaptive_mode(self):
         spec = {

@@ -293,6 +293,8 @@ def build_adaptive_plan(
                 )
             ],
         )
+    study_spec, spec_issues = self.validate_spec(study_spec)
+    self._raise_for_issues('study_spec', spec_issues)
     payload = _build_reviewable(self._adaptive_plan_builder, study_spec, options or {})
     issues: List[ValidationIssue] = []
     initial_scan_spec = payload.get('initial_scan_spec')

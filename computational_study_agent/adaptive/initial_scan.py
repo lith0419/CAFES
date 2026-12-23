@@ -18,7 +18,7 @@ from pyscf_agent.backend.active_space_probe import (
 )
 
 from ..capabilities import default_study_capabilities
-from ..planner import _molecular_cases, build_study_plan
+from ..planner import _as_study_spec, _molecular_cases, build_study_plan
 from ..normalization import normalize_system_type
 from ..gates.presentation import build_initial_plan_workflow
 from ..schema import StudyCase, StudySpec
@@ -66,8 +66,7 @@ def _dedupe(items: List[Any]) -> List[Any]:
 
 
 def _as_study_spec_payload(spec: Any) -> Dict[str, Any]:
-    study_spec = spec if isinstance(spec, StudySpec) else StudySpec.from_dict(spec)
-    return study_spec.to_dict()
+    return _as_study_spec(spec).to_dict()
 
 
 def _normalize_strategy_name(value: Any) -> str:

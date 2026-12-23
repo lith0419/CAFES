@@ -15,6 +15,22 @@ from pyscf_agent.lifecycle import ensure_lifecycle
 from .normalization import normalize_molecular_geometry_fields, normalize_case_variables, normalize_system_type
 
 
+def _read_observables(payload: Dict[str, Any]) -> Any:
+    """Keep explicit values intact for validation, including empty lists."""
+    value = payload.get('observables')
+    return ['energy'] if value is None else copy.deepcopy(value)
+
+
+def observables_shape_issue(value: Any) -> Optional[tuple[str, str]]:
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        return 'invalid_observables', 'observables must be a list'
+    if not value:
+        return 'empty_observables', 'observables must contain at least one item'
+    return None
+
+
 @dataclass
 class StudySpec:
     name: str
@@ -68,7 +84,7 @@ class StudySpec:
             base_model_spec=copy.deepcopy(payload.get('base_model_spec') or {}),
             case_design=copy.deepcopy(payload.get('case_design') or {}),
             sweep=copy.deepcopy(payload.get('sweep') or {}),
-            observables=list(payload.get('observables') or ['energy']),
+            observables=_read_observables(payload),
             comparison=copy.deepcopy(payload.get('comparison') or {}),
             resource_policy=copy.deepcopy(payload.get('resource_policy') or {}),
             workflow=copy.deepcopy(payload.get('workflow') or {}),
@@ -159,7 +175,7 @@ class StudyPlan:
             objective=str(payload.get('objective') or 'compare_results'),
             system_type=str(payload.get('system_type') or 'molecular'),
             cases=[StudyCase.from_dict(item) for item in cases_payload],
-            observables=list(payload.get('observables') or ['energy']),
+            observables=_read_observables(payload),
             comparison=copy.deepcopy(payload.get('comparison') or {}),
             capability_snapshot=copy.deepcopy(payload.get('capability_snapshot') or {}),
             resource_policy=copy.deepcopy(payload.get('resource_policy') or {}),
