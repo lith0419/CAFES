@@ -128,19 +128,19 @@ def assign_molecular_outputs(
         _include_molecular_outputs(request, outputs)
 
 
-def _model_base_task(spec: StudySpec, required: List[str]) -> Dict[str, Any]:
-    """Base outputs may extend the Study diagnostics. Case overrides still apply last."""
-    task = _merge_model_inputs(spec.base_task)
+def _include_model_outputs(task: Dict[str, Any], required: List[str]) -> None:
+    """Add the Study requirements to the case's effective task outputs."""
+    if not required:
+        return
     analysis = task.setdefault('analysis', {})
     if not isinstance(analysis, dict):
-        return task  # Preserve malformed inputs for per-case TaskSpec validation.
+        return  # Preserve malformed inputs for per-case TaskSpec validation.
     extra = analysis.get('outputs', [])
     if isinstance(extra, str):
         extra = [extra]
     if not isinstance(extra, (list, tuple)) or not all(isinstance(item, str) for item in extra):
-        return task
+        return
     analysis['outputs'] = list(dict.fromkeys([*required, *extra]))
-    return task
 
 
 def _cartesian_product(sweep: Dict[str, List[Any]]) -> Iterable[Dict[str, Any]]:
@@ -677,9 +677,7 @@ def _model_cases(
     for index, (case, outputs) in enumerate(zip(prepared, required), 1):
         solver = case.model['solver']
         variables = case.item.get('variables') or {}
-        if diagnostics and diagnostics.supports_solver(solver) and diagnostics.id not in outputs:
-            outputs.append(diagnostics.id)
-        base = _model_base_task(spec, outputs or ['energy'])
+        base = _merge_model_inputs(spec.base_task)
         # Once the case changes its solver, a matching base method is an
         # overridden shorthand. Keep independent fields such as restricted.
         if solver != default_solver and isinstance(base.get('method'), dict):
@@ -688,6 +686,16 @@ def _model_cases(
         if spec.workflow:
             base['workflow'] = spec.workflow
         inputs = _merge_model_inputs(base, case.updates)
+        # A case can replace base extras and implicit diagnostics, but cannot
+        # remove a comparison explicitly requested across the Study.
+        analysis = case.updates.get('analysis')
+        if isinstance(analysis, dict) and 'outputs' in analysis:
+            if spec.observables:
+                _include_model_outputs(inputs, outputs)
+        else:
+            if diagnostics and diagnostics.supports_solver(solver):
+                outputs.append(diagnostics.id)
+            _include_model_outputs(inputs, outputs or ['energy'])
         if 'task_type' in inputs and normalize_system_type(inputs['task_type']) != 'model_hamiltonian':
             raise ValueError('task_type must be model_hamiltonian for a model Study')
         inputs['task_type'] = 'model_hamiltonian'
@@ -701,7 +709,7 @@ def _model_cases(
             case_id=case_id,
             label=_case_design_label(case.item),
             inputs=inputs,
-            request=project_task_input(inputs, spec.base_task, {'analysis': base['analysis']}, *case.layers, {'solver': solver}),
+            request=project_task_input(inputs, spec.base_task, {'analysis': inputs.get('analysis')}, *case.layers, {'solver': solver}),
             variables=copy.deepcopy(variables),
             operations=copy.deepcopy(case.operations),
             model_spec=case.model,

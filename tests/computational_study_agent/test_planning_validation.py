@@ -588,6 +588,22 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
         self.assertEqual(row['correlation_reference'], 'uhf')
         self.assertNotIn('missing_observables', row)
 
+        # Task extras may be replaced, but the comparison must survive both spellings.
+        design = {'mode': 'cases', 'template': {'operations': [
+            {'op': 'set_global_parameter', 'parameter': 'U', 'value': 4},
+        ]}, 'cases': [{'request_updates': patch} for patch in (
+            {'outputs': ['energy']}, {'analysis': {'outputs': ['energy']}},
+        )]}
+        model.pop('sweep')
+        model.update(case_design=design, observables=mixed['observables'],
+                     base_task={'solver': 'fci', 'outputs': ['energy_level_count']})
+        plan = build_study_plan(model)
+        self.assertFalse(validate_study_plan(plan))
+        for case in plan.cases:
+            self.assertEqual(case.inputs['analysis']['outputs'], ['energy', 'excited_states'])
+        rejected = build_study_plan({**model, 'base_task': {'solver': 'mp2'}})
+        self.assertIn('model_roots_require_eigensolver', {issue.code for issue in validate_study_plan(rejected)})
+
     def test_explicit_and_derived_diagnostics_reach_the_backend(self):
         for observables in (
             ['energy', 'strong_correlation_diagnostics'],

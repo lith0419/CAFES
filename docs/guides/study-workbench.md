@@ -85,7 +85,9 @@ Use Study `observables` for quantities to compare across cases. For example,
 a molecular scan over `["hf", "fci"]` with `["energy", "excited_states"]`
 reports both energies and requests excited states only from FCI. The HF row
 explains why that cell is empty. An explicit task output still has to be
-valid for the case that requests it.
+valid for the case that requests it. In a model scan, case-level `outputs`
+can replace extra outputs inherited from the base task and omit automatic
+diagnostics. They retain the Study's explicit observables wherever supported.
 
 - The initial adaptive probe computes its own diagnostics. The selected
   method determines which outputs the refined case can compute.
