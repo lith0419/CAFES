@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, TypedDict
 from pyscf_agent.registry import default_registry
 from pyscf_agent.registry.contracts import ObservableContract
 
+from .case_presentation import case_identity, saved_results
 from .schema import StudyCase, StudyPlan
 
 
@@ -18,6 +19,8 @@ class TaskSummaryInput(TypedDict, total=False):
     run_id: str
     execution_status: str
     gate_decisions: list[dict[str, Any]]
+    task_spec: dict[str, Any]
+    compact_results: dict[str, Any]
     structured_results: dict[str, Any]
     errors: list[dict[str, Any]]
 
@@ -392,7 +395,7 @@ def case_summary(
     execution_source: str = 'executed',
     attempt_count: int = 1,
 ) -> Dict[str, Any]:
-    structured = task_report.get('structured_results') or {}
+    structured = saved_results(task_report)
     execution_status = str(task_report.get('execution_status') or '').strip().lower()
     quality_decision = next((
         decision for decision in reversed(task_report.get('gate_decisions') or [])
@@ -459,12 +462,16 @@ def case_summary(
             row['dmrg_recovery_summary'] = recovery.get('summary')
             row['dmrg_automatic_retry_safe'] = recovery.get('automatic_retry_safe')
             break
-    inputs = case.inputs
-    for field in ('method', 'solver'):
-        if field in structured:
-            row[field] = structured[field]
-        elif field not in row and (inputs.get(field) or {}).get('name'):
-            row[field] = inputs[field]['name']
+    spec = task_report.get('task_spec') or case.prepared_task.get('task_spec') or {}
+    identity = case_identity(case.inputs, spec, structured, case.model_spec)
+    if identity.task_type != 'model_hamiltonian' and identity.method:
+        row['method'] = identity.method
+    if identity.solver:
+        row['solver'] = identity.solver
+    if identity.basis:
+        row['basis'] = identity.basis
+    if identity.final_method:
+        row['final_method'] = identity.final_method
     return row
 
 

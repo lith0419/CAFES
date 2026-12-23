@@ -123,6 +123,7 @@ files = [
   "computational_study_agent/application/path_recovery.py",
   "computational_study_agent/application/path_restart_review.py",
   "computational_study_agent/case_dependencies.py",
+  "computational_study_agent/case_presentation.py",
   "computational_study_agent/case_runs.py",
   "computational_study_agent/case_summary.py",
   "computational_study_agent/grid/retries.py",

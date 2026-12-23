@@ -139,10 +139,10 @@ function renderPlanCaseTable(plan, decisions = [], results = [], caseReports = [
       resultByCaseId[item.case_id] = item;
     }
   });
-  const structuredByCaseId = {};
+  const tasksByCaseId = {};
   (Array.isArray(caseReports) ? caseReports : []).forEach((item) => {
-    if (item && item.case_id && item.task_report && item.task_report.structured_results) {
-      structuredByCaseId[item.case_id] = item.task_report.structured_results;
+    if (item && item.case_id && item.task_report) {
+      tasksByCaseId[item.case_id] = item.task_report;
     }
   });
   const hasAdaptiveDetails = (Array.isArray(decisions) && decisions.length > 0) || (Array.isArray(results) && results.length > 0) || (Array.isArray(caseReports) && caseReports.length > 0);
@@ -151,16 +151,24 @@ function renderPlanCaseTable(plan, decisions = [], results = [], caseReports = [
   const analysisRows = cases.map((item) => {
     const decision = decisionByCaseId[item.case_id] || {};
     const result = resultByCaseId[item.case_id] || {};
-    const structured = structuredByCaseId[item.case_id] || {};
+    const task = tasksByCaseId[item.case_id] || {};
+    const structured = {...task.compact_results, ...task.structured_results};
     const diagnostics = decision.diagnostics || structured.strong_correlation_diagnostics || structured.correlation_diagnostics || {};
     const risk = molecularRisk(diagnostics);
-    const systemType = normalizeSystemType(plan.system_type || structured.task_type || currentSystemType());
+    const systemType = normalizeSystemType(structured.task_type || task.task_spec?.task_type || plan.system_type || currentSystemType());
     const parameterSummary = diagnostics.parameter_summary || {};
     const energyUnit = structured.energy_unit || '';
-    const finalSolver = plannerSolverName(
-      result.solver || decision.recovery_solver || decision.recommended_solver || (item.request && item.request.solver)
+    const planned = planCaseIdentity(item, systemType);
+    const section = systemType === 'periodic' ? 'periodic' : 'system';
+    const basis = structured.basis || task.task_spec?.[section]?.basis || result.basis || planned.basis;
+    const finalSolver = studyName(structured.solver, task.task_spec?.solver, result.solver,
+      decision.recovery_solver, decision.recommended_solver, planned.label);
+    const finalMethod = studyName(
+      structured.final_energy != null && structured.final_method,
+      result.final_energy != null && result.final_method,
+      structured.method, task.task_spec?.method, result.method,
+      decision.recovery_method, decision.recommended_method, decision.recommended_solver, planned.label
     );
-    const finalMethod = result.method || decision.recovery_method || decision.recommended_method || decision.recommended_solver || (item.request && item.request.method);
     const gap = hasCellValue(result.gap)
       ? result.gap
       : formatEnergyLikeValue(
@@ -203,14 +211,16 @@ function renderPlanCaseTable(plan, decisions = [], results = [], caseReports = [
                 molecularRiskComponentValue(diagnostics, 'max_double_excitation_amplitude', 'max_abs_t2')
               )
         );
-    const activeSpace = activeSpaceLabel(decision.active_space_contract || structured.active_space);
+    const activeSpace = activeSpaceLabel({ncas: structured.cas_ncas, nelecas: structured.cas_nelecas})
+      || activeSpaceLabel(structured.active_space) || activeSpaceLabel(task.task_spec?.active_space)
+      || activeSpaceLabel(decision.active_space_contract);
     const row = {
       case_id: item.case_id,
       label: item.label,
       ...item.variables,
       ...(systemType === 'model_hamiltonian'
         ? { solver: finalSolver }
-        : { method: finalMethod }),
+        : { method: finalMethod, ...(basis ? {basis} : {}) }),
     };
     if (hasAdaptiveDetails) {
       row.correlation = reviewCorrelationLevel(decision, result, structured);

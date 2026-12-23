@@ -225,7 +225,7 @@ function reviewGateForStudyReport(report) {
   const recoveryByCaseId = adaptiveRecoveryDecisionMap(report);
   const itemRows = displayUnresolvedRows.slice(0, 8).map((row) => {
     const decision = recoveryByCaseId[row.case_id] || {};
-    const method = row.method || row.solver || decision.recovery_method || decision.recovery_solver || '';
+    const method = studyName(row.method, row.solver, decision.recovery_method, decision.recovery_solver);
     const variables = Object.entries(row)
       .filter(([key, value]) => !['case_id', 'label', 'status', 'run_dir', 'method', 'solver', 'energy', 'final_energy', 'diagnostics', 'recovery_reason', 'next_step'].includes(key) && value !== null && value !== undefined && String(value).trim() !== '')
       .slice(0, 4)
@@ -396,7 +396,7 @@ function renderAdaptiveState(payload) {
     : null;
   const summaryLines = [
     summarizeAdaptiveCounts('Correlation regions', finalLevels.some((level) => level) ? finalLevels : decisions.map((decision) => decision && decision.level)),
-    summarizeAdaptiveCounts(systemType === 'molecular' ? 'Refined methods' : 'Refined solvers', decisions.map((decision) => decision && (decision.recommended_method || decision.recommended_solver)), (value) => String(value).toUpperCase()),
+    summarizeAdaptiveCounts(systemType === 'molecular' ? 'Refined methods' : 'Refined solvers', decisions.map((decision) => studyName(decision?.recommended_method, decision?.recommended_solver)), (value) => value.toUpperCase()),
     studyActiveSpace && studyActiveSpace.ncas
       ? `Study active space: ${activeSpaceLabel(studyActiveSpace)}; each case keeps its own orbital mapping`
       : '',
@@ -476,14 +476,6 @@ function activeSpaceIndexLabel(indices) {
   return String(indices);
 }
 
-function activeSpaceRequestSolverName(request) {
-  const solver = request && request.solver;
-  if (solver && typeof solver === 'object') {
-    return String(solver.name || '').trim().toLowerCase();
-  }
-  return String(solver || '').trim().toLowerCase();
-}
-
 function activeSpaceOrbitalProcessingLabels(request) {
   const processing = request && request.orbital_processing;
   if (!processing || typeof processing !== 'object') {
@@ -549,8 +541,9 @@ function activeSpaceApprovalRows(report, requestedPlanKind = '') {
       }
       const request = item && item.request ? item.request : {};
       const decision = decisionByCaseId[item.case_id] || {};
-      const solver = activeSpaceRequestSolverName(request);
-      const method = String(request.method?.name || request.method || solver).trim().toLowerCase();
+      const identity = planCaseIdentity(item, plan.system_type);
+      const solver = identity.solver.toLowerCase();
+      const method = identity.label.toLowerCase();
       const activeSpace = request.active_space;
       if (!['casci', 'casscf'].includes(method) || !activeSpace || activeSpace.enabled === false || activeSpace.approved) {
         return;

@@ -10,6 +10,8 @@ from typing import Any
 
 from mcp.types import ToolAnnotations
 
+from computational_study_agent.case_presentation import case_identity, saved_results
+
 
 STUDY_VIEW_URI = 'ui://pyscf-agent/study-v1.html'
 ROW_LIMIT = 20
@@ -22,30 +24,25 @@ def _text(value):
 def _case_row(case):
     request = case.get('request') or {}
     task = case.get('task_report') or {}
-    compact = task.get('compact_results') or {}
-    structured = task.get('structured_results') or {}
-    active = request.get('active_space') or {}
-    unit = (compact.get('energy_unit') or structured.get('energy_unit')
-            or (case.get('model_spec') or {}).get('energy_unit'))
+    model = case.get('model_spec') or {}
+    spec = task.get('task_spec') or (case.get('prepared_task') or {}).get('task_spec') or {}
+    results = saved_results(task)
+    identity = case_identity(request, spec, results, model)
+    unit = results.get('energy_unit') or model.get('energy_unit')
     if not unit:
-        unit = {'molecular': 'Ha', 'periodic': 'Ha/cell'}.get(request.get('task_type', 'molecular'))
-    energy = compact.get('final_energy', structured.get('final_energy'))
-    method = compact.get('final_method') or structured.get('final_method')
+        unit = {'molecular': 'Ha', 'periodic': 'Ha/cell'}.get(identity.task_type)
+    energy = results.get('final_energy')
     if energy is None:
-        energy = compact.get('energy', structured.get('energy'))
-        method = None
-    method = method or compact.get('method') or structured.get('method') or request.get('method')
-    if isinstance(method, dict):
-        method = method.get('name')
+        energy = results.get('energy')
     if isinstance(energy, bool) or not isinstance(energy, (int, float)) or not isfinite(energy):
         energy = None
     return {
         'case_id': _text(case.get('case_id')), 'label': _text(case.get('label') or case.get('case_id')),
-        'method': _text(method), 'basis': _text(request.get('basis')),
-        'active_space': {key: active.get(key) for key in ('nelecas', 'ncas')},
+        'method': _text(identity.label), 'basis': _text(identity.basis),
+        'active_space': identity.active_space,
         'execution_status': _text(task.get('execution_status') or 'not_executed'),
         'energy': energy, 'energy_unit': _text(unit),
-        'converged': compact.get('converged') if isinstance(compact.get('converged'), bool) else None,
+        'converged': results.get('converged') if isinstance(results.get('converged'), bool) else None,
     }
 
 

@@ -123,16 +123,33 @@ function planCaseCount(plan) {
   return plan && Array.isArray(plan.cases) ? plan.cases.length : 0;
 }
 
+function studyName(...values) {
+  for (const value of values) {
+    const name = typeof value === 'string' ? value : value?.name;
+    if (typeof name === 'string' && name.trim()) return name.trim();
+  }
+  return '';
+}
+
+function planCaseIdentity(item, systemType) {
+  const spec = item?.prepared_task?.task_spec || {};
+  const request = item?.request || {};
+  const domain = normalizeSystemType(spec.task_type || request.task_type || systemType);
+  const method = studyName(spec.method, request.method);
+  const solver = studyName(spec.solver, request.solver, request.active_space_solver,
+    request.active_space?.target_solver, item?.model_spec?.solver);
+  const section = domain === 'periodic' ? 'periodic' : 'system';
+  const basis = spec[section]?.basis || spec.basis || request[section]?.basis || request.basis;
+  return {basis, solver, label: domain === 'model_hamiltonian' ? solver || method : method || solver};
+}
+
 function planMethodList(plan) {
   const methods = new Set();
   if (plan && Array.isArray(plan.cases)) {
     plan.cases.forEach((item) => {
-      const request = item && item.request ? item.request : {};
-      const method = request.task_type === 'molecular'
-        ? request.method || plannerSolverName(request.solver) || ''
-        : plannerSolverName(request.solver) || request.method || '';
+      const method = planCaseIdentity(item, plan.system_type).label;
       if (method) {
-        methods.add(String(method).toUpperCase());
+        methods.add(method.toUpperCase());
       }
     });
   }
@@ -146,9 +163,9 @@ function planSolverList(plan) {
 function decisionSolverList(decisions) {
   const methods = new Set();
   (Array.isArray(decisions) ? decisions : []).forEach((item) => {
-    const method = item && (item.recommended_method || item.recommended_solver);
+    const method = studyName(item?.recommended_method, item?.recommended_solver);
     if (method) {
-      methods.add(String(method).toUpperCase());
+      methods.add(method.toUpperCase());
     }
   });
   return Array.from(methods).sort();
@@ -397,7 +414,7 @@ function adaptiveUnresolvedSuggestion(row, decision = {}, actions = []) {
   }
   const action = row.recovery_action || decision.recovery_action || '';
   const maxCycle = row.recovery_max_cycle || (decision.recovery_runtime && decision.recovery_runtime.max_cycle);
-  const method = String(row.method || row.solver || decision.recovery_method || decision.recovery_solver || '').toLowerCase();
+  const method = studyName(row.method, row.solver, decision.recovery_method, decision.recovery_solver).toLowerCase();
   const statusText = String(row.status || '').trim().toLowerCase();
   if (requiresQualityReview(row)) {
     return 'Review the task quality checks before including this result in a comparison or plot.';
@@ -469,7 +486,7 @@ function reviewPlanTableGuidance(gate, report) {
     rows.slice(0, 8).forEach((row) => {
       const decision = recoveryByCaseId[row.case_id] || {};
       const action = row.recovery_action || decision.recovery_action || 'none reported';
-      const method = row.method || row.solver || decision.recovery_method || decision.recovery_solver || '';
+      const method = studyName(row.method, row.solver, decision.recovery_method, decision.recovery_solver);
       const maxCycle = row.recovery_max_cycle || (decision.recovery_runtime && decision.recovery_runtime.max_cycle) || '';
       const task = (cases.find((item) => item.case_id === row.case_id) || {}).task_report || {};
       if (requiresQualityReview(row)) {

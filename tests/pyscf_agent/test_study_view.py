@@ -99,10 +99,19 @@ class StudyViewTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(row['converged'])
         self.assertEqual(study_view(saved, {})['count_source'], 'saved_report')
         cases[0]['request'] = {'task_type': 'model_hamiltonian'}
-        cases[0]['task_report']['compact_results'] = {'energy': -4, 'energy_unit': 'eV'}
-        self.assertEqual(study_view(saved, {})['rows'][0]['energy_unit'], 'eV')
+        cases[0]['task_report']['compact_results'] = {'energy': -4, 'energy_unit': 'eV', 'solver': 'fci'}
+        cases[0]['task_report']['task_spec'] = {'method': {'name': 'hf'}}
+        row = study_view(saved, {})['rows'][0]
+        self.assertEqual((row['method'], row['energy_unit']), ('fci', 'eV'))
+        plan = {'cases': [{'request': {'method': 'hf', 'basis': 'old'},
+                           'prepared_task': {'task_spec': {'system': {'basis': 'sto-3g'},
+                                                         'method': {'name': 'dft'}}}}]}
+        row = study_view({'study_id': 'prepared', 'plan': plan}, {})['rows'][0]
+        self.assertEqual((row['method'], row['basis']), ('dft', 'sto-3g'))
 
     def test_completed_run_can_require_review_and_report_a_corrected_energy(self):
+        from computational_study_agent.case_summary import case_summary
+        from computational_study_agent.schema import StudyCase
         from pyscf_agent.mcp_server.study_view import study_view
 
         case = {'case_id': 'point', 'request': {'method': {'name': 'casscf'}}, 'task_report': {'compact_results': {
@@ -116,6 +125,24 @@ class StudyViewTests(unittest.IsolatedAsyncioTestCase):
         case['task_report']['compact_results'].pop('final_energy')
         row = study_view(saved, {})['rows'][0]
         self.assertEqual((row['method'], row['energy']), ('casscf', -1.0))
+        case['request']['basis'] = 'old'
+        case['task_report']['task_spec'] = {'system': {'basis': 'cc-pvdz'}, 'method': {'name': 'casci'}}
+        case['task_report']['structured_results'] = {'converged': False, 'cas_nelecas': 2, 'cas_ncas': 2}
+        row = study_view(saved, {})['rows'][0]
+        self.assertEqual((row['method'], row['basis'], row['energy']), ('casci', 'cc-pvdz', -1.0))
+        self.assertEqual(row['active_space'], {'nelecas': 2, 'ncas': 2})
+        self.assertIs(row['converged'], False)
+        # Old task dumps included an unused FCI placeholder even for HF and CCSD.
+        for method in ('hf', 'ccsd'):
+            task = {'task_spec': {'method': {'name': method}, 'solver': {'name': 'fci'},
+                                  'system': {'basis': 'sto-3g'}},
+                    'compact_results': {'energy': -1.0, 'task_type': 'molecular'}}
+            case['task_report'] = task
+            row = study_view(saved, {})['rows'][0]
+            comparison = case_summary(StudyCase.from_dict(case), task, ['energy'], self.root)
+            self.assertEqual((row['method'], row['basis']), (method, 'sto-3g'))
+            self.assertEqual((comparison['method'], comparison['basis']), (method, 'sto-3g'))
+            self.assertNotIn('solver', comparison)
 
 
 @unittest.skipUnless(shutil.which('node'), 'Node is required for card bridge tests')

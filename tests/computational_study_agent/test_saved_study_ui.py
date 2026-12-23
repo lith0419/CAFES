@@ -245,7 +245,7 @@ const context = {
 };
 vm.createContext(context);
 vm.runInContext(require('node:fs').readFileSync(process.argv[1] + '/../../pyscf_agent/web_assets/shared.js', 'utf8'), context);
-for (const file of ['planner-core.js', 'planner-rendering.js']) {
+for (const file of ['planner-core.js', 'planner-adaptive-decisions.js', 'planner-rendering.js']) {
   vm.runInContext(fs.readFileSync(process.argv[1] + '/' + file, 'utf8'), context);
 }
 context.snapshotCurrentTaskSession = () => {};

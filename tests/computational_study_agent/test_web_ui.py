@@ -28,7 +28,7 @@ class PlannerWebUiTests(StudyAgentTestCase):
           function currentStudyMode() { return 'adaptive'; }
           function deepCopy(value) { return JSON.parse(JSON.stringify(value)); }
           function escapeHtml(value) { return String(value); }
-          function plannerSolverName(solver) { return solver && solver.name || ''; }
+          function renderTable() {}
           function costEstimateRequiresApproval() { return false; }
           function renderReviewGate(gate) { currentReviewGate = gate; }
           function executionStatusSummary() { return '12/12 terminal'; }
@@ -38,7 +38,7 @@ class PlannerWebUiTests(StudyAgentTestCase):
               initial_scan_plan: {system_type: 'molecular', cases: [
                 {case_id: 'case-0006', request: {task_type: 'molecular', method: 'hf'}}]},
               refined_plan: {system_type: 'molecular', cases: [
-                {case_id: 'case-0006', request: {task_type: 'molecular', method: 'casscf',
+                {case_id: 'case-0006', request: {task_type: 'molecular', method: {name: 'casscf'},
                   solver: {name: 'fci'}, active_space: {ncas: 6, nelecas: 6, approved: false}}}]},
               refined_report: null,
               decision_log: [{case_id: 'case-0006', recommended_method: 'casscf', level: 'strong'}],
@@ -48,6 +48,18 @@ class PlannerWebUiTests(StudyAgentTestCase):
             }};
           assert.deepEqual(adaptiveRefinedRows(report), []);
           assert.deepEqual(planMethodList(report.adaptive.refined_plan), ['CASSCF']);
+          assert.deepEqual(planMethodList(report.adaptive.initial_scan_plan), ['HF']);
+          const model = {system_type: 'model_hamiltonian', cases: [
+            {request: {method: 'hf'}, prepared_task: {task_spec: {solver: {name: 'fci'}}}}]};
+          assert.deepEqual(planMethodList(model), ['FCI']);
+          assert.equal(renderPlanCaseTable(model)[0].solver, 'fci');
+          assert.equal(renderPlanCaseTable(report.adaptive.refined_plan)[0].method, 'casscf');
+          const actual = renderPlanCaseTable(report.adaptive.refined_plan, [], [], [
+            {case_id: 'case-0006', task_report: {task_spec: {method: {name: 'casci'}, system: {basis: 'sto-3g'}},
+              compact_results: {cas_nelecas: 2, cas_ncas: 2}}}])[0];
+          assert.equal(actual.method, 'casci');
+          assert.equal(actual.basis, 'sto-3g');
+          assert.equal(actual.active_space, 'CAS(2, 2)');
           const gate = reviewGateForStudyReport(report);
           assert.equal(gate.kind, 'active_space_approval');
           assert.equal(gate.items[0].status, 'approval required');
