@@ -94,6 +94,10 @@ class ObservableContract(CatalogItemContract):
     requestable_output: bool = False
     supports_plot: Tuple[str, ...] = ()
     requires_solvers: Tuple[str, ...] = ()
+    minimum_roots: int = 1
+
+    def supports_solver(self, solver: str) -> bool:
+        return not self.requires_solvers or solver in self.requires_solvers
 
 
 @dataclass(frozen=True)

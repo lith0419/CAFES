@@ -402,11 +402,13 @@ class AdaptivePlanningTests(StudyAgentTestCase):
                     'request_updates': {'atom': 'H 0 0 0; H 0 0 $bond_length'},
                 },
             },
-            'observables': ['energy'],
+            'observables': ['energy', 'excited_states'],
         }, {'initial_scan_strategy': 'auto'})
 
         plan = probe['active_space_probe_plan']
         self.assertEqual(len(plan['cases']), 2)
+        self.assertNotIn('excited_states', plan['observables'])
+        self.assertTrue(all('excited_states' not in case['request']['analysis']['outputs'] for case in plan['cases']))
         self.assertTrue(all(case['request']['method'] == 'hf' for case in plan['cases']))
         self.assertTrue(all('solver' not in case['request'] for case in plan['cases']))
         self.assertTrue(all(
@@ -432,6 +434,7 @@ class AdaptivePlanningTests(StudyAgentTestCase):
         self.assertEqual([request['active_space']['ncas'] for request in requests], [2, 2])
         self.assertEqual(review['study_active_space_policy']['ncas'], 2)
         self.assertTrue(all(request['method'] == 'casscf' for request in requests))
+        self.assertTrue(all('excited_states' in request['analysis']['outputs'] for request in requests))
         self.assertTrue(all(request['solver']['name'] == 'block2_dmrg' for request in requests))
         self.assertTrue(all(not request['active_space']['approved'] for request in requests))
 
@@ -1079,6 +1082,25 @@ class AdaptivePlanningTests(StudyAgentTestCase):
         self.assertEqual(refined['decision_log'][0]['active_space_contract']['ncas'], 4)
         self.assertEqual(refined['decision_log'][0]['reference_transition']['source_reference'], 'unrestricted')
         self.assertEqual(refined['decision_log'][0]['reference_transition']['target_reference'], 'rhf_spin_adapted')
+
+    def test_refined_outputs_follow_the_selected_solver_and_exclude_display_fields(self):
+        spec = {
+            'system_type': 'molecular', 'study_mode': 'adaptive',
+            'base_task': {'atom': 'H 0 0 0; H 0 0 $r', 'method': 'hf', 'basis': 'sto-3g'},
+            'sweep': {'r': [0.74, 1.6]},
+            'observables': ['energy', 'reference_energy', 'excited_states'],
+        }
+        probe = build_adaptive_initial_scan_plan(spec)
+        self.assertNotIn('excited_states', probe['initial_scan_plan']['observables'])
+        plan = build_refined_plan_from_decisions(spec, [
+            {'case_id': f'case-{index:04d}', 'variables': {'r': distance}, 'recommended_method': method}
+            for index, (distance, method) in enumerate(zip(spec['sweep']['r'], ['hf', 'fci']), 1)
+        ])['refined_plan']
+        self.assertEqual(plan['observables'], spec['observables'])
+        for index, case in enumerate(plan['cases']):
+            outputs = case['request']['analysis']['outputs']
+            self.assertNotIn('reference_energy', outputs)
+            self.assertEqual('excited_states' in outputs, bool(index))
 
     def test_single_reference_refinement_drops_cas_solver_from_target_request(self):
         refined = build_refined_plan_from_decisions({

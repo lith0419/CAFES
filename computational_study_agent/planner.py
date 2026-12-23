@@ -93,19 +93,29 @@ def _molecular_solver(inputs: Dict[str, Any]) -> str:
     return name or 'fci'
 
 
-def _required_molecular_outputs(observables: List[Any], solvers: List[str]) -> List[List[str]]:
-    """Give each case the Study observables its solver can report.
+def assign_molecular_outputs(
+    requests: List[Dict[str, Any]], observables: List[str],
+    registry: StudyCapabilityView | None = None, *, partial: bool = False,
+) -> None:
+    """Route task outputs after method selection, keeping display-only fields in the Study.
 
-    An observable that no case supports stays on every case, so that task
-    validation explains the problem instead of the Study dropping it.
+    A complete scan must surface requests unsupported by every case. A recovery
+    subset can omit a quantity supplied by another case in the original scan.
     """
-    required: List[List[str]] = [[] for _ in solvers]
-    for item in observables:
-        supported = [not item.requires_solvers or solver in item.requires_solvers for solver in solvers]
+    catalog = (registry or default_study_capabilities()).platform_registry
+    solvers = [_molecular_solver(request) for request in requests]
+    required: List[List[str]] = [[] for _ in requests]
+    for name in observables:
+        item = catalog.observable(name, namespace='molecular.observable')
+        if not item or not item.planner_allowed or not item.requestable_output:
+            continue
+        supported = [item.supports_solver(solver) for solver in solvers]
+        require_validation = not partial and not any(supported)
         for outputs, include in zip(required, supported):
-            if include or not any(supported):
+            if include or require_validation:
                 outputs.append(item.id)
-    return required
+    for request, outputs in zip(requests, required):
+        _include_molecular_outputs(request, outputs)
 
 
 def _model_base_task(spec: StudySpec, solver: str, registry: StudyCapabilityView) -> Dict[str, Any]:
@@ -425,13 +435,6 @@ def _molecular_cases(spec: StudySpec, registry: StudyCapabilityView, resolutions
         base_task['workflow'] = copy.deepcopy(spec.workflow)
     normalize_molecular_geometry_fields(base_task)
     base_task['task_type'] = 'molecular'
-    # Adaptive probes own their outputs until the requested method is selected.
-    observables = []
-    if normalize_study_mode(spec.study_mode) == 'static':
-        for name in spec.observables or []:
-            item = registry.platform_registry.observable(name, namespace='molecular.observable')
-            if item and item.planner_allowed and item.requestable_output:
-                observables.append(item)
     input_fields = set(task_input_fields())
     prepared = []
     grid_bindings: set[str] = set()
@@ -460,10 +463,10 @@ def _molecular_cases(spec: StudySpec, registry: StudyCapabilityView, resolutions
         normalize_molecular_geometry_fields(inputs.get('system'))
         _validate_molecular_case(inputs, registry)
         prepared.append((case_item, variables, inputs, layers))
-    required = _required_molecular_outputs(observables, [_molecular_solver(item[2]) for item in prepared])
+    if normalize_study_mode(spec.study_mode) == 'static':
+        assign_molecular_outputs([item[2] for item in prepared], spec.observables or [], registry)
     cases = []
     for index, (case_item, variables, inputs, layers) in enumerate(prepared, start=1):
-        _include_molecular_outputs(inputs, required[index - 1])
         case_id = 'case-{0:04d}'.format(index)
         _record_input_names(resolutions, case_id, inputs, layers, variables)
         cases.append(StudyCase.from_inputs(

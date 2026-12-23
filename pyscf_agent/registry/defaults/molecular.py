@@ -413,6 +413,7 @@ def build_molecular_families(
                     'assistant_ui_output': True,
                     'requires_solver': ['fci', 'block2_dmrg'],
                     'result_shape': 'state_vector',
+                    'minimum_roots': 2,
                     'unit': 'Hartree',
                     'generated_output_rule': 'Molecular FCI, CASCI, and CASSCF return requested low-energy roots; multi-root CASSCF uses state-averaged orbital optimization.',
                 },

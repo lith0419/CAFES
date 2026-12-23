@@ -38,7 +38,7 @@ from .initial_scan import (
     validate_adaptive_source,
 )
 from .study_active_space import resolve_study_active_space_contracts
-from ..planner import build_study_plan
+from ..planner import assign_molecular_outputs, build_study_plan
 from ..costing import bind_continuation_budget, ensure_plan_cost_estimate, molecular_dimensions, policy_for_new_stage
 from ..normalization import canonical_task_input, normalize_system_type, project_task_input
 from ..schema import StudyCase, StudyPlan, study_options
@@ -245,7 +245,7 @@ def _molecular_recovery_request(
 ) -> Dict[str, Any]:
     request = case.inputs
     _configure_molecular_method_request(request, method, strong_post_cas=_strong_post_cas(adaptive_options))
-    request['analysis'] = {'outputs': _case_outputs_for_molecular_method(observables, method)}
+    request['analysis'] = {'outputs': list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES)}
     if method in CAS_METHODS:
         active_space = copy.deepcopy(active_space_candidate) if active_space_candidate else _active_space_candidate_from_case_or_decision(case, decision)
         if active_space:
@@ -261,6 +261,7 @@ def _molecular_recovery_request(
         )
     else:
         request['active_space'] = {'enabled': False}
+    assign_molecular_outputs([request], observables, partial=True)
     return request
 
 
@@ -366,10 +367,6 @@ def _case_outputs_for_solver(original_outputs: List[str], solver: str) -> List[s
     return outputs
 
 
-def _case_outputs_for_molecular_method(original_outputs: List[str], method: str) -> List[str]:
-    return _dedupe(list(original_outputs or ['energy']) + list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES))
-
-
 def _active_space_solver_for_decision(
     selected_decision: Dict[str, Any],
     adaptive_options: Dict[str, Any],
@@ -444,8 +441,7 @@ def _configure_active_space_solver_request(
         )
         request['analysis'] = {
             'outputs': _dedupe(
-                _case_outputs_for_molecular_method(current_outputs, method)
-                + list(policy.adaptive_outputs)
+                current_outputs + list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES) + list(policy.adaptive_outputs)
             ),
         }
     return method, policy.name
@@ -514,7 +510,7 @@ def _build_molecular_refined_plan_from_decisions(
 ) -> Dict[str, Any]:
     original_outputs = list(base_plan.observables or ['energy'])
     study_decisions, study_active_space_policy = resolve_study_active_space_contracts(decisions)
-    refined_cases: List[StudyCase] = []
+    requests = []
     decision_log = []
     for case in base_plan.cases:
         request = case.inputs
@@ -529,7 +525,7 @@ def _build_molecular_refined_plan_from_decisions(
             or adaptive_options['molecular_method_policy']['weak']
         ).lower()
         _configure_molecular_method_request(request, method, strong_post_cas=_strong_post_cas(adaptive_options))
-        request['analysis'] = {'outputs': _case_outputs_for_molecular_method(original_outputs, method)}
+        request['analysis'] = {'outputs': list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES)}
         if method in CAS_METHODS:
             review_active_space = _casscf_review_active_space(selected_decision)
             if not review_active_space:
@@ -553,13 +549,10 @@ def _build_molecular_refined_plan_from_decisions(
                 selected_decision,
                 adaptive_options,
             )
-            request['analysis']['outputs'] = _dedupe(
-                list(request['analysis'].get('outputs') or []) + list(original_outputs or ['energy'])
-            )
         else:
             request['active_space'] = {'enabled': False}
             active_space_solver = method
-        refined_cases.append(_routed_case(case, request))
+        requests.append(request)
         decision_log.append({
             'case_id': case.case_id,
             'label': case.label,
@@ -584,6 +577,8 @@ def _build_molecular_refined_plan_from_decisions(
             'tags': copy.deepcopy(selected_decision.get('tags') or []),
             'reasons': copy.deepcopy(selected_decision.get('reasons') or []),
         })
+    assign_molecular_outputs(requests, original_outputs)
+    refined_cases = [_routed_case(case, request) for case, request in zip(base_plan.cases, requests)]
     links = {link['target_case_id']: link for link in chain_casscf_orbital_continuation(refined_cases)}
     for entry in decision_log:
         if entry['case_id'] in links:
@@ -649,6 +644,7 @@ def build_refined_plan_from_decisions(
 def _unify_active_space_review_cases(
     review_cases: List[StudyCase],
     review_decisions: List[Dict[str, Any]],
+    observables: List[str],
 ) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
     resolved_decisions, policy = resolve_study_active_space_contracts(review_decisions)
     if policy.get('status') in ('unavailable', 'incomplete', 'conflict'):
@@ -670,7 +666,10 @@ def _unify_active_space_review_cases(
         for item in resolved_decisions
         if isinstance(item, dict) and item.get('case_id') is not None
     }
-    for case in review_cases:
+    requests = [case.inputs for case in review_cases]
+    assign_molecular_outputs(requests, observables)
+    for case, request in zip(review_cases, requests):
+        case.inputs = request
         decision = decisions_by_id.get(case.case_id, {})
         contract = decision.get('active_space_contract')
         if not isinstance(contract, dict):
@@ -679,7 +678,7 @@ def _unify_active_space_review_cases(
         active_space['enabled'] = True
         active_space['selection_method'] = 'manual'
         active_space['approved'] = False
-        case.inputs = {**case.inputs, 'active_space': active_space}
+        case.inputs = {**request, 'active_space': active_space}
     return resolved_decisions, policy
 
 
@@ -754,6 +753,7 @@ def build_casscf_active_space_review_plan(
     review_decisions, study_active_space_policy = _unify_active_space_review_cases(
         review_cases,
         review_decisions,
+        observables,
     )
     review_plan = StudyPlan(
         study_id='casscf-active-space-review',
@@ -799,6 +799,8 @@ def build_casscf_active_space_probe_plan(
             continue
         target_solver, target_solver_options = active_space_solver_contract_from_request(case.inputs)
         probe_request = case.inputs
+        # The target case in provenance retains the final method's outputs.
+        probe_request['analysis'] = {'outputs': list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES)}
         request_active_space = probe_request.get('active_space', {})
         probe = build_molecular_active_space_probe_request(
             probe_request,
@@ -808,8 +810,7 @@ def build_casscf_active_space_probe_plan(
             target_solver_options=target_solver_options,
             selection_method=request_active_space.get('selection_method'),
         )
-        # The shared builder also emits a flat output list for single-task callers.
-        # Only its nested list includes the original analysis outputs here.
+        # Keep one copy of the shared builder's diagnostic outputs.
         probe['request'].pop('outputs', None)
         request = canonical_task_input(probe['request'])
         probe_cases.append(_routed_case(case, request))
@@ -829,10 +830,7 @@ def build_casscf_active_space_probe_plan(
         objective='Active-space probe for {0}'.format(base_plan.objective),
         system_type='molecular',
         cases=probe_cases,
-        observables=_dedupe(
-            list(base_plan.observables or ['energy'])
-            + list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES)
-        ),
+        observables=list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES),
         comparison=copy.deepcopy(base_plan.comparison),
         capability_snapshot=copy.deepcopy(base_plan.capability_snapshot),
         resource_policy=policy_for_new_stage(base_plan.resource_policy),
@@ -895,9 +893,7 @@ def build_casscf_active_space_review_from_probe(
         candidate['selection_method'] = 'manual'
         candidate['approved'] = False
         request['active_space'] = candidate
-        request['analysis'] = {
-            'outputs': _case_outputs_for_molecular_method(observables, method),
-        }
+        request['analysis'] = {'outputs': list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES)}
         method, _active_space_solver = _configure_active_space_solver_request(
             request,
             method,
@@ -933,6 +929,7 @@ def build_casscf_active_space_review_from_probe(
     review_decisions, study_active_space_policy = _unify_active_space_review_cases(
         review_cases,
         review_decisions,
+        observables,
     )
     review_plan = StudyPlan(
         study_id='casscf-active-space-review',

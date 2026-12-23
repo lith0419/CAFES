@@ -14,6 +14,7 @@ from ..lifecycle import (
     transition_lifecycle,
 )
 from ..model_input import auxiliary_model_reference
+from ..registry.platform import minimum_output_roots
 
 from .artifacts import (
     compact_structured_results,
@@ -465,7 +466,7 @@ def _run_pyscf_task(
         post_hf = fci.FCI(mol, mf.mo_coeff)
         # The shared default is an SCF limit. It may only extend the FCI solver's own limit.
         post_hf.max_cycle = max(post_hf.max_cycle, task_spec.runtime.max_cycle)
-        default_nroots = 2 if 'excited_states' in outputs else 1
+        default_nroots = minimum_output_roots('molecular', outputs)
         requested_nroots, _state_weights = state_target_configuration(
             task_spec.solver.options,
             default_nroots=default_nroots,
@@ -509,8 +510,9 @@ def _run_pyscf_task(
         initial_reference_label = molecular_reference_label(task_spec)
         reference_label = _cas_reference_label(task_spec)
         solver_options = dict(task_spec.solver.options or {})
-        if 'excited_states' in outputs and 'nroots' not in solver_options:
-            solver_options['nroots'] = 2
+        minimum_roots = minimum_output_roots('molecular', outputs)
+        if minimum_roots > 1:
+            solver_options.setdefault('nroots', minimum_roots)
         if task_spec.solver.name == 'block2_dmrg':
             from ..providers.block2 import block2_options_for_outputs  # pylint: disable=import-outside-toplevel
 

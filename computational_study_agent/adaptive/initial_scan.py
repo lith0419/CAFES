@@ -313,7 +313,9 @@ def _ensure_initial_scan_observables(study_spec: Dict[str, Any], system_type: st
     if system_type == 'model_hamiltonian':
         defaults = DEFAULT_MODEL_INITIAL_SCAN_OBSERVABLES
     else:
-        defaults = DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES
+        # The diagnostic probe has no obligation to compute the final method's outputs.
+        study_spec['observables'] = list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES)
+        return
     study_spec['observables'] = _dedupe(observables + list(defaults))
 
 

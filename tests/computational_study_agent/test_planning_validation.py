@@ -564,7 +564,18 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
         self.assertEqual([row['status'] for row in report.comparison_table], ['succeeded'] * 2)
         self.assertEqual([list(row.get('missing_observables', {})) for row in report.comparison_table],
                          [['excited_states'], []])
+        self.assertIn('Not applicable', report.comparison_table[0]['missing_observables']['excited_states'])
         self.assertTrue(has_errors(validate_study_plan(build_study_plan({**mixed, 'sweep': {'method': ['hf', 'mp2']}}))))
+
+        model = {'system_type': 'model_hamiltonian', 'base_model_spec': hubbard_dimer_spec(),
+                 'base_task': {'solver': 'fci'}, 'observables': mixed['observables']}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            row = run_study(model, work_dir=tmpdir).comparison_table[0]
+        self.assertEqual(len(row['excited_states']['state_energies']), 2)
+        self.assertIn('first_excitation_energy', row)
+        self.assertTrue(row['reference_converged'])
+        self.assertEqual(row['correlation_reference'], 'uhf')
+        self.assertNotIn('missing_observables', row)
 
     def test_explicit_and_derived_diagnostics_reach_the_backend(self):
         for observables in (

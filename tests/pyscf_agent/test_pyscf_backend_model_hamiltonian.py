@@ -701,16 +701,20 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
     def test_model_fci_root_capacity_is_enforced_at_validation_and_execution(self):
         spec = hubbard_dimer_spec()
         outputs = ['energy', 'excited_states']
-        options = {'nroots': 5}
-        request = json.dumps({
-            'task_type': 'model_hamiltonian', 'model_hamiltonian': {'spec': spec},
-            'solver': {'name': 'fci', 'options': options}, 'outputs': outputs,
-        })
-        state = intent_parser(default_state(request, channel='test', locale='en'))
-        state = spec_validator(spec_builder(state))
-        self.assertIn('model_nroots_exceeds_spin_sector', {item.get('code') for item in state['errors']})
-        with self.assertRaisesRegex(ValueError, 'contains only 4 states'):
-            run_model_hamiltonian_solver(spec, solver_name='fci', outputs=outputs, solver_options=options)
+        for count, code, message in (
+            (1, 'excited_states_require_multiple_roots', 'at least two roots'),
+            (5, 'model_nroots_exceeds_spin_sector', 'contains only 4 states'),
+        ):
+            options = {'nroots': count}
+            request = json.dumps({
+                'task_type': 'model_hamiltonian', 'model_hamiltonian': {'spec': spec},
+                'solver': {'name': 'fci', 'options': options}, 'outputs': outputs,
+            })
+            state = intent_parser(default_state(request, channel='test', locale='en'))
+            state = spec_validator(spec_builder(state))
+            self.assertIn(code, {item.get('code') for item in state['errors']})
+            with self.assertRaisesRegex(ValueError, message):
+                run_model_hamiltonian_solver(spec, solver_name='fci', outputs=outputs, solver_options=options)
 
     def test_model_hamiltonian_ccsd_t_alias_returns_triples_correction(self):
         result = run_model_hamiltonian_solver(

@@ -397,6 +397,7 @@ class PlatformRegistry:
         requestable_output = bool(metadata.pop('requestable_output', False))
         supports_plot = tuple(str(value) for value in metadata.pop('supports_plot', []))
         requires_solvers = tuple(str(value) for value in metadata.pop('requires_solver', []))
+        minimum_roots = int(metadata.pop('minimum_roots', 1))
         metadata.pop('module_id', None)
         metadata.pop('provider_id', None)
         metadata.pop('aliases', None)
@@ -411,6 +412,7 @@ class PlatformRegistry:
             requestable_output=requestable_output,
             supports_plot=supports_plot,
             requires_solvers=requires_solvers,
+            minimum_roots=minimum_roots,
         )
 
     @staticmethod
@@ -822,6 +824,13 @@ class PlatformRegistry:
             for contract in (self._bound_module_contract(module),)
             if contract is not None
         ]
+
+
+def minimum_output_roots(task_type: str, outputs: Iterable[str]) -> int:
+    """Minimum number of states needed to evaluate every requested observable."""
+    registry = default_registry()
+    contracts = (registry.observable(name, namespace=f'{task_type}.observable') for name in outputs)
+    return max((item.minimum_roots for item in contracts if item), default=1)
 
 
 @lru_cache(maxsize=1)

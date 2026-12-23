@@ -10,6 +10,7 @@ from ...contracts import RuntimeSpec
 from ...input_validation import validate_dataclass_input
 from ...model_input import auxiliary_model_reference
 from ...registry import default_registry
+from ...registry.platform import minimum_output_roots
 from ..script_helpers import solver_converged
 from .spec import (
     MODEL_HAMILTONIAN_SCHEMA as MODEL_HAMILTONIAN_SCHEMA,
@@ -235,9 +236,10 @@ def _normalize_model_outputs(outputs: Any = None) -> List[str]:
 
 def _model_root_count(solver_name: str, outputs: List[str], solver_options: Any = None) -> int:
     options = solver_options if isinstance(solver_options, dict) else {}
+    minimum_roots = minimum_output_roots('model_hamiltonian', outputs)
     raw_nroots = options.get('nroots')
     if raw_nroots is None:
-        return 2 if 'excited_states' in outputs else 1
+        raw_nroots = minimum_roots
     if isinstance(raw_nroots, bool):
         raise ValueError('solver.options.nroots must be a positive integer.')
     try:
@@ -252,6 +254,8 @@ def _model_root_count(solver_name: str, outputs: List[str], solver_options: Any 
         raise ValueError(
             'Low-lying roots are supported only by FCI and block2 DMRG model solvers.'
         )
+    if nroots < minimum_roots:
+        raise ValueError('Request at least two roots for excited_states or omit solver.options.nroots.')
     return nroots
 
 
@@ -610,17 +614,20 @@ def _run_model_post_hf_solver(
 
 def record_missing_outputs(result: Dict[str, Any], solver_name: str, deferred_outputs: Tuple[str, ...] = ()) -> None:
     """List every requested output whose registered result fields the solver did not return."""
-    fields = {
-        entry.contract.id: entry.contract.result_fields
+    observables = {
+        entry.contract.id: entry.contract
         for entry in default_registry().entries_for(kind='observable')
         if entry.namespace == 'model_hamiltonian.observable'
     }
     missing = []
     for output in dict.fromkeys(result['requested_outputs']):
-        if output == 'excited_states':
-            present = bool(result.get('targeted_roots_complete'))
+        item = observables.get(output)
+        if item and item.result_shape == 'state_vector':
+            present = (bool(result.get('targeted_roots_complete'))
+                       and len(result.get('state_energies') or []) >= item.minimum_roots)
         else:
-            present = any(result.get(field) not in (None, {}, []) for field in fields.get(output) or (output,))
+            fields = item.result_fields if item else ()
+            present = any(result.get(field) not in (None, {}, []) for field in fields or (output,))
         if not present and output not in deferred_outputs:
             missing.append(output)
     result['missing_requested_outputs'] = missing

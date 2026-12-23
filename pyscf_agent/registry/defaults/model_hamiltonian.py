@@ -561,6 +561,7 @@ def build_model_hamiltonian_families(
                     'assistant_ui_output': True,
                     'requires_solver': ['fci', 'block2_dmrg'],
                     'result_shape': 'state_vector',
+                    'minimum_roots': 2,
                     'unit': 'energy',
                     'generated_output_rule': 'FCI and block2 DMRG return the requested low-energy roots; these targeted roots are not a complete many-body spectrum.',
                 },

@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 from ..input_validation import finite_float, integer_list
 from ..registry import default_registry
 from ..registry.platform import (
-    DENSITY_FITTING_AUXBASIS_RECOMMENDATIONS, density_fitting_scopes, unsupported_active_space_solver_message,
+    DENSITY_FITTING_AUXBASIS_RECOMMENDATIONS, density_fitting_scopes, minimum_output_roots, unsupported_active_space_solver_message,
 )
 from ..providers.block2.bond_dimension import target_sector_dimension
 from ..contracts import SAFE_TOKEN_PATTERN, SUPPORTED_AUXBASIS_SETS, TaskSpec, normalize_orbital_processing
@@ -675,9 +675,12 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
             details={'solver': solver_name, 'supported_solvers': ['fci', 'block2_dmrg']},
         ))
         return errors
+    if not requests_roots:
+        return errors
+    minimum_roots = minimum_output_roots('model_hamiltonian', task_spec.analysis.outputs)
     raw_nroots = options.get('nroots')
     if raw_nroots is None:
-        return errors
+        raw_nroots = minimum_roots
     try:
         nroots = int(raw_nroots)
         integer_text = str(raw_nroots).strip() in (str(nroots), '{0}.0'.format(nroots))
@@ -690,6 +693,13 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
             'invalid_model_nroots',
             'solver.options.nroots must be a positive integer.',
             details={'nroots': raw_nroots},
+        ))
+        return errors
+    if nroots < minimum_roots:
+        errors.append(_make_error(
+            'validation', 'excited_states_require_multiple_roots',
+            'Request at least two roots for excited_states or omit solver.options.nroots.',
+            details={'nroots': nroots, 'minimum_roots': minimum_roots},
         ))
         return errors
     if solver_name == 'fci':
@@ -790,8 +800,8 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
             details={'method': task_spec.method.name},
         ))
 
-    requested_nroots = 2 if 'excited_states' in task_spec.analysis.outputs else 1
-    raw_nroots = task_spec.solver.options.get('nroots', requested_nroots)
+    minimum_roots = minimum_output_roots('molecular', task_spec.analysis.outputs)
+    raw_nroots = task_spec.solver.options.get('nroots', minimum_roots)
     nroots_valid = True
     try:
         requested_nroots = int(raw_nroots)
@@ -818,8 +828,7 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
             details={'nroots': raw_nroots},
         ))
 
-    if (nroots_valid and state_capable_method and requested_nroots == 1
-            and 'excited_states' in task_spec.analysis.outputs):
+    if nroots_valid and state_capable_method and requested_nroots < minimum_roots:
         errors.append(_make_error(
             'validation', 'excited_states_require_multiple_roots',
             'Request at least two roots for excited_states or omit solver.options.nroots.',

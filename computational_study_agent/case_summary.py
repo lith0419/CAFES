@@ -68,12 +68,10 @@ MODEL_OBSERVABLE_SUMMARY_COLUMNS = {
     )
     if item.comparison_field
 }
-MOLECULAR_OBSERVABLE_GROUPS = {
-    item.id: item
-    for item in default_registry().observables(
-        namespace='molecular.observable', planner_allowed=True,
-    )
-    if item.result_shape in ('scalar_group', 'state_vector')
+STUDY_OBSERVABLES: dict[tuple[str, str], ObservableContract] = {
+    (domain, item.id): item
+    for domain in ('molecular', 'model_hamiltonian')
+    for item in default_registry().observables(namespace=f'{domain}.observable', planner_allowed=True)
 }
 NO_RESULT_FIELDS = 'The task returned none of the requested result fields.'
 MODEL_POSTPROCESSING_METRICS = tuple(
@@ -98,7 +96,7 @@ def _observable_value(results: Dict[str, Any], observable: str) -> Any:
     return None
 
 
-def _add_molecular_group(
+def _add_observable_group(
     row: Dict[str, Any], results: Dict[str, Any], group: ObservableContract, energy_unit: str,
 ) -> Optional[str]:
     """Keep grouped results numeric and return a reason for unavailable data."""
@@ -106,7 +104,7 @@ def _add_molecular_group(
     if not values:
         row[group.id] = None
         return NO_RESULT_FIELDS
-    if group.unit == 'Hartree':
+    if group.unit in ('Hartree', 'energy'):
         values['energy_unit'] = energy_unit
     row[group.id] = values
     if group.result_shape == 'scalar_group':
@@ -122,8 +120,11 @@ def _add_molecular_group(
         for field in ('requested_root_count', 'computed_root_count', 'targeted_roots_complete'):
             if field in values:
                 row[field] = values[field]
-        if len(values.get('state_energies') or []) < 2:
-            return 'The task returned fewer than two state energies.'
+        states = values.get('state_energies') or []
+        if len(states) < group.minimum_roots:
+            return f'The task returned {len(states)} state energies, but {group.id} requires {group.minimum_roots}.'
+        if values.get('targeted_roots_complete') is False:
+            return 'The task returned only part of the requested state spectrum.'
         excitations = values.get('excitation_energies') or []
         if len(excitations) > 1:
             row['first_excitation_energy'] = with_energy_unit(excitations[1], energy_unit)
@@ -381,6 +382,9 @@ def _add_common_scalar_summary(row: Dict[str, Any], results: Dict[str, Any], ene
     )
     if is_dmet:
         return
+    for field in ('correlation_reference', 'reference_converged', 'reference_status'):
+        if results.get(field) is not None:
+            row[field] = results[field]
     for column in ('reference_energy',):
         if column not in row and results.get(column) is not None:
             row[column] = with_energy_unit(results.get(column), energy_unit)
@@ -426,18 +430,29 @@ def case_summary(
     for name, value in _case_variables_with_units(case, energy_unit).items():
         if name not in row:
             row[name] = value
+    spec = task_report.get('task_spec') or case.prepared_task.get('task_spec') or {}
+    identity = case_identity(case.inputs, spec, structured, case.model_spec)
+    provider = identity.solver or (identity.method if identity.method not in ('casci', 'casscf') else None)
     missing_observables = {}
     for observable in observables:
         if observable == 'correlation_energy':
             continue
-        if structured.get('task_type') == 'molecular' and observable in MOLECULAR_OBSERVABLE_GROUPS:
-            reason = _add_molecular_group(row, structured, MOLECULAR_OBSERVABLE_GROUPS[observable], energy_unit)
+        contract = STUDY_OBSERVABLES.get((identity.task_type, observable))
+        # A historical report may lack the solver identity or use an old alias.
+        # Capability metadata can explain an absence, never erase measured data.
+        unavailable = (f'Not applicable to {provider}.' if contract and provider
+                       and not contract.supports_solver(provider) else None)
+        if contract and contract.result_shape in ('scalar_group', 'state_vector'):
+            reason = _add_observable_group(row, structured, contract, energy_unit)
             if reason and execution_status == 'succeeded':
-                missing_observables[observable] = reason
+                missing_observables[observable] = (unavailable or reason) if row[observable] is None else reason
             continue
         value = _observable_value(structured, observable)
-        if value is None and structured.get('task_type') == 'molecular' and execution_status == 'succeeded':
-            missing_observables[observable] = NO_RESULT_FIELDS
+        if value is None and execution_status == 'succeeded':
+            if observable in (structured.get('missing_requested_outputs') or []):
+                missing_observables[observable] = structured.get('missing_outputs_reason') or NO_RESULT_FIELDS
+            elif unavailable or identity.task_type == 'molecular':
+                missing_observables[observable] = unavailable or NO_RESULT_FIELDS
         row[observable] = with_energy_unit(value, energy_unit) if observable in MODEL_ENERGY_OBSERVABLE_COLUMNS else value
         if observable == 'dipole' and structured.get('dipole_source'):
             row['dipole_source'] = structured['dipole_source']
@@ -462,8 +477,6 @@ def case_summary(
             row['dmrg_recovery_summary'] = recovery.get('summary')
             row['dmrg_automatic_retry_safe'] = recovery.get('automatic_retry_safe')
             break
-    spec = task_report.get('task_spec') or case.prepared_task.get('task_spec') or {}
-    identity = case_identity(case.inputs, spec, structured, case.model_spec)
     if identity.task_type != 'model_hamiltonian' and identity.method:
         row['method'] = identity.method
     if identity.solver:
