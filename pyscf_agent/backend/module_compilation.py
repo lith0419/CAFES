@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict
 
-from .artifacts import write_json_artifact
+from .artifacts import retry_artifact_filename, write_json_artifact
 from .gate_runtime import validate_compiled_gates
 from .module_runtime import validate_compiled_runtime
 from .state import append_log
@@ -42,7 +42,7 @@ def module_compiler(state: Dict[str, Any]) -> Dict[str, Any]:
         write_json_artifact(
             state,
             'workflow-provenance',
-            'workflow-provenance.json',
+            retry_artifact_filename('workflow-provenance', 'json', state.get('retry_count', 0)),
             state['workflow_provenance'],
             description='Rejected module selection and structured compilation issues.',
         )
@@ -66,7 +66,7 @@ def module_compiler(state: Dict[str, Any]) -> Dict[str, Any]:
         write_json_artifact(
             state,
             'gate-provenance',
-            'gate-provenance.json',
+            retry_artifact_filename('gate-provenance', 'json', state.get('retry_count', 0)),
             state['gate_provenance'],
             description='Rejected quality-gate selection and structured compilation issues.',
         )
@@ -92,7 +92,7 @@ def module_compiler(state: Dict[str, Any]) -> Dict[str, Any]:
         write_json_artifact(
             state,
             'workflow-provenance',
-            'workflow-provenance.json',
+            retry_artifact_filename('workflow-provenance', 'json', state.get('retry_count', 0)),
             state['workflow_provenance'],
             description='Rejected runtime adapter resolution and structured issues.',
         )
@@ -130,28 +130,28 @@ def module_compiler(state: Dict[str, Any]) -> Dict[str, Any]:
     write_json_artifact(
         state,
         'workflow-configuration',
-        'workflow-configuration.json',
+        retry_artifact_filename('workflow-configuration', 'json', state.get('retry_count', 0)),
         state['workflow_configuration'],
         description='Deterministic executable module graph compiled from the TaskSpec.',
     )
     write_json_artifact(
         state,
         'workflow-provenance',
-        'workflow-provenance.json',
+        retry_artifact_filename('workflow-provenance', 'json', state.get('retry_count', 0)),
         state['workflow_provenance'],
         description='Module selection, configuration, compatibility, and contract provenance.',
     )
     write_json_artifact(
         state,
         'gate-configuration',
-        'gate-configuration.json',
+        retry_artifact_filename('gate-configuration', 'json', state.get('retry_count', 0)),
         state['gate_configuration'],
         description='Deterministic quality gates compiled around the task module graph.',
     )
     write_json_artifact(
         state,
         'gate-provenance',
-        'gate-provenance.json',
+        retry_artifact_filename('gate-provenance', 'json', state.get('retry_count', 0)),
         state['gate_provenance'],
         description='Quality-gate selection, configuration, and contract provenance.',
     )

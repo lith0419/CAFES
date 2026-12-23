@@ -1619,24 +1619,9 @@ def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
     if is_convergence_issue and not reference_unconverged and solver_name == 'block2_dmrg':
         dmrg_result = _dmrg_result(results)
         # A larger DMRG sweep budget cannot fix an outer orbital iteration failure.
-        recommendation = None if _only_orbitals_unconverged(dmrg_result) else dmrg_result.get('recovery_recommendation')
-        if isinstance(recommendation, dict) and recommendation.get('automatic_retry_safe'):
-            from ..providers.block2 import escalated_block2_options
-            task_spec.solver.options = escalated_block2_options(
-                task_spec.solver.options,
-                recommendation,
-            )
-            checkpoint = dmrg_result.get('checkpoint_manifest')
-            if isinstance(checkpoint, dict) and checkpoint.get('files'):
-                task_spec.solver.options.update({
-                    'restart_manifest': copy.deepcopy(checkpoint),
-                    'restart_required': True,
-                    'restart_provenance': {
-                        'selection': 'same_task_automatic_dmrg_recovery',
-                        'source_retry_count': state.get('retry_count', 0),
-                    },
-                })
-            should_retry = True
+        if not _only_orbitals_unconverged(dmrg_result):
+            from ..providers.block2.module import apply_block2_retry
+            should_retry = apply_block2_retry(task_spec, dmrg_result, state['retry_count'])
 
     if is_convergence_issue and not reference_unconverged and solver_name in ('hf_dmft', 'gw_dmft'):
         solver_options = copy.deepcopy(task_spec.solver.options or {})
@@ -1671,8 +1656,21 @@ def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
         })
         return state
 
-    state['retry_count'] += 1
-    state['task_spec'] = task_spec_to_dict(task_spec)
+    retry_spec = task_spec_to_dict(task_spec)
+    previous_modules = (original_spec.get('workflow') or {}).get('module_config') or {}
+    if state.get('workflow_configuration') and task_spec.workflow.module_config != previous_modules:
+        # Both workflow runners resume at task.prepare using the compiled module settings.
+        from .module_compilation import module_compiler
+        candidate = module_compiler({**state, 'retry_count': state['retry_count'] + 1, 'task_spec': retry_spec})
+        if candidate.get('validation_errors'):
+            append_log(state, 'warning', 'workflow.retry_skipped', {
+                'reason': 'retry_compilation_failed', 'issues': candidate['validation_errors'],
+            })
+            return state
+        state = candidate
+    else:
+        state['retry_count'] += 1
+        state['task_spec'] = retry_spec
     state['execution_status'] = 'pending'
     state['raw_stderr'] = ''
     state['errors'] = [

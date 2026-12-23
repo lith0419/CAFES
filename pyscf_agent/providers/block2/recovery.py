@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from itertools import zip_longest
 from typing import Any, Dict, Optional
 
 
@@ -152,7 +153,7 @@ def block2_convergence_recovery(result: Dict[str, Any]) -> Optional[Dict[str, An
     else:
         action = 'review_dmrg_convergence'
         summary = 'The block2 convergence contract was not met; inspect the sweep history.'
-    return {
+    recommendation = {
         'schema': BLOCK2_RECOVERY_SCHEMA,
         'status': 'review_required' if not discarded_ok and at_supported_limit else 'automatic_retry_available',
         'failure_class': (
@@ -175,6 +176,16 @@ def block2_convergence_recovery(result: Dict[str, Any]) -> Optional[Dict[str, An
         'summary': summary,
     }
 
+    configuration = result.get('configuration')
+    if recommendation['automatic_retry_safe'] and isinstance(configuration, dict) and configuration:
+        if not retry_schedule_updates(configuration, recommendation, result.get('bond_dimension_plan')):
+            recommendation.update(
+                status='review_required', automatic_retry_safe=False, recommended_action='review_resource_profile',
+                summary='The automatic recovery budget cannot extend the reachable DMRG schedule. '
+                        'Review the sweep history, resource limits and convergence tolerances.',
+            )
+    return recommendation
+
 
 def escalated_block2_options(options: Any, recommendation: Dict[str, Any]) -> Dict[str, Any]:
     payload = copy.deepcopy(options or {}) if isinstance(options, dict) else {}
@@ -187,6 +198,8 @@ def escalated_block2_options(options: Any, recommendation: Dict[str, Any]) -> Di
         proposed = max(current_max + 1, int(current_max * configuration.bond_dimension_growth_factor))
         payload['max_bond_dimension'] = max(current_max, min(policy['max_bond_dimension'], proposed))
     if action in ('increase_bond_dimension', 'extend_sweeps'):
+        # More stages must not implicitly raise an energy-only retry's bond limit.
+        payload.setdefault('max_bond_dimension', current_max)
         payload['adaptive_schedule'] = True
         proposed_sweeps = max(
             policy['minimum_adaptive_sweeps'],
@@ -201,6 +214,25 @@ def escalated_block2_options(options: Any, recommendation: Dict[str, Any]) -> Di
         )
         payload['restart_required'] = bool(payload.get('restart_manifest'))
     return payload
+
+
+def retry_schedule_updates(
+    options: Dict[str, Any], recommendation: Dict[str, Any], plan: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Compare executable stages before adding restart metadata or changing the task."""
+    from .config import normalize_block2_options
+
+    if not recommendation.get('automatic_retry_safe'):
+        return {}
+    before = normalize_block2_options(options)
+    after = normalize_block2_options(escalated_block2_options(options, recommendation))
+    cap = plan.get('exact_bond_dimension_cap') if plan and plan.get('enabled') else None
+    schedules = zip_longest(before.adaptive_stages(cap), after.adaptive_stages(cap))
+    if all(old == new for old, new in schedules):
+        return {}
+    return {key: getattr(after, key) for key in (
+        'adaptive_schedule', 'adaptive_sweeps', 'max_adaptive_stages', 'max_bond_dimension',
+    )}
 
 
 __all__ = [

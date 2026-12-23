@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import shutil
-import math
 import copy
 from time import perf_counter
 from pathlib import Path
@@ -246,28 +245,17 @@ def _run_adaptive_schedule(
         'requested_schedule',
     )
     current_bond_dimension = max(config.bond_dimensions)
-    adaptive_stage = 0
-    while (
-        config.adaptive_schedule
-        and not convergence['converged']
-        and adaptive_stage < config.max_adaptive_stages
-        and current_bond_dimension < config.max_bond_dimension
-    ):
-        adaptive_stage += 1
-        next_bond_dimension = min(
-            config.max_bond_dimension,
-            max(current_bond_dimension + 1, int(math.ceil(
-                current_bond_dimension * config.bond_dimension_growth_factor
-            ))),
-        )
+    for adaptive_stage, (next_bond_dimension, sweeps) in enumerate(config.adaptive_stages(), 1):
+        if convergence['converged']:
+            break
         stage_noise = config.adaptive_noise / (10.0 ** max(0, adaptive_stage - 1))
         adaptive_noises = [stage_noise]
-        if config.adaptive_sweeps > 1:
+        if sweeps > 1:
             adaptive_noises.append(stage_noise * 0.1)
         adaptive_noises.append(0.0)
         energy, convergence = run_stage(
             adaptive_stage,
-            config.adaptive_sweeps,
+            sweeps,
             [next_bond_dimension],
             adaptive_noises,
             [config.davidson_thresholds[-1]],

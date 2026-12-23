@@ -54,6 +54,29 @@ def block2_task_options(task_spec: TaskSpec) -> Dict[str, Any]:
     return options
 
 
+def apply_block2_retry(task: TaskSpec, dmrg: Dict[str, Any], retry_count: int) -> bool:
+    """Advance the resolved schedule, including overrides in the original workflow."""
+    from .recovery import retry_schedule_updates
+
+    updates = retry_schedule_updates(
+        block2_task_options(task), dmrg.get('recovery_recommendation') or {}, dmrg.get('bond_dimension_plan'),
+    )
+    if not updates:
+        return False
+    checkpoint = dmrg.get('checkpoint_manifest')
+    if isinstance(checkpoint, dict) and checkpoint.get('files'):
+        updates.update(
+            restart_manifest=copy.deepcopy(checkpoint), restart_required=True,
+            restart_provenance={'selection': 'same_task_automatic_dmrg_recovery', 'source_retry_count': retry_count},
+        )
+    task.solver.options.update(updates)
+    for module in ('solver.block2.dmrg', 'solver.block2.mps_continuation'):
+        override = task.workflow.module_config.get(module, {})
+        for key in override.keys() & updates.keys():
+            override[key] = copy.deepcopy(updates[key])
+    return True
+
+
 def prepare_block2_provider(state: Dict[str, Any], invocation: ModuleInvocation) -> Dict[str, Any]:
     state = copy.deepcopy(state)
     availability = block2_availability()

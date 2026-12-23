@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import asdict, dataclass, fields
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from ...input_validation import finite_float, integer, reject_unknown_fields, validate_dataclass_input
 
@@ -102,6 +103,18 @@ class Block2DMRGConfig:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+    def adaptive_stages(self, cap: Optional[int] = None) -> Iterator[Tuple[int, int]]:
+        """Yield the reachable (bond dimension, sweeps) after the initial schedule."""
+        if not self.adaptive_schedule:
+            return
+        limit = self.max_bond_dimension if cap is None else min(cap, self.max_bond_dimension)
+        current = max(self.bond_dimensions)
+        for _ in range(self.max_adaptive_stages):
+            if current >= limit:
+                break
+            current = min(limit, max(current + 1, math.ceil(current * self.bond_dimension_growth_factor)))
+            yield current, self.adaptive_sweeps
 
 
 def normalize_block2_options(options: Any = None, *, compute_2rdm: bool = False) -> Block2DMRGConfig:

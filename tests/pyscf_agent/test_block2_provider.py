@@ -543,6 +543,43 @@ class Block2ProviderContractTests(unittest.TestCase):
         self.assertEqual(effective.solver.options, {'preset': 'balanced', 'sweeps': 7})
         self.assertEqual(state['task_spec']['solver']['name'], 'dmrg')
 
+        from pyscf_agent.backend.module_compilation import module_compiler
+        from pyscf_agent.backend.module_runtime import compiled_input_generator, compiled_repair_or_retry
+        from pyscf_agent.backend.state import default_state
+        from pyscf_agent.providers.block2.recovery import block2_convergence_recovery
+
+        schedule = {'bond_dimensions': [50, 100], 'max_bond_dimension': 200, 'adaptive_sweeps': 8}
+        for module, options, expected in (
+            (False, schedule, (400, 12)), (True, schedule, (400, 12)),
+            (True, {'bond_dimensions': [50, 100]}, (800, 8)),
+        ):
+            with self.subTest(module=module, options=options), tempfile.TemporaryDirectory() as work:
+                state = default_state('retry', work_dir=work)
+                state['task_spec'] = task_spec_to_dict(task_spec_from_dict({
+                    'task_type': 'model_hamiltonian', 'model_hamiltonian': {'spec': hubbard_dimer_spec()},
+                    'analysis': {'outputs': ['energy']},
+                    'solver': {'name': 'block2_dmrg', 'options': {} if module else options},
+                    'workflow': {'module_config': {'solver.block2.dmrg': options}} if module else {},
+                }))
+                state = compiled_input_generator(module_compiler(state))
+                original = _effective_task_spec(state).solver.options
+                failure = {'converged': False, 'configuration': original,
+                           'convergence': {'energy_converged': True, 'discarded_weight_converged': False}}
+                failure['recovery_recommendation'] = block2_convergence_recovery(failure)
+                state.update(execution_status='unconverged', structured_results={'dmrg_result': failure})
+                retry = compiled_repair_or_retry(state)
+                self.assertEqual(retry['execution_status'], 'pending')
+                applied = _effective_task_spec(compiled_input_generator(retry)).solver.options
+                self.assertEqual((applied['max_bond_dimension'], applied['adaptive_sweeps']), expected)
+                if module and 'max_bond_dimension' in options:
+                    paths = [Path(a['path']).name for a in retry['artifacts']]
+                    self.assertIn('workflow-configuration.json', paths)
+                    self.assertIn('workflow-configuration-retry-1.json', paths)
+                # Raising a nominal limit cannot add a stage beyond the exact rank.
+                failure['bond_dimension_plan'] = {'enabled': True, 'exact_bond_dimension_cap': 100}
+                self.assertFalse(block2_convergence_recovery(failure)['automatic_retry_safe'])
+                self.assertEqual(compiled_repair_or_retry(state)['execution_status'], 'unconverged')
+
     def test_dmrg_arrays_are_saved_as_a_separate_artifact(self):
         task_spec = task_spec_from_dict({'task_type': 'molecular', 'method': {'name': 'hf'}})
         with tempfile.TemporaryDirectory() as temporary_directory:
