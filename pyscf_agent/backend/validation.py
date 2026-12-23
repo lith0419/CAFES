@@ -613,15 +613,17 @@ def _total_electrons(task_spec: TaskSpec) -> Optional[int]:
         return None
 
 
-def _validate_block2_outputs(task_spec: TaskSpec) -> List[Dict[str, Any]]:
-    from ..providers.block2.config import block2_options_for_outputs, normalize_block2_options
+def _validate_block2_outputs(task_spec: TaskSpec, errors: List[Dict[str, Any]]) -> Dict[str, Any]:
+    from ..providers.block2.config import normalize_block2_options
+    from ..providers.block2.module import block2_task_options
 
+    options = task_spec.solver.options
     try:
-        options = block2_options_for_outputs(task_spec.solver.options, task_spec.analysis.outputs)
+        options = block2_task_options(task_spec)
         normalize_block2_options(options)
-    except (TypeError, ValueError) as exc:
-        return [_make_error('validation', 'invalid_block2_options', str(exc))]
-    return []
+    except (TypeError, ValueError, OverflowError) as exc:
+        errors.append(_make_error('validation', 'invalid_block2_options', str(exc)))
+    return options
 
 
 def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -633,6 +635,8 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
     if task_spec.embedding.provider == 'libdmet2' and solver_name != 'dmet':
         return [_make_error('validation', 'unsupported_libdmet2_model_solver',
                             'embedding.provider=libdmet2 requires model solver=dmet.')]
+    if solver_name == 'block2_dmrg':
+        options = _validate_block2_outputs(task_spec, errors)
     if options.get('restart_geometry_policy') == 'transport':
         errors.append(_make_error('validation', 'invalid_mps_transport',
                                   'Geometry MPS transport requires molecular CASSCF.'))
@@ -643,8 +647,6 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
             prepare_kuhf_model(model_spec, options)
         except (TypeError, ValueError) as exc:
             errors.append(_make_error('validation', 'invalid_kuhf_model_request', str(exc)))
-    if solver_name == 'block2_dmrg':
-        errors.extend(_validate_block2_outputs(task_spec))
     if solver_name == 'dmet':
         provider = task_spec.embedding.provider
         if provider == 'libdmet2':
@@ -685,6 +687,9 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
     if not requests_roots:
         return errors
     minimum_roots = minimum_output_roots('model_hamiltonian', task_spec.analysis.outputs)
+    block2_gap = solver_name == 'block2_dmrg' and 'gap' in task_spec.analysis.outputs
+    if block2_gap:
+        minimum_roots = max(2, minimum_roots)
     raw_nroots = options.get('nroots')
     if raw_nroots is None:
         raw_nroots = minimum_roots
@@ -705,11 +710,12 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
     if nroots < minimum_roots:
         errors.append(_make_error(
             'validation', 'excited_states_require_multiple_roots',
-            'Request at least two roots for excited_states or omit solver.options.nroots.',
+            'Request at least two roots for the block2 gap or omit solver.options.nroots.'
+            if block2_gap else 'Request at least two roots for excited_states or omit solver.options.nroots.',
             details={'nroots': nroots, 'minimum_roots': minimum_roots},
         ))
         return errors
-    if solver_name == 'fci':
+    if solver_name in ('fci', 'block2_dmrg'):
         sites = model_spec.get('sites') if isinstance(model_spec, dict) else None
         nelec = model_spec.get('nelec') if isinstance(model_spec, dict) else None
         if isinstance(sites, list) and isinstance(nelec, (list, tuple)) and len(nelec) == 2:
@@ -724,7 +730,7 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
                     errors.append(_make_error(
                         'validation',
                         'model_nroots_exceeds_spin_sector',
-                        'FCI nroots exceeds the number of states in the requested particle/spin sector.',
+                        f'{solver_name.upper()} nroots exceeds the number of states in the requested particle/spin sector.',
                         details={
                             'nroots': nroots,
                             'spin_sector_capacity': root_capacity,
@@ -757,9 +763,9 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
     active_space_solver = default_registry().canonical_capability_id(
         task_spec.solver.name or 'fci', namespace='molecular.active_space_solver',
     ) or task_spec.solver.name
-    if active_space_solver == 'block2_dmrg':
-        errors.extend(_validate_block2_outputs(task_spec))
     solver_options = task_spec.solver.options if isinstance(task_spec.solver.options, dict) else {}
+    if active_space_solver == 'block2_dmrg':
+        solver_options = _validate_block2_outputs(task_spec, errors)
     spin_target = None
     if 'total_spin' in solver_options or 'spin_penalty_shift' in solver_options:
         from .correlation.cas_execution import normalize_total_spin_options
@@ -767,8 +773,8 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
             spin_target = normalize_total_spin_options(solver_options, int(task_spec.system.spin or 0))
         except (ValueError, OverflowError) as exc:
             errors.append(_make_error('validation', 'invalid_total_spin', str(exc)))
-    if task_spec.solver.options.get('restart_geometry_policy') == 'transport':
-        options = task_spec.solver.options
+    if solver_options.get('restart_geometry_policy') == 'transport':
+        options = solver_options
         if (task_spec.task_type != 'molecular' or task_spec.method.name != 'casscf'
                 or not task_spec.method.restricted or active_space_solver != 'block2_dmrg'
                 or not options.get('restart_manifest') or options.get('orbital_restart_manifest')
@@ -792,7 +798,7 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
         ))
     requests_state_roots = (
         'excited_states' in task_spec.analysis.outputs
-        or 'nroots' in task_spec.solver.options
+        or 'nroots' in solver_options
     )
     state_capable_method = task_spec.method.name in ('fci', 'casci', 'casscf')
     if requests_state_roots and not state_capable_method:
@@ -804,7 +810,7 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
         ))
 
     minimum_roots = minimum_output_roots('molecular', task_spec.analysis.outputs)
-    raw_nroots = task_spec.solver.options.get('nroots', minimum_roots)
+    raw_nroots = solver_options.get('nroots', minimum_roots)
     nroots_valid = True
     try:
         requested_nroots = int(raw_nroots)
@@ -884,7 +890,7 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
                         'solver': active_space_solver,
                     },
                 ))
-    raw_weights = task_spec.solver.options.get('state_average_weights')
+    raw_weights = solver_options.get('state_average_weights')
     if raw_weights is not None:
         if nroots_valid and requested_nroots <= 1:
             errors.append(_make_error(

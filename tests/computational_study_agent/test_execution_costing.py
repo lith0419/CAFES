@@ -72,6 +72,23 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
                 approve_plan_cost(plan, require_preview_match=True)
                 options['nroots'] = 2
                 self.assertTrue(ensure_plan_cost_estimate(plan)['approved'])
+                if solver == 'block2_dmrg':
+                    module = 'solver.block2.excited_states'
+                    override = {'nroots': 3}
+                    request['workflow'] = {'modules': [module], 'module_config': {
+                        'solver.block2.dmrg': {'bond_dimensions': [80]}, module: override,
+                    }}
+                    changed = ensure_plan_cost_estimate(plan)
+                    self.assertFalse(changed['approved'])
+                    self.assertEqual(changed['cases'][0]['nroots'], 3)
+                    self.assertEqual(changed['cases'][0]['bond_dimension'], 80)
+                    override['nroots'] = 5
+                    code = 'block2_nroots_exceeds_spin_sector' if domain == 'molecular' else 'model_nroots_exceeds_spin_sector'
+                    self.assertIn(code, [issue.code for issue in validate_study_plan(plan)])
+                    self.assertEqual(options, {'nroots': 2})
+                    request.pop('workflow')
+                    ensure_plan_cost_estimate(plan)
+                    approve_plan_cost(plan, require_preview_match=True)
                 options['nroots'] = 3
                 self.assertFalse(ensure_plan_cost_estimate(plan)['approved'])
 
