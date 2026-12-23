@@ -78,14 +78,19 @@ class BackendStateTests(unittest.TestCase):
         return task
 
     def test_runner_appends_execution_errors_to_history(self):
-        task = self.molecular_state()
-        task['errors'] = [state._make_error('validation', 'preexisting_validation', 'previous error')]
-        with patch.object(execution, '_run_pyscf_task', side_effect=RuntimeError('boom')):
-            failed = execution.runner(task)
-        codes = [error['code'] for error in failed['errors']]
-        self.assertIn('preexisting_validation', codes)
-        self.assertIn('execution_exception', codes)
-        self.assertEqual(state._latest_error_message(failed, stage='execution'), 'PySCF execution failed: boom')
+        for domain, method in (('molecular', 'hf'), ('molecular', 'ccsd'), ('periodic', 'hf')):
+            with self.subTest(domain=domain, method=method):
+                task = self.molecular_state()
+                task['task_spec']['task_type'] = domain
+                task['task_spec']['method']['name'] = method
+                task['errors'] = [state._make_error('validation', 'preexisting_validation', 'previous error')]
+                with patch.object(execution, '_run_pyscf_task', side_effect=RuntimeError('boom')):
+                    failed = execution.runner(task)
+                codes = [error['code'] for error in failed['errors']]
+                self.assertIn('preexisting_validation', codes)
+                self.assertIn('execution_exception', codes)
+                self.assertEqual(failed['attempts'][-1]['errors'][-1]['details']['solver'], method)
+                self.assertEqual(state._latest_error_message(failed, stage='execution'), 'PySCF execution failed: boom')
 
     def test_task_report_preserves_attempts_defaults_and_output(self):
         task = self.molecular_state()

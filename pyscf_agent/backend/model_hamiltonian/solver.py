@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ...contracts import RuntimeSpec
 from ...input_validation import validate_dataclass_input
+from ...model_input import auxiliary_model_reference
 from ...registry import default_registry
 from ..script_helpers import solver_converged
 from .spec import (
@@ -728,6 +729,13 @@ def run_model_hamiltonian_solver(
             energy_unit=energy_unit,
         ),
     }
+    if result['reference_converged'] is not None:
+        auxiliary = auxiliary_model_reference(result['solver'])
+        result['reference_status'] = {
+            'role': 'correlation_baseline' if auxiliary else 'mean_field_reference',
+            'converged': result['reference_converged'],
+            'affects_task_status': not auxiliary,
+        }
     if solver_results.get('fci_solver_settings'):
         result['fci_solver_settings'] = dict(solver_results['fci_solver_settings'])
     if solver_results.get('reference_energy') is not None:

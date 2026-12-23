@@ -18,3 +18,8 @@ def normalize_model_representation(value: Any) -> str:
 
 def default_model_solver(representation: Any) -> str:
     return 'tight_binding' if normalize_model_representation(representation) == 'bloch' else 'fci'
+
+
+def auxiliary_model_reference(solver: str) -> bool:
+    """These solvers compute the HF baseline separately from the many-body energy."""
+    return solver in ('fci', 'block2_dmrg')

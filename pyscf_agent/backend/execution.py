@@ -13,6 +13,7 @@ from ..lifecycle import (
     prepare_task_for_execution,
     transition_lifecycle,
 )
+from ..model_input import auxiliary_model_reference
 
 from .artifacts import (
     compact_structured_results,
@@ -106,6 +107,16 @@ def _cas_reference_label(task_spec: TaskSpec) -> str:
     return 'rohf' if task_spec.system.spin != 0 else 'rhf'
 
 
+def _execution_solver_name(task_spec: TaskSpec) -> str:
+    """Use the validated solver only for tasks with a separate solver stage."""
+    if task_spec.task_type == 'molecular' and task_spec.method.name not in ('casci', 'casscf'):
+        # TaskSpec carries an unused default active-space solver on these methods.
+        return task_spec.method.name
+    if task_spec.task_type == 'periodic':
+        return task_spec.solver.name or task_spec.method.name
+    return normalize_solver_name(task_spec.solver.name)
+
+
 def _reference_convergence_controls_task(task_spec: TaskSpec) -> bool:
     """Return whether the initial mean-field convergence is terminal.
 
@@ -116,6 +127,8 @@ def _reference_convergence_controls_task(task_spec: TaskSpec) -> bool:
     methods do not have that independent orbital-optimization step.
     """
 
+    if task_spec.task_type == 'model_hamiltonian':
+        return not auxiliary_model_reference(_execution_solver_name(task_spec))
     return not (
         task_spec.task_type == 'molecular'
         and task_spec.method.name == 'casscf'
@@ -553,6 +566,7 @@ def _run_pyscf_task(
     result['requested_outputs'] = list(outputs)
     if task_spec.method.name in ('casci', 'casscf'):
         for field in (
+            'fci_solver_settings',
             'state_energies',
             'excitation_energies',
             'requested_root_count',
@@ -781,7 +795,7 @@ def _unconverged_execution_error(task_spec: TaskSpec, results: Dict[str, Any]) -
             'execution',
             'scf_unconverged',
             'The mean-field reference did not converge.',
-            details={'reference_converged': False},
+            details={'reference_converged': False, 'solver': results.get('reference') or 'scf'},
         )
 
     spin_state = results.get('spin_state')
@@ -794,7 +808,7 @@ def _unconverged_execution_error(task_spec: TaskSpec, results: Dict[str, Any]) -
 
     cas_result = results.get('cas_result')
     cas_solver = cas_result.get('solver') if isinstance(cas_result, dict) else None
-    solver_name = normalize_solver_name(cas_solver or task_spec.solver.name)
+    solver_name = normalize_solver_name(cas_solver) if cas_solver else _execution_solver_name(task_spec)
     if solver_name == 'block2_dmrg':
         details = {'solver': solver_name, 'converged': False}
         details.update(_dmrg_convergence_details(results))
@@ -806,14 +820,7 @@ def _unconverged_execution_error(task_spec: TaskSpec, results: Dict[str, Any]) -
         )
 
     method_name = str(task_spec.method.name or '').strip().lower()
-    if method_name in ('casci', 'casscf'):
-        return _make_error(
-            'execution',
-            'solver_unconverged',
-            '{0} did not converge.'.format(method_name.upper()),
-            details={'solver': method_name, 'converged': False},
-        )
-    if task_spec.task_type == 'model_hamiltonian' or method_name in ('mp2', 'ccsd', 'ccsd_t', 'fci'):
+    if task_spec.task_type == 'model_hamiltonian' or method_name in ('mp2', 'ccsd', 'ccsd_t', 'fci', 'casci', 'casscf'):
         solver_label = solver_name if task_spec.task_type == 'model_hamiltonian' else method_name
         return _make_error(
             'execution',
@@ -825,7 +832,7 @@ def _unconverged_execution_error(task_spec: TaskSpec, results: Dict[str, Any]) -
         'execution',
         'scf_unconverged',
         'SCF did not converge.',
-        details={'converged': False},
+        details={'converged': False, 'solver': method_name},
     )
 
 
@@ -858,6 +865,7 @@ def runner(state: Dict[str, Any]) -> Dict[str, Any]:
         return state
 
     task_spec = _effective_task_spec(state)
+    solver_name = _execution_solver_name(task_spec)
     state['lifecycle'] = prepare_task_for_execution(
         ensure_lifecycle(
             state.get('lifecycle'),
@@ -868,14 +876,14 @@ def runner(state: Dict[str, Any]) -> Dict[str, Any]:
             'attempt': int(state.get('retry_count') or 0) + 1,
             'task_type': task_spec.task_type,
             'method': task_spec.method.name,
-            'solver': task_spec.solver.name,
+            'solver': solver_name,
         },
     )
     append_log(state, 'info', 'workflow.execution_started', {
         'task_type': task_spec.task_type,
         'method': task_spec.method.name,
         'job': task_spec.job.name,
-        'solver': task_spec.solver.name,
+        'solver': solver_name,
     })
     runtime_integrity, error = _check_runtime_integrity()
     if error is not None:
@@ -914,7 +922,10 @@ def runner(state: Dict[str, Any]) -> Dict[str, Any]:
                 md_failure, description='Failed MD frame and last observed SCF iteration',
             )
             state['raw_scf_output'] = preview_text(exc.raw_scf_output)
-        solver_name = 'rks' if md_failure is not None else normalize_solver_name(task_spec.solver.name)
+            solver_name = 'rks'
+        elif task_spec.task_type == 'periodic':
+            # Embedding solvers execute after the periodic mean-field stage.
+            solver_name = task_spec.method.name
         recovery = None
         if solver_name == 'block2_dmrg':
             from ..providers.block2 import classify_block2_exception
@@ -1070,7 +1081,7 @@ def complete_deferred_numerical_execution(
         'solver_unconverged',
         '{0} did not converge.'.format(label),
         details={
-            'solver': str(task_spec.solver.name or '').strip().lower(),
+            'solver': _execution_solver_name(task_spec),
             'converged': False,
             'terminal_module': str(label),
         },
@@ -1244,8 +1255,8 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
         elif latest_error.get('code') == 'solver_unconverged':
             cas_result = results.get('cas_result') if isinstance(results.get('cas_result'), dict) else {}
             solver_label = (
-                cas_result.get('solver')
-                or (latest_error.get('details') or {}).get('solver')
+                (latest_error.get('details') or {}).get('solver')
+                or cas_result.get('solver')
                 or results.get('solver')
                 or results.get('method')
                 or 'solver'
@@ -1310,6 +1321,10 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
             pieces.append('energy_per_site={0} {1}/site'.format(results['energy_per_site'], energy_unit))
         if not is_dmet and results.get('reference_energy') is not None:
             pieces.append('reference_energy={0} {1}'.format(results['reference_energy'], energy_unit))
+            if results.get('correlation_reference'):
+                pieces.append('correlation_reference={0}'.format(results['correlation_reference'].upper()))
+            if results.get('reference_converged') is not None:
+                pieces.append('reference_converged={0}'.format(yes_no(results['reference_converged'])))
         if results.get('site_count') is not None and results.get('bond_count') is not None:
             pieces.append('sites={0}, bonds={1}'.format(results['site_count'], results['bond_count']))
         if results.get('band_gap') is not None:
@@ -1562,20 +1577,16 @@ def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
         append_log(state, 'info', 'workflow.retry_skipped', {'reason': 'spin_state_mismatch'})
         return state
 
+    solver_name = _execution_solver_name(task_spec)
     reference_unconverged = bool(
-        task_spec.task_type == 'molecular'
-        and _reference_convergence_controls_task(task_spec)
+        _reference_convergence_controls_task(task_spec)
         and (
             results.get('reference_converged') is False
             or 'scf_unconverged' in execution_error_codes
         )
     )
 
-    if reference_unconverged and is_convergence_issue:
-        original_max_cycle = task_spec.runtime.max_cycle
-        task_spec.runtime.max_cycle *= 2
-        should_retry = task_spec.runtime.max_cycle != original_max_cycle
-
+    if reference_unconverged and is_convergence_issue and task_spec.task_type == 'molecular':
         # Reuse this attempt's last density through the existing restart path.
         reference_state = results.get('one_particle_state') or {}
         density_artifact = reference_state.get('data_artifact') or {}
@@ -1589,12 +1600,7 @@ def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
                 source_artifact=copy.deepcopy(density_artifact),
             )
 
-    solver_name = normalize_solver_name(task_spec.solver.name)
-    if (
-        not reference_unconverged
-        and solver_name == 'block2_dmrg'
-        and state.get('execution_status') == 'unconverged'
-    ):
+    if is_convergence_issue and not reference_unconverged and solver_name == 'block2_dmrg':
         dmrg_result = results.get('dmrg_result') if isinstance(results.get('dmrg_result'), dict) else None
         if not isinstance(dmrg_result, dict):
             cas_result = results.get('cas_result') if isinstance(results.get('cas_result'), dict) else {}
@@ -1618,7 +1624,7 @@ def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
                 })
             should_retry = True
 
-    if solver_name in ('hf_dmft', 'gw_dmft') and state.get('execution_status') == 'unconverged':
+    if is_convergence_issue and not reference_unconverged and solver_name in ('hf_dmft', 'gw_dmft'):
         solver_options = copy.deepcopy(task_spec.solver.options or {})
         from ..providers.fcdmft.contracts import normalize_hf_dmft_options, normalize_gw_dmft_options
         normalize = normalize_gw_dmft_options if solver_name == 'gw_dmft' else normalize_hf_dmft_options
@@ -1629,21 +1635,20 @@ def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
             task_spec.solver.options = solver_options
             should_retry = True
 
-    if (
-        is_convergence_issue
-        and not reference_unconverged
-        # Standard molecular MP2 has no post-SCF iteration budget to increase.
-        and not (task_spec.task_type == 'molecular' and task_spec.method.name == 'mp2')
-        and solver_name not in ('block2_dmrg', 'dmet', 'hf_dmft', 'gw_dmft')
-        and (task_spec.task_type == 'molecular' or task_spec.method.name in ('hf', 'dft'))
-    ):
+    # Only extend a budget that the failed stage actually consumes. For example,
+    # MP2 uses runtime.max_cycle for the SCF reference only. Model KUHF has its
+    # own fixed settings, independent of the shared runtime limit.
+    if reference_unconverged:
+        uses_max_cycle = task_spec.task_type != 'model_hamiltonian' or solver_name in ('mp2', 'ccsd', 'ccsd_t')
+    else:
+        uses_max_cycle = solver_name in ('hf', 'dft', 'ccsd', 'ccsd_t', 'fci')
+    if is_convergence_issue and uses_max_cycle:
         original_max_cycle = task_spec.runtime.max_cycle
         # FCI may already have used a larger limit than the requested one.
-        used = (results.get('fci_solver_settings') or {}).get('max_cycle', 0)
+        used = 0 if reference_unconverged else (results.get('fci_solver_settings') or {}).get('max_cycle', 0)
         task_spec.runtime.max_cycle = 2 * max(original_max_cycle, used)
         if task_spec.runtime.max_cycle != original_max_cycle:
             should_retry = True
-
 
     if not should_retry:
         append_log(state, 'info', 'workflow.retry_skipped', {
@@ -1675,6 +1680,7 @@ def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
         'scf_algorithm': task_spec.runtime.scf_algorithm,
         'initial_state': copy.deepcopy(state['task_spec']['initial_state']),
         'solver': solver_name or None,
+        'retry_stage': 'reference' if reference_unconverged else 'solver',
         'solver_options': (
             copy.deepcopy(task_spec.solver.options)
             if solver_name in ('block2_dmrg', 'hf_dmft', 'gw_dmft')

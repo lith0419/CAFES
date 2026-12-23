@@ -19,8 +19,9 @@ from pyscf_agent.executors.local import LocalExecutor
 
 class SCFRetryRestartTests(unittest.TestCase):
     def test_multiroot_fci_retry_extends_the_solver_limit_and_keeps_diagnostics(self):
-        import numpy as np
+        from pyscf import mcscf
         from pyscf.fci import direct_spin1
+        from tests.pyscf_agent.test_pyscf_backend_model_hamiltonian import hubbard_dimer_spec
 
         limits = []
         kernel = direct_spin1.FCISolver.kernel
@@ -31,15 +32,37 @@ class SCFRetryRestartTests(unittest.TestCase):
             solver.converged = np.array([True, False])
             return result
 
-        request = {'atom': 'H 0 0 0; H 0 0 0.74', 'method': 'fci', 'basis': 'sto-3g',
-                   'outputs': ['energy', 'excited_states']}
-        with tempfile.TemporaryDirectory() as tmpdir, mock.patch.object(direct_spin1.FCISolver, 'kernel', partly_converged):
-            report = CalculationApplicationService(task_executor=LocalExecutor()).execute_request(
-                json.dumps(request), work_dir=tmpdir, include_llm_feedback=False,
-            )
-        self.assertEqual(limits, [direct_spin1.FCISolver.max_cycle, 2 * direct_spin1.FCISolver.max_cycle])
-        self.assertEqual(report['execution_status'], 'unconverged')
-        self.assertEqual([error['code'] for error in report['errors']], ['solver_unconverged'])
+        molecule = {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g'}
+        cas = {**molecule, 'method': 'casci', 'active_space': {
+            'enabled': True, 'selection_method': 'manual', 'ncas': 2, 'nelecas': 2, 'approved': True,
+        }}
+        model = {'task_type': 'model_hamiltonian', 'model_hamiltonian': {'spec': hubbard_dimer_spec()}}
+        default = direct_spin1.FCISolver.max_cycle
+        mf = scf.UHF(gto.M(**molecule, verbose=0))
+        cas_limit = mcscf.CASCI(mf, 2, 2).fcisolver.max_cycle
+        explicit = mcscf.UCASCI(mf, 2, 2).fcisolver.max_cycle + 1
+        for request, limit in (
+            ({**molecule, 'method': 'fci'}, default),
+            ({**cas, 'restricted': True}, cas_limit),
+            ({**cas, 'restricted': False, 'max_cycle': explicit}, explicit),
+            ({**model, 'method': 'fci'}, default),
+            ({**model, 'solver': 'fci'}, default),
+        ):
+            with self.subTest(request=request), tempfile.TemporaryDirectory() as tmpdir:
+                limits.clear()
+                request['outputs'] = ['energy', 'excited_states']
+                with mock.patch.object(direct_spin1.FCISolver, 'kernel', partly_converged):
+                    report = CalculationApplicationService(task_executor=LocalExecutor()).execute_request(
+                        json.dumps(request), work_dir=tmpdir, include_llm_feedback=False,
+                    )
+                self.assertEqual(report['execution_status'], 'unconverged', report['errors'])
+                self.assertEqual(limits, [limit, 2 * limit])
+                self.assertEqual([error['code'] for error in report['errors']], ['solver_unconverged'])
+                results = report['structured_results']
+                self.assertEqual(results['fci_solver_settings']['max_cycle'], 2 * limit)
+                if 'model_hamiltonian' in request:
+                    self.assertEqual(results['correlation_reference'], 'uhf')
+                    self.assertFalse(results['reference_status']['affects_task_status'])
 
     def test_ccsd_retry_increases_the_solver_limit_and_preserves_failure_stage(self):
         from pyscf.cc import ccsd

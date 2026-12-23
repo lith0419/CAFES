@@ -451,6 +451,10 @@ def run_cas_method(
         mc.canonicalization = False
     if normalized_solver == 'fci' and method_name == 'casscf' and requested_nroots > 1:
         mc = mcscf.state_average_(mc, state_average_weights)
+    if normalized_solver == 'fci' and method_name == 'casci':
+        # CASCI delegates the iteration limit to its CI solver. Preserve its
+        # native budget on the first attempt, then honor a larger retry limit.
+        mc.fcisolver.max_cycle = max(mc.fcisolver.max_cycle, max_cycle)
     if hasattr(mc, 'max_cycle_macro'):
         mc.max_cycle_macro = max_cycle
     if hasattr(mc, 'max_cycle'):
@@ -946,6 +950,10 @@ def run_cas_method(
     else:
         kernel_energy = kernel_result
 
+    converged = solver_converged(mc)
+    if method_name == 'casci':
+        # UCASCI can leave the convergence flags on the inner solver only.
+        converged = converged and solver_converged(mc.fcisolver)
     state_energies = _state_energies_from_cas(mc, kernel_energy, requested_nroots)
     energy = state_energies[0]
     excitation_energies = [float(value - energy) for value in state_energies]
@@ -978,7 +986,7 @@ def run_cas_method(
     result = {
         'energy': float(energy),
         'density_fitting': cas_density_fitting,
-        'converged': solver_converged(mc),
+        'converged': converged,
         'reference': effective_reference,
         'spin_adapted': not unrestricted,
         'ncas': int(active_space.ncas),
@@ -1018,6 +1026,11 @@ def run_cas_method(
         ),
         'solver': 'fci',
     }
+    if method_name == 'casci':
+        result['fci_solver_settings'] = {
+            'max_cycle': int(mc.fcisolver.max_cycle),
+            'conv_tol': float(mc.fcisolver.conv_tol),
+        }
     if not unrestricted and result['converged'] and result['spin_state']['status'] == 'unavailable':
         # A restricted CAS calculation requires a verifiable spin before its
         # energy or orbitals can be used as a reference for another step.
