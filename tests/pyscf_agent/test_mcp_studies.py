@@ -100,21 +100,17 @@ class MCPStudyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.executor.submit_count, 2)
 
     @with_client
-    async def test_retry_requires_current_revision_and_approval_of_this_preview(self):
+    async def test_retry_requires_approval_of_this_preview(self):
         from tests.computational_study_agent.test_retry_collection import plan_for_service
 
         plan = plan_for_service(2)
         self.service.run_study(plan, work_dir=str(self.root))
-        context = await self.call('get_retry_context', study_id=plan.study_id)
         path = self.root / plan.study_id / 'study-plan.json'
         saved = json.loads(path.read_text())
         saved['resource_policy']['determinant_review_threshold'] = 1
         path.write_text(json.dumps(saved))
         selection = {'case_ids': ['case-0001'], 'case_overrides': {'case-0001': {'runtime.max_cycle': 100}}}
-        stale = await self.client.call_tool('prepare_retry', {**context, **selection})
-        self.assertTrue(stale.is_error)
-        context = await self.call('get_retry_context', study_id=plan.study_id)
-        preview = await self.call('prepare_retry', **context, **selection)
+        preview = await self.call('prepare_retry', study_id=plan.study_id, **selection)
         self.assertTrue(preview['cost_estimate']['approval_required'])
         self.assertEqual(preview['execution_case_ids'], selection['case_ids'])
         args = {'study_id': plan.study_id, 'action_id': preview['action_id']}

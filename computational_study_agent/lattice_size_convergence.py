@@ -220,10 +220,11 @@ def validate_plan_contract(plan: Any) -> None:
         if (u, v, seed, lx, ly) in observed:
             raise ValueError('Duplicate lattice-size convergence model, seed and k-mesh')
         observed.add((u, v, seed, lx, ly))
-        solver, options = solver_contract(case.request.get('solver'))
+        inputs = case.inputs
+        solver, options = solver_contract(inputs.get('solver'))
         if solver.lower() != SOLVER_ID or options.get('reference_density_guess') != seed or options.get('kmesh') != [lx, ly]:
             raise ValueError('A lattice-size convergence case must use KUHF with the reported seed and k-mesh')
-        model_input = case.request.get('model_hamiltonian')
+        model_input = inputs.get('model_hamiltonian')
         model = model_input.get('spec') if isinstance(model_input, dict) and not model_input.get('input_file') else None
         if not isinstance(model, dict) or _uniform_model_point(model) != {'U': u, 'V': v}:
             raise ValueError('A lattice-size convergence case must use an inline model with the reported U and V')

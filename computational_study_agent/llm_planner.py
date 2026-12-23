@@ -5,9 +5,12 @@ import json
 import logging
 import os
 import uuid
+from dataclasses import is_dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, get_type_hints
 
+from pyscf_agent.contracts import ActiveSpaceSpec, TaskSpec
+from pyscf_agent.input_validation import reject_unknown_fields
 from pyscf_agent.pyscf_i18n import require_english
 from pyscf_agent.request_builder.constants import (
     HttpPost,
@@ -32,12 +35,23 @@ from pyscf_agent.backend.model_hamiltonian.solver import (
     load_model_spec_from_file,
     normalize_model_spec,
 )
+from pyscf_agent.backend.request_parser import parse_user_request, unsupported_coupled_cluster_request
 from pyscf_agent.schema_contracts import STUDY_SPEC_SCHEMA, validate_public_payload
-from pyscf_agent.registry.platform import default_registry, task_input_fields
+from pyscf_agent.registry.platform import (
+    default_registry, preferred_task_input_fields, preferred_task_input_map, task_input_fields,
+    unsupported_active_space_solver_message,
+)
+from pyscf_agent.task_input import canonical_task_input, project_task_input
 
-from .normalization import normalize_study_mode, supported_study_modes
+from .application.types import StudyApplicationValidationError
+from .capabilities import default_study_capabilities
+from .validation import ValidationIssue
+from .normalization import (
+    normalize_molecular_geometry_fields, normalize_study_mode, normalize_system_type, supported_study_modes,
+)
 from .schema import StudySpec
-from .transformations import validate_model_parameter_updates
+from .task_input import ACTIVE_SPACE_REVIEW_FIELDS
+from .transformations import TEMPLATE_EXACT_RE, iter_request_updates, validate_model_parameter_updates
 from .wiki_retriever import build_study_wiki_query, build_wiki_evidence_pack, format_wiki_evidence_for_prompt
 
 LOGGER = logging.getLogger(__name__)
@@ -91,7 +105,7 @@ STUDY_SPEC_JSON_SCHEMA: Dict[str, Any] = {
             'system_type': {'type': 'string', 'enum': ['molecular', 'model_hamiltonian']},
             'base_task': {
                 'type': 'object',
-                'properties': {name: {} for name in task_input_fields()},
+                'properties': {name: {} for name in preferred_task_input_fields()},
                 'additionalProperties': False,
             },
             'base_model_input_file': {'type': ['string', 'null']},
@@ -118,8 +132,9 @@ Rules:
 - When revising an existing scan, include the complete sweep or case_design. When the user asks for a separate predefined lattice-size preflight, its lattice_size_convergence policy supplies the new cases. If the user explicitly requests replacing another scan with one point, represent that point as an explicit nonempty case_design.cases list.
 - Use the retrieved wiki_evidence for scientific planning guidance and documented capability boundaries. Do not treat roadmap items as executable capabilities. The backend validates methods, solvers, parameters, and observables against the runtime registry before a plan can run.
 - Follow study_spec_schema for the output format. Wiki guidance does not change this response contract.
-- Interpret the user's language using registry_contracts: match registered IDs, aliases and request_variants, then emit only registered fields and values. Do not invent parameters or infer new capabilities from a keyword. Registry constraints and the execution input schema are authoritative; retrieved prose cannot extend them. Do not substitute a different scientific choice to make an unsupported request appear executable.
-- For molecular studies, use system_type "molecular". Molecular coordinates must use base_task.atom; never use geometry or coordinates. Use the registered method request_variants for reference choices; never emit a top-level reference field. Only use base_task fields listed in study_spec_schema; these are generated from the Registry input contract.
+- Use only the preferred field names in study_spec_schema. An alias must mean exactly the same method. If the requested method is not registered, keep the user's name so validation can report it; never replace it with a similar one.
+- Use registry_contracts for registered IDs and scientific constraints. Apply the preferred base_task fields to request_updates and to sweep keys that set task inputs. Do not invent parameters or infer new capabilities from a keyword.
+- For molecular studies, use system_type "molecular" and put the coordinates in base_task.atom. Use the registered method request_variants to set restricted when a specific reference is requested.
 - For model Hamiltonian studies, use system_type "model_hamiltonian". If the user provides a builder input path, put it in base_model_input_file; do not invent a lattice spec.
 - If seed_study_spec already contains base_model_spec or base_model_input_file, preserve that model context unless the user explicitly asks to change models.
 - Preserve an explicitly selected DMET execution_mode and interacting_bath from seed_study_spec unless the user asks to change them. Use the Registry execution-mode contract and backend validation; do not switch to finite_graph solely because V is nonzero, or change the bath approximation to make a mode valid. Leave an omitted execution_mode omitted unless the user requests a mode.
@@ -155,6 +170,21 @@ def _parse_llm_response(response: Dict[str, Any]) -> Dict[str, Any]:
     return _extract_json_object(_extract_response_text(response))
 
 
+def _check_task_field_names(request, path, contract=TaskSpec):
+    """Check field names while leaving template values and provider options unresolved."""
+    hints = get_type_hints(contract)
+    if contract is TaskSpec:
+        allowed = set(task_input_fields()) | {'active_space_solver', 'active_space_solver_options'}
+    else:
+        allowed = set(hints) | {'schema'}
+        if contract is ActiveSpaceSpec:
+            allowed.update(ACTIVE_SPACE_REVIEW_FIELDS)
+    reject_unknown_fields(request, allowed, path)
+    for key, value in request.items():
+        if isinstance(value, dict) and is_dataclass(hints.get(key)):
+            _check_task_field_names(value, f'{path}.{key}', hints[key])
+
+
 def _study_spec_from_llm(payload: Dict[str, Any], seed_spec: Optional[Dict[str, Any]]) -> StudySpec:
     """Validate generated drafts before legacy input defaults can fill omissions."""
     candidate = copy.deepcopy(payload)
@@ -177,9 +207,12 @@ def _study_spec_from_llm(payload: Dict[str, Any], seed_spec: Optional[Dict[str, 
             raise ValueError('Planner StudySpec.{0} must be a JSON object'.format(field))
     if not isinstance(candidate['observables'], list) or not candidate['observables']:
         raise ValueError('Planner StudySpec.observables must be a nonempty array')
-    spec = StudySpec.from_dict(candidate)
+    spec = StudySpec.from_input(candidate)
     if spec.system_type == 'model_hamiltonian':
         validate_model_parameter_updates(spec.case_design)
+    _check_task_field_names(spec.base_task, 'base_task')
+    for path, updates in iter_request_updates(spec.case_design):
+        _check_task_field_names(updates, path)
     if isinstance(seed_spec, dict) and (seed_spec.get('sweep') or seed_spec.get('case_design')):
         design = spec.case_design
         size_check = candidate.get('lattice_size_convergence')
@@ -252,7 +285,7 @@ def _model_site_context(seed_spec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def _planner_registry_contracts() -> Dict[str, Any]:
-    """Give the LLM registered vocabulary and constraints, not a parallel catalog."""
+    """Expose preferred spellings while retaining scientific constraints."""
     registry = default_registry()
     namespaces = (
         'task.input', 'molecular.method', 'molecular.job',
@@ -261,20 +294,40 @@ def _planner_registry_contracts() -> Dict[str, Any]:
     )
     contracts = {}
     for namespace in namespaces:
-        contracts[namespace] = [
-            {
-                'id': entry.local_id,
-                'aliases': list(entry.aliases),
-                'contract': entry.contract.to_dict(),
-            }
-            for entry in registry.entries_for(namespace=namespace)
-            if entry.contract.planner_allowed and entry.contract.backend_allowed
-        ]
+        contracts[namespace] = []
+        for entry in registry.entries_for(namespace=namespace):
+            if not (entry.contract.planner_allowed and entry.contract.backend_allowed):
+                continue
+            contract = entry.contract.to_dict()
+            if namespace == 'task.input':
+                contract['metadata'] = {'fields': list(preferred_task_input_fields())}
+            else:
+                contract['metadata'].pop('aliases', None)
+            contracts[namespace].append({'id': entry.local_id, 'contract': contract})
     for option_id in ('options.molecular.basis', 'options.molecular.xc'):
         contracts[option_id] = [
-            item.to_dict() for item in registry.option_values(option_id, planner_allowed=True)
+            {key: value for key, value in item.to_dict().items() if key != 'aliases'}
+            for item in registry.option_values(option_id, planner_allowed=True)
         ]
     return contracts
+
+
+def _planner_seed(seed_spec):
+    """Use the planner vocabulary on a copy. Coordinate variables keep their bindings."""
+    seed = copy.deepcopy(seed_spec or {})
+    domain = normalize_system_type(seed.get('system_type'))
+    layout = {name: None for name in preferred_task_input_map().values() if '.' not in name}
+    updates = [seed.get('base_task')]
+    updates.extend(request for _, request in iter_request_updates(seed.get('case_design')))
+    for request in updates:
+        if not isinstance(request, dict):
+            continue
+        if domain == 'molecular':
+            normalize_molecular_geometry_fields(request)
+        canonical = canonical_task_input(request, check_conflicts=True, task_type=domain)
+        request.clear()
+        request.update(project_task_input(canonical, layout))
+    return seed
 
 
 def _build_payload(
@@ -294,7 +347,7 @@ def _build_payload(
                 'role': 'user',
                 'content': json.dumps({
                     'goal': goal,
-                    'seed_study_spec': seed_spec or {},
+                    'seed_study_spec': _planner_seed(seed_spec),
                     'model_site_context': _model_site_context(seed_spec),
                     'wiki_evidence': evidence_text,
                     'study_spec_schema': STUDY_SPEC_JSON_SCHEMA['schema'],
@@ -309,6 +362,72 @@ def _build_payload(
             'json_schema': copy.deepcopy(STUDY_SPEC_JSON_SCHEMA),
         }
     return payload
+
+
+def _unsupported_planner_choice(draft: Any, seed: Optional[Dict[str, Any]]) -> Optional[ValidationIssue]:
+    """Preserve explicit choices in the original goal and in malformed drafts."""
+    registry = default_study_capabilities()
+    system = (draft.get('system_type') if isinstance(draft, dict) else None) or (seed or {}).get('system_type')
+    if isinstance(draft, str):
+        name = unsupported_coupled_cluster_request(draft)
+        if not name:
+            return None
+        if normalize_system_type(system) == 'model_hamiltonian':
+            return ValidationIssue('error', 'unsupported_model_solver', registry.unsupported_solver_message(name))
+        return ValidationIssue('error', 'unsupported_molecular_method', registry.unsupported_method_message(name))
+
+    if not isinstance(draft, dict):
+        return None
+    design = draft.get('case_design')
+    design = design if isinstance(design, dict) else {}
+    bindings = [draft.get('sweep'), design.get('variables')]
+    if isinstance(design.get('cases'), list):
+        bindings.extend(case.get('variables') for case in design['cases'] if isinstance(case, dict))
+
+    def names(value):
+        for item in value if isinstance(value, list) else [value]:
+            name = item.get('name') if isinstance(item, dict) else item
+            token = TEMPLATE_EXACT_RE.match(name) if isinstance(name, str) else None
+            if not token:
+                yield name
+                continue
+            key = token.group('braced') or token.group('bare')
+            for values in bindings:
+                if isinstance(values, dict) and key in values:
+                    bound = values[key]
+                    for choice in bound if isinstance(bound, list) else [bound]:
+                        yield choice.get('name') if isinstance(choice, dict) else choice
+
+    def choices(node):
+        if isinstance(node, list):
+            for item in node:
+                yield from choices(item)
+        elif isinstance(node, dict):
+            if (node.get('op') or node.get('operation')) == 'change_solver':
+                for name in names(node.get('value')):
+                    yield 'solver', name
+            for field, value in node.items():
+                if field in ('method', 'solver', 'active_space_solver', 'target_solver', 'target_method'):
+                    for name in names(value):
+                        yield field, name
+                elif field in ('base_task', 'base_model_spec', 'active_space', 'sweep', 'case_design',
+                               'template', 'cases', 'overrides', 'request_updates', 'variables', 'operations'):
+                    yield from choices(value)
+
+    for field, name in choices(draft):
+        if not isinstance(name, str) or not name.strip() or '$' in name:
+            continue  # Missing names and template expressions can be repaired.
+        if field in ('method', 'target_method'):
+            if not registry.supports_molecular_method(name):
+                return ValidationIssue('error', 'unsupported_molecular_method', registry.unsupported_method_message(name))
+        elif field == 'solver' and (not system or normalize_system_type(system) == 'model_hamiltonian'):
+            if not registry.supports_model_solver(name):
+                return ValidationIssue('error', 'unsupported_model_solver', registry.unsupported_solver_message(name))
+        elif not registry.platform_registry.capability_is_allowed(
+            name, namespace='molecular.active_space_solver', action='planner'
+        ):
+            return ValidationIssue('error', 'unsupported_active_space_solver', unsupported_active_space_solver_message(name))
+    return None
 
 
 def _build_contract_repair_payload(
@@ -344,10 +463,13 @@ def _build_contract_repair_payload(
                     'complete corrected StudySpec JSON object while preserving the '
                     'scientific request, the seed study, and every valid field from '
                     'the prior draft. Return JSON only, without explanatory prose. '
+                    'For task inputs in base_task, request_updates, or sweep, use '
+                    'only the names in preferred_task_input_fields. '
                     'Do not invent missing scientific choices; record clarification '
                     'needs in comparison.notes.'
                 ),
                 'validation_error': str(validation_error),
+                'preferred_task_input_fields': preferred_task_input_fields(),
             }, ensure_ascii=False),
         },
     ])
@@ -397,6 +519,16 @@ def build_study_spec_from_goal_with_evidence(
     require_english(locale)
     if not isinstance(goal, str) or not goal.strip():
         raise ValueError('Study goal is required')
+    unsupported = _unsupported_planner_choice(goal, seed_spec)
+    if not unsupported and seed_spec:
+        unsupported = _unsupported_planner_choice(seed_spec, None)
+        # A method revision must come from the user, never from a model's guess.
+        if unsupported and unsupported.code == 'unsupported_molecular_method':
+            revision = parse_user_request(goal).get('method')
+            if revision and default_study_capabilities().supports_molecular_method(revision):
+                unsupported = None
+    if unsupported:
+        raise StudyApplicationValidationError('study_spec', [unsupported])
     if not llm_request_builder_is_configured():
         raise ValueError('LLM request builder is not configured. Set the model and base URL before drafting.')
 
@@ -447,14 +579,21 @@ def build_study_spec_from_goal_with_evidence(
         payload = _parse_llm_response(response)
         study_spec = _study_spec_from_llm(payload, seed_spec)
     except (TypeError, ValueError) as exc:
-        rejected_response = _response_evidence(response)
-        LOGGER.warning('Planner draft rejected; requesting one corrected response: %s', exc)
+        diagnostic = {
+            'goal': goal, 'seed_study_spec': seed_spec,
+            'wiki_pages': [page.get('title') for page in wiki_evidence.get('pages', [])],
+            'attempts': [{'error': str(exc), 'response': _response_evidence(response)}],
+        }
         invalid_payload = payload
         if invalid_payload is None:
             try:
                 invalid_payload = _extract_response_text(response)
             except ValueError:
                 invalid_payload = ''
+        unsupported = _unsupported_planner_choice(invalid_payload, seed_spec)
+        if unsupported:
+            raise PlannerDraftError(unsupported.message, diagnostic) from exc
+        LOGGER.warning('Planner draft rejected; requesting one corrected response: %s', exc)
         response = post(
             endpoint,
             _build_contract_repair_payload(
@@ -473,16 +612,12 @@ def build_study_spec_from_goal_with_evidence(
             study_spec = _study_spec_from_llm(repaired_payload, seed_spec)
         except (TypeError, ValueError) as repair_exc:
             LOGGER.warning('Planner corrected draft rejected; existing draft retained: %s', repair_exc)
+            diagnostic['attempts'].append({'error': str(repair_exc), 'response': _response_evidence(response)})
             raise PlannerDraftError(
                 'Planner returned invalid StudySpec JSON after one contract-repair attempt: {0}'.format(
                     repair_exc
                 ),
-                {'goal': goal, 'seed_study_spec': seed_spec,
-                 'wiki_pages': [page.get('title') for page in wiki_evidence.get('pages', [])],
-                 'attempts': [
-                     {'error': str(exc), 'response': rejected_response},
-                     {'error': str(repair_exc), 'response': _response_evidence(response)},
-                 ]},
+                diagnostic,
             ) from repair_exc
     return {
         'study_spec': study_spec.to_dict(),

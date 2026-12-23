@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List
 
+from .task_input import BLOCK2_ALIASES, FCI_ALIASES
+
 BLOCK2_PRESETS = {
     'screening': {
         'bond_dimensions': [100] * 4 + [200] * 4,
@@ -151,6 +153,9 @@ def build_active_space_families(
                 'molecular.active_space_solver',
                 required_provider_ids=('provider.pyscf',),
                 metadata={
+                    'aliases': list(FCI_ALIASES),
+                    'post_cas': ['sc_nevpt2'],
+                    'adaptive_routing': {'default_for': 'standard'},
                     'compatible_methods': ['casci', 'casscf'],
                 },
             ),
@@ -160,7 +165,15 @@ def build_active_space_families(
                 'molecular.active_space_solver',
                 required_provider_ids=('provider.block2',),
                 metadata={
-                    'aliases': ['block2', 'block2-dmrg', 'dmrg'],
+                    'aliases': list(BLOCK2_ALIASES),
+                    'short_label': 'block2 DMRG',
+                    'adaptive_routing': {
+                        'default_for': 'large',
+                        'method': 'casscf',
+                        'options_field': 'block2_dmrg_options',
+                        'defaults': {'preset': 'balanced', 'save_mps': True},
+                        'outputs': ['entanglement_diagnostics', 'symmetry_analysis'],
+                    },
                     'compatible_methods': ['casci', 'casscf'],
                     'optional_dependency': 'block2',
                     'presets': BLOCK2_PRESETS,

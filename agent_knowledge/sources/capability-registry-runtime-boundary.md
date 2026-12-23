@@ -147,11 +147,27 @@ upstream public workflow owns their shared mutable state.
   `study_mode=static` and require an explicit solver in the task contract;
   optional `grid_refinement` adapts parameter sampling. Their correlation
   diagnostics are outputs rather than a molecular initial-scan stage.
+- Register task spellings in `registry/defaults/task_input.py`. The planner
+  advertises one preferred field per input. The backend expands each input
+  layer before merging it and resolving defaults. Method and solver names
+  must resolve within their capability namespace. Keep unknown names for
+  validation and show the available choices before asking for a revision.
+  A plan may record `input_resolutions` for preview. These records never
+  participate in case or Study checkpoint identity.
+- A case or retry that supplies a new active space replaces the entire
+  selection. Only an approval-only update applies to the existing selection.
+  A different selection always requires its own approval, even when the
+  orbital and electron counts have not changed.
+- Molecular density fitting is optional. An explicit switch takes precedence
+  over a shorthand auxiliary basis. Periodic GW, GW+DMFT and libDMET2 DMET
+  require GDF. An omitted periodic fitting method takes the solver's required
+  value. Validate any explicit alternative against the provider contract.
 - Method aliases must preserve scientific meaning. Reference labels such as
   `RHF` and `UHF` normalize to method `hf` plus a restricted/unrestricted
   reference constraint. Broad words such as `coupled cluster`, `band`, and
-  `bands` do not imply a specific registered method or solver. Conventional
-  unambiguous spellings such as `CCSDT` may normalize at the input boundary.
+  `bands` do not imply a specific registered method or solver. `CCSD(T)` and
+  `CCSD-T` refer to the perturbative triples correction (`ccsd_t`). Reject
+  `CCSDT`, which requires full triples, and ambiguous `CCSD triples` requests.
 - Every artifact reference must carry `kind`, `path`, `size_bytes`,
   `mime_type`, and `description`. Dynamic per-observable artifacts use the
   registered `observable-*` pattern. Do not repeatedly read large artifacts to

@@ -285,13 +285,10 @@ def select_donor(target, available, branch, *, direction='nearest', policy=None)
             or candidate.get('family') != identity['family']
             or candidate.get('point_id') == identity['point_id']
             or not artifact.get('path')
-            or not artifact.get('sha256')
         ):
             continue
         try:
-            normalize_density_source(
-                {'path': artifact['path'], 'sha256': artifact['sha256']}
-            )
+            normalize_density_source({'path': artifact['path']})
         except ValueError:
             continue
         delta = {

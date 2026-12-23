@@ -6,9 +6,27 @@ from typing import Any, Dict, Optional
 from pyscf_agent.backend.correlation.cas_execution import normalize_total_spin_options
 from pyscf_agent.input_validation import finite_float_list, integer
 from pyscf_agent.providers.block2.config import normalized_block2_provider_options
+from pyscf_agent.registry.platform import unsupported_active_space_solver_message
+from pyscf_agent.registry.solvers import solver_policy
+
+from ..normalization import project_task_input
 
 
 CAS_METHODS = ('casci', 'casscf')
+
+
+def routed_request(inputs: Dict[str, Any], original: Dict[str, Any], *, recovery: bool = False) -> Dict[str, Any]:
+    """Serialize a routed molecule using the existing adaptive plan's public field layout."""
+    sections = ('active_space', 'analysis', 'post_cas', 'solver')
+    if recovery:
+        sections += ('runtime',)
+    layout = {key: inputs[key] for key in sections if key in inputs}
+    method = inputs['method']
+    layout['method'] = method['name']
+    for field in ('xc', 'restricted'):
+        if field in method:
+            layout[field] = method[field]
+    return project_task_input(inputs, original, layout)
 
 
 def request_method_name(request: Dict[str, Any]) -> str:
@@ -17,10 +35,14 @@ def request_method_name(request: Dict[str, Any]) -> str:
 
 
 def normalize_active_space_solver_name(value: Any) -> Optional[str]:
-    normalized = str(value or '').strip().lower().replace('-', '_')
-    if normalized in ('block2', 'dmrg'):
-        normalized = 'block2_dmrg'
-    return normalized if normalized in ('fci', 'block2_dmrg') else None
+    policy = solver_policy(value)
+    return policy.name if policy else None
+
+
+def _solver_options(value: Any, field: str) -> Dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f'{field} must be an object.')
+    return copy.deepcopy(value)
 
 
 def validate_adaptive_solver(request: Dict[str, Any]) -> None:
@@ -37,14 +59,13 @@ def validate_adaptive_solver(request: Dict[str, Any]) -> None:
             continue
         if options is not None and not isinstance(options, dict):
             raise ValueError('Adaptive molecular solver options must be an object.')
-        normalized = normalize_active_space_solver_name('fci' if name is None else name)
-        if not normalized:
-            raise ValueError('Unsupported adaptive molecular solver: {0}'.format(name))
-        if normalized == 'block2_dmrg':
+        policy = solver_policy('fci' if name is None else name)
+        if not policy:
+            raise ValueError(unsupported_active_space_solver_message(name))
+        if policy.uses_block2:
             normalized_block2_provider_options(options, include_defaults=False)
         elif options:
-            system = request.get('system')
-            spin = request.get('spin', system.get('spin', 0) if isinstance(system, dict) else 0)
+            spin = request.get('system', {}).get('spin', 0)
             normalize_total_spin_options(options, integer(spin, 'spin'))
             nroots = integer(options.get('nroots', 1), 'solver.options.nroots')
             if nroots < 1:
@@ -64,12 +85,14 @@ def active_space_solver_contract_from_request(
     if not isinstance(request, dict):
         return None, {}
     method = request_method_name(request)
+    configured_options = _solver_options(
+        request.get('active_space_solver_options', {}), 'active_space_solver_options',
+    )
     solver = request.get('solver')
     solver_options: Dict[str, Any] = {}
     if isinstance(solver, dict):
         solver_name = normalize_active_space_solver_name(solver.get('name'))
-        if isinstance(solver.get('options'), dict):
-            solver_options = copy.deepcopy(solver['options'])
+        solver_options = _solver_options(solver.get('options', {}), 'solver.options')
         if not solver.get('name') and solver_options:
             solver_name = 'fci'
     else:
@@ -79,17 +102,15 @@ def active_space_solver_contract_from_request(
 
     configured = normalize_active_space_solver_name(request.get('active_space_solver'))
     if configured:
-        options = request.get('active_space_solver_options')
-        return configured, copy.deepcopy(options) if isinstance(options, dict) else {}
+        return configured, configured_options
 
     active_space = request.get('active_space')
     active_space = active_space if isinstance(active_space, dict) else {}
     target_solver = normalize_active_space_solver_name(active_space.get('target_solver'))
-    target_options = active_space.get('target_solver_options')
     if target_solver:
         return (
             target_solver,
-            copy.deepcopy(target_options) if isinstance(target_options, dict) else {},
+            _solver_options(active_space.get('target_solver_options', {}), 'active_space.target_solver_options'),
         )
     return None, {}
 
@@ -252,7 +273,8 @@ def apply_strong_post_cas_correction(request: Dict[str, Any], correction: Option
         sc_nevpt2 = {}
         post_cas['sc_nevpt2'] = sc_nevpt2
     solver, _ = active_space_solver_contract_from_request(request)
-    if solver == 'block2_dmrg':
+    policy = solver_policy(solver or 'fci')
+    if policy and not policy.supports_sc_nevpt2:
         sc_nevpt2['enabled'] = False
     elif correction is None:
         sc_nevpt2.setdefault('enabled', False)
@@ -272,5 +294,6 @@ __all__ = [
     'active_space_solver_contract_from_request',
     'normalize_active_space_solver_name',
     'request_method_name',
+    'routed_request',
     'structured_results_from_case_report',
 ]

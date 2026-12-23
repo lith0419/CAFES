@@ -47,15 +47,15 @@ class TotalSpinOptionTests(unittest.TestCase):
                 result = cas_spin_state(mc, ncas=2, nelecas=2, spin_2s=0, spin_penalty=None, unrestricted=False)
             self.assertEqual(result['status'], 'unavailable')
 
-    def test_normalizes_reachable_targets(self):
+    def test_total_spin_reachability_and_penalty_shift(self):
         self.assertIsNone(normalize_total_spin_options({}, 0))
-        self.assertEqual(normalize_total_spin_options({'total_spin': 0}, 0)['spin_square'], 0.0)
+        singlet = normalize_total_spin_options({'total_spin': 0}, 0)
+        self.assertEqual(singlet['spin_square'], 0.0)
+        self.assertEqual(singlet['shift'], 0.2)
         self.assertEqual(normalize_total_spin_options({'total_spin': 1}, 0)['spin_square'], 2.0)
         self.assertEqual(normalize_total_spin_options({'total_spin': 1.5}, 1)['spin_square'], 3.75)
-        self.assertEqual(normalize_total_spin_options({'total_spin': 0}, 0)['shift'], 0.2)
         self.assertEqual(normalize_total_spin_options({'total_spin': 0, 'spin_penalty_shift': 0.5}, 0)['shift'], 0.5)
 
-    def test_rejects_unreachable_or_malformed_targets(self):
         for options, spin_2s in (
             ({'total_spin': 0.5}, 0),   # half-integer S with an even electron count
             ({'total_spin': 0}, 2),     # S below |M_s|
@@ -97,9 +97,9 @@ class CasSpinStateTests(unittest.TestCase):
         return run_cas_method(self.mf, self.mol, method, ActiveSpaceSpec(ncas=6, nelecas=8), 100,
                               solver_options=options)
 
-    def test_unconstrained_root_reports_spin_mismatch(self):
-        result = self.run_cas()
-        state = result['spin_state']
+    def test_total_spin_target_selects_singlet_above_unconstrained_triplet(self):
+        triplet = self.run_cas()
+        state = triplet['spin_state']
         self.assertEqual(state['status'], 'mismatch')
         self.assertEqual(state['target_source'], 'system.spin')
         self.assertEqual(state['target_total_spin'], 0.0)
@@ -107,8 +107,6 @@ class CasSpinStateTests(unittest.TestCase):
         self.assertEqual(state['mismatched_roots'], [0])
         self.assertIsNone(state['spin_penalty'])
 
-    def test_total_spin_target_selects_singlet(self):
-        triplet = self.run_cas()
         for method in ('casci', 'casscf'):
             with self.subTest(method=method):
                 result = self.run_cas(method, total_spin=0)
@@ -164,10 +162,8 @@ class PublicWorkflowSpinTests(unittest.TestCase):
 
 
 class RuntimeIntegrityTests(unittest.TestCase):
-    def test_unmodified_pyscf_has_no_replacements(self):
-        self.assertEqual(pyscf_entry_point_replacements(), [])
-
     def test_wrapped_casscf_is_refused(self):
+        self.assertEqual(pyscf_entry_point_replacements(), [])
         original = mcscf.CASSCF
 
         @functools.wraps(original)

@@ -20,7 +20,7 @@ from pyscf_agent.schema_contracts import validate_public_payload
 
 
 class ScientificBenchmarkTests(unittest.TestCase):
-    def test_manifest_declares_three_supported_domains(self):
+    def test_manifest_declares_domains_and_scaling_tiers(self):
         manifest = benchmark_manifest()
 
         self.assertEqual(manifest['schema'], BENCHMARK_MANIFEST_SCHEMA)
@@ -34,31 +34,11 @@ class ScientificBenchmarkTests(unittest.TestCase):
             for item in manifest['benchmarks']
             if item.get('tier') == 'scaling'
         }
+        self.assertTrue(any(item.get('tier') != 'scaling' for item in list_benchmarks()))
         self.assertEqual(scaling, {
             'block2-hydrogen-chain-scaling',
             'block2-hubbard-ring-scaling',
         })
-
-    def test_n2_reference_benchmark_checks_accuracy_and_path_continuity(self):
-        result = run_benchmark('n2-dissociation-sto3g')
-
-        self.assertEqual(result['status'], 'passed')
-        metrics = result['metrics']
-        self.assertEqual(metrics['row_count'], 37)
-        self.assertEqual(metrics['ccsd_t_overlap_count'], 3)
-        self.assertEqual(metrics['ccsd_overlap_count'], 8)
-        self.assertLess(metrics['ccsd_t_max_error_mHa'], 0.25)
-        self.assertLess(metrics['ccsd_max_error_mHa'], 0.03)
-        self.assertEqual(metrics['path_anomaly_count'], 1)
-        self.assertEqual(metrics['path_review_status'], 'review_required')
-
-    def test_hubbard_dimer_matches_analytic_energy_and_double_occupancy(self):
-        result = run_benchmark('hubbard-dimer-ed')
-
-        self.assertEqual(result['status'], 'passed')
-        self.assertEqual(result['metrics']['point_count'], 4)
-        self.assertLess(result['metrics']['max_energy_abs_error_Ha'], 1e-12)
-        self.assertLess(result['metrics']['max_double_occupancy_abs_error'], 1e-12)
 
     def test_periodic_gamma_baseline_executes_through_public_backend(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -209,23 +189,21 @@ class ScientificBenchmarkTests(unittest.TestCase):
         self.assertEqual(report['passed_count'], 2)
         self.assertEqual(validate_public_payload(report), BENCHMARK_RESULT_SCHEMA)
 
-    def test_default_suite_excludes_opt_in_scaling_benchmarks(self):
-        default_ids = {
-            item['id']
-            for item in list_benchmarks()
-            if item.get('tier') != 'scaling'
-        }
-        scaling_ids = {
-            item['id']
-            for item in list_benchmarks()
-            if item.get('tier') == 'scaling'
-        }
-
-        self.assertTrue(default_ids)
-        self.assertEqual(scaling_ids, {
-            'block2-hydrogen-chain-scaling',
-            'block2-hubbard-ring-scaling',
-        })
+        n2, dimer = report['results']
+        with self.subTest(benchmark='n2-dissociation-sto3g'):
+            metrics = n2['metrics']
+            self.assertEqual(metrics['row_count'], 37)
+            self.assertEqual(metrics['ccsd_t_overlap_count'], 3)
+            self.assertEqual(metrics['ccsd_overlap_count'], 8)
+            self.assertLess(metrics['ccsd_t_max_error_mHa'], 0.25)
+            self.assertLess(metrics['ccsd_max_error_mHa'], 0.03)
+            self.assertEqual(metrics['path_anomaly_count'], 1)
+            self.assertEqual(metrics['path_review_status'], 'review_required')
+        with self.subTest(benchmark='hubbard-dimer-ed'):
+            metrics = dimer['metrics']
+            self.assertEqual(metrics['point_count'], 4)
+            self.assertLess(metrics['max_energy_abs_error_Ha'], 1e-12)
+            self.assertLess(metrics['max_double_occupancy_abs_error'], 1e-12)
 
 
 if __name__ == '__main__':

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from ...input_validation import boolean, finite_float, finite_float_list, integer, integer_list
+from ...model_input import default_model_solver, normalize_model_representation
 from ...registry import default_registry
 from ...registry.platform import SUPPORTED_MODEL_HAMILTONIANS, SUPPORTED_MODEL_SOLVERS
 
@@ -300,7 +301,7 @@ def normalize_model_spec(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
     spec.setdefault('model', 'hubbard')
     representation = normalize_model_representation(spec.get('representation'))
     spec['representation'] = representation
-    spec.setdefault('solver', 'tight_binding' if representation == 'bloch' else 'fci')
+    spec.setdefault('solver', default_model_solver(representation))
     spec.setdefault('energy_unit', 'a.u.')
     if 'nelec' in spec and isinstance(spec['nelec'], tuple):
         spec['nelec'] = list(spec['nelec'])
@@ -329,20 +330,6 @@ def normalize_model_spec(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
             _with_defaults(reciprocal_space, 'path', {'mode': 'automatic', 'points_per_segment': 80})
             _with_defaults(reciprocal_space, 'dos', {'points': 401, 'sigma': None})
     return ensure_model_spec_graph(spec)
-
-
-def normalize_model_representation(value: Any) -> str:
-    name = str(value or 'finite_cluster').strip().lower().replace('-', '_').replace(' ', '_')
-    aliases = {
-        'finite': 'finite_cluster',
-        'cluster': 'finite_cluster',
-        'real_space': 'finite_cluster',
-        'periodic_bloch': 'bloch',
-        'bloch_lattice': 'bloch',
-        'k_space': 'bloch',
-        'reciprocal_space': 'bloch',
-    }
-    return aliases.get(name, name)
 
 
 def _dimension_value(value: Any) -> int:
@@ -515,7 +502,13 @@ def _validate_bloch_spec(spec: Dict[str, Any], sites: List[Any], errors: List[st
             )
 
 
-def validate_model_hamiltonian_spec(spec: Dict[str, Any], solver_name: Any = None) -> List[str]:
+# method.restricted selects the HF state behind these solvers' reference and correlation energies.
+_HF_REFERENCE_SOLVERS = ('mp2', 'ccsd', 'ccsd_t', 'fci', 'block2_dmrg')
+
+
+def validate_model_hamiltonian_spec(
+    spec: Dict[str, Any], solver_name: Any = None, *, restricted: Optional[bool] = None,
+) -> List[str]:
     errors: List[str] = []
     if not isinstance(spec, dict):
         return ['Model Hamiltonian spec must be an object']
@@ -523,7 +516,7 @@ def validate_model_hamiltonian_spec(spec: Dict[str, Any], solver_name: Any = Non
     errors.extend(type_model_fields(spec))
     representation = normalize_model_representation(spec.get('representation'))
     solver_name = normalize_solver_name(
-        solver_name or spec.get('solver') or ('tight_binding' if representation == 'bloch' else 'fci')
+        solver_name or spec.get('solver') or default_model_solver(representation)
     )
 
     if spec.get('schema') not in (None, MODEL_HAMILTONIAN_SCHEMA):
@@ -548,6 +541,17 @@ def validate_model_hamiltonian_spec(spec: Dict[str, Any], solver_name: Any = Non
         errors.append('{0} model Hamiltonian solver is {1}: {2}'.format(solver_capability.label, solver_capability.status, detail))
     elif solver_name not in SUPPORTED_MODEL_SOLVERS:
         errors.append('Unsupported Model Hamiltonian solver: {0}'.format(solver_name))
+
+    if restricted is not None:
+        if not isinstance(restricted, bool):
+            errors.append('method.restricted must be a boolean.')
+        elif solver_name not in _HF_REFERENCE_SOLVERS and (restricted or solver_name != 'kuhf'):
+            errors.append(
+                f'Solver {solver_name} does not accept method.restricted={restricted}. ' + (
+                    'Set solver.options.reference instead.' if solver_name == 'dmet'
+                    else 'It has no selectable mean-field reference.'
+                )
+            )
 
     if representation not in MODEL_HAMILTONIAN_REPRESENTATIONS:
         errors.append('Unsupported Model Hamiltonian representation: {0}'.format(representation))
@@ -582,6 +586,8 @@ def validate_model_hamiltonian_spec(spec: Dict[str, Any], solver_name: Any = Non
         else:
             nalpha = _as_int(nelec[0], 'nelec[0]', errors)
             nbeta = _as_int(nelec[1], 'nelec[1]', errors)
+            if restricted and nalpha != nbeta:
+                errors.append('A restricted model reference requires equal alpha and beta electron counts.')
             if nalpha < 0 or nbeta < 0:
                 errors.append('nelec values must be non-negative')
             if sites and max(nalpha, nbeta) > len(sites):
@@ -629,10 +635,10 @@ def validate_model_hamiltonian_spec(spec: Dict[str, Any], solver_name: Any = Non
 
 
 def normalize_solver_name(value: Any) -> str:
-    raw = str(value or 'fci').strip()
-    canonical = default_registry().canonical_capability_id(
-        raw, namespace='model_hamiltonian.solver'
-    )
-    if canonical is not None:
-        return canonical
-    return raw.lower().replace('-', '_').replace(' ', '_')
+    raw = str(value or 'fci')
+    registry = default_registry()
+    for namespace in ('model_hamiltonian.solver', 'embedding.method'):
+        canonical = registry.canonical_capability_id(raw, namespace=namespace)
+        if canonical is not None:
+            return canonical
+    return raw

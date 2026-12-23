@@ -39,9 +39,9 @@ Persist per-fragment membership, embedding dimensions, iteration history, numeri
 
 ## Continuation And Runtime
 
-reference_density_source transfers only a compatible converged mean-field density, with donor Run and checksum provenance; target auxiliary u starts at zero. Preserve the shared compatibility and optional beta-change rules. Keep providers separate in automatic branch comparisons and retain source provenance for explicit density transfer.
+reference_density_source transfers only a compatible converged mean-field density, with donor Run provenance; target auxiliary u starts at zero. Preserve the shared compatibility and optional beta-change rules. Keep providers separate in automatic branch comparisons and retain source provenance for explicit density transfer.
 
-Install the optional user-built cafes-libdmet2 wheel separately on each execution host; CAFES release/offline payloads exclude the upstream runtime. Build it from a CAFES source checkout with python tools/package_libdmet2_namespace.py. import libdmet and import libdmet2 may coexist; serialize numerical execution and isolate scratch directories, using separate workers for concurrency. Source identity is recorded. Native checkpoint files are diagnostic only.
+Install the optional user-built cafes-libdmet2 wheel separately on each execution host; CAFES release/offline payloads exclude the upstream runtime. Build it from a CAFES source checkout with python tools/package_libdmet2_namespace.py. import libdmet and import libdmet2 may coexist; serialize numerical execution and isolate scratch directories, using separate workers for concurrency. The installed version is recorded. Native checkpoint files are diagnostic only.
 
 Reject full checkpoint restart, excited-state DMET and nonzero-spin finite_graph. Periodic ab initio DMET has a separate reviewed IAO+PAO contract; its solver options and approval artifacts do not apply to model tasks. See [[LibDMET2 Periodic DMET Workflow]].
 

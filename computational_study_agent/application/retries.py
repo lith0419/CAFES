@@ -1,4 +1,4 @@
-"""Preview and launch explicit retry actions against one saved Study revision."""
+"""Preview and launch explicit retry actions against one saved Study."""
 
 from __future__ import annotations
 
@@ -6,18 +6,17 @@ import copy
 import uuid
 
 from pyscf_agent.artifacts import default_artifact_repository
-from pyscf_agent.serialization import json_fingerprint
-from ..costing import ensure_plan_cost_estimate, require_plan_cost_approval
+from ..case_runs import is_pending
+from ..costing import approve_plan_cost, check_retry_budget, ensure_plan_cost_estimate, require_plan_cost_approval
 from ..retry import (
     RetryAction,
-    compile_retry,
+    compile_saved_retry,
     preview_contexts,
-    saved_revision,
     validate_execution_guard,
-    case_field_fingerprints,
 )
 from ..schema import StudyPlan
 from ..study_state import read_json, load_checkpoint
+from ..study_store import StudyStore
 from .background import invocation_lock, launch_study
 
 
@@ -51,15 +50,6 @@ def refresh_pending_retry(directory, pending):
         pending.update(retry_action=record, status=record['status'], can_run=record['status'] == 'prepared')
 
 
-def retry_context(self, study_id, *, work_dir=None):
-    directory = self._study_directory(study_id, work_dir)
-    with invocation_lock(directory):
-        return {
-            'study_id': study_id,
-            'base_study_fingerprint': saved_revision(directory),
-        }
-
-
 def prepare_retry(self, payload, *, work_dir=None):
     action = RetryAction.from_dict(payload)
     directory = self._study_directory(action.study_id, work_dir)
@@ -68,22 +58,18 @@ def prepare_retry(self, payload, *, work_dir=None):
 
 
 def _prepare_retry(self, action, directory, *, persist=True):
-    if saved_revision(directory) != action.base_study_fingerprint:
-        raise ValueError(
-            'Study changed since retry selection; refresh and preview again'
-        )
     plan = StudyPlan.from_dict(read_json(directory / 'study-plan.json'))
     if plan.study_id != action.study_id:
         raise ValueError('Retry belongs to a different Study')
     state = load_checkpoint(directory / 'study-state.json', action.study_id)
-    if any((c.get('execution') or {}).get('pending') for c in state['cases'].values()):
+    if any(is_pending(c) for c in state['cases'].values()):
         raise ValueError('Collect pending runs before preparing a retry')
     if any(
         not isinstance(state['cases'].get(i, {}).get('task_report'), dict)
         for i in action.case_ids
     ):
         raise ValueError('Retry requires saved results for each selected case')
-    subset, changes, dependents = compile_retry(plan, action)
+    subset, changes, dependents, _ = compile_saved_retry(plan, action, state, directory)
     subset = self._bind_plan_resources(
         subset, subset.resource_policy.get('resource_profile')
     )
@@ -108,9 +94,7 @@ def _prepare_retry(self, action, directory, *, persist=True):
         'changes': changes,
         'contexts': contexts,
         'cost_estimate': cost,
-        'base_case_fields': case_field_fingerprints(plan),
         'plan': subset.to_dict(),
-        'execution_config_fingerprint': json_fingerprint(self._execution_config or {}),
     }
     if not persist:
         return record
@@ -147,33 +131,16 @@ def _start_retry(self, directory, action_id, lock, *, approve_cost=False, locale
             'status': record['status'],
             'message': 'This retry action has already been submitted.',
         }
-    if (
-        json_fingerprint(self._execution_config or {})
-        != record['execution_config_fingerprint']
-    ):
-        raise ValueError('Execution target changed since retry preview; preview again')
     plan = StudyPlan.from_dict(record['plan'])
     validate_execution_guard(directory, plan, record, record['execution_case_ids'])
+    self._bind_plan_resources(plan, plan.resource_policy.get('resource_profile'))
+    check_retry_budget(record['cost_estimate'], plan.cost_estimate)
     if approve_cost is True:
-        plan.resource_policy['approved'] = True
-        plan.cost_estimate['approved'] = True
-        plan.cost_estimate.setdefault('policy', {})['approved'] = True
-    require_plan_cost_approval(plan)
-    request = {
-        'mode': 'retry',
-        'action_id': action_id,
-        'plan': plan.to_dict(),
-        'retry_guard': {
-            k: copy.deepcopy(record[k])
-            for k in ('action', 'execution_case_ids', 'base_case_fields')
-        },
-        'kwargs': {
-            'locale': locale,
-            'rerun_case_ids': record['execution_case_ids'],
-            'resource_profile': plan.resource_policy.get('resource_profile'),
-        },
-    }
-    record['status'] = 'submitted'
+        approve_plan_cost(plan, require_preview_match=True, stage='retry')
+    else:
+        require_plan_cost_approval(plan)
+    request = retry_invocation_request(record, plan, locale)
+    record.update(status='submitted', plan=request['plan'], cost_estimate=plan.cost_estimate)
     _write(directory, record)
     launcher = self._study_launcher or launch_study
     config = self._execution_config
@@ -198,6 +165,25 @@ def _start_retry(self, directory, action_id, lock, *, approve_cost=False, locale
         record.update(status='launch_failed', error=str(exc))
         _write(directory, record)
         raise
+
+
+def retry_invocation_request(record, plan, locale):
+    """Use the same approved scope and resource profile for every retry worker."""
+    payload = plan.to_dict() if isinstance(plan, StudyPlan) else copy.deepcopy(plan)
+    return {
+        'mode': 'retry',
+        'action_id': record['action_id'],
+        'plan': payload,
+        'retry_guard': {
+            k: copy.deepcopy(record[k])
+            for k in ('action', 'execution_case_ids')
+        },
+        'kwargs': {
+            'locale': locale,
+            'rerun_case_ids': list(record['execution_case_ids']),
+            'resource_profile': payload['resource_policy'].get('resource_profile'),
+        },
+    }
 
 
 def finish_retry(directory, action_id, error=None):
@@ -229,17 +215,11 @@ def cancel_retry(directory, action_id, *, continuation_case_id=None):
 
 
 def _clear_pending_retry(directory, action_id):
-    report_path = directory / (
-        'adaptive-study-report.json'
-        if (directory / 'adaptive-study-report.json').exists()
-        else 'study-report.json'
-    )
-    report = read_json(report_path)
+    store = StudyStore(directory)
+    report = store.load_report(directory.name, allow_legacy_review=True)
     if (report.get('pending_review') or {}).get('action_id') == action_id:
         report.pop('pending_review')
-        default_artifact_repository().write_json(
-            report_path, report, kind=report_path.stem, atomic=True
-        )
+        store.save_report(report)
 
 
 def run_retry_invocation(service, directory, request):

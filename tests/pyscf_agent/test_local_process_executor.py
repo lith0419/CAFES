@@ -125,6 +125,10 @@ class LocalProcessExecutorTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             executor = LocalProcessExecutor(popen_factory=popen_factory)
+            description = executor.describe()
+            self.assertEqual(description['execution_mode'], 'local_process')
+            self.assertTrue(description['supports_cancel'])
+            self.assertEqual(description['location'], 'child_process')
             handle = executor.submit_task(
                 '{"task_type": "molecular"}',
                 channel='web',
@@ -145,43 +149,25 @@ class LocalProcessExecutorTests(unittest.TestCase):
             self.assertNotIn('PYSCF_AGENT_LLM_API_KEY', child)
             self.assertNotIn('OPENAI_API_KEY', child)
 
-    def test_descriptor_advertises_real_cancellation(self):
-        description = LocalProcessExecutor(popen_factory=lambda *args, **kwargs: FakeProcess()).describe()
-
-        self.assertEqual(description['execution_mode'], 'local_process')
-        self.assertTrue(description['supports_cancel'])
-        self.assertEqual(description['location'], 'child_process')
-
-    def test_same_run_id_in_different_directories_cancels_only_selected_worker(self):
-        processes = [FakeProcess(), FakeProcess()]
-        pending = iter(processes)
-        with tempfile.TemporaryDirectory() as tmpdir:
-            executor = LocalProcessExecutor(popen_factory=lambda *_args, **_kwargs: next(pending))
-            first = executor.submit_task({}, work_dir=str(Path(tmpdir) / 'first'), run_id='same-case')
-            second = executor.submit_task({}, work_dir=str(Path(tmpdir) / 'second'), run_id='same-case')
-
-            self.assertEqual(executor.cancel(first.to_dict()).state, JobState.CANCELLED)
-            self.assertTrue(processes[0].terminated)
-            self.assertFalse(processes[1].terminated)
-            # Re-reading a terminal job must not discard the other job's process.
-            self.assertEqual(executor.status(first).state, JobState.CANCELLED)
-            self.assertEqual(executor.status(second).state, JobState.QUEUED)
-            self.assertEqual(executor.cancel(second).state, JobState.CANCELLED)
-            self.assertTrue(processes[1].terminated)
-
-    def test_same_run_id_worker_exit_does_not_change_other_job_status(self):
-        processes = [FakeProcess(), FakeProcess()]
-        pending = iter(processes)
-        with tempfile.TemporaryDirectory() as tmpdir:
-            executor = LocalProcessExecutor(popen_factory=lambda *_args, **_kwargs: next(pending))
-            first = executor.submit_task({}, work_dir=str(Path(tmpdir) / 'first'), run_id='same-case')
-            second = executor.submit_task({}, work_dir=str(Path(tmpdir) / 'second'), run_id='same-case')
-            processes[0].return_code = 1
-
-            self.assertEqual(executor.status(first).state, JobState.FAILED)
-            self.assertEqual(executor.status(second).state, JobState.QUEUED)
-            executor.cancel(second)
-            self.assertTrue(processes[1].terminated)
+    def test_same_run_id_in_different_directories_keeps_worker_states_isolated(self):
+        for outcome in (JobState.CANCELLED, JobState.FAILED):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmpdir:
+                processes = [FakeProcess(), FakeProcess()]
+                pending = iter(processes)
+                executor = LocalProcessExecutor(popen_factory=lambda *_args, **_kwargs: next(pending))
+                first = executor.submit_task({}, work_dir=str(Path(tmpdir) / 'first'), run_id='same-case')
+                second = executor.submit_task({}, work_dir=str(Path(tmpdir) / 'second'), run_id='same-case')
+                if outcome == JobState.CANCELLED:
+                    self.assertEqual(executor.cancel(first.to_dict()).state, outcome)
+                    self.assertTrue(processes[0].terminated)
+                else:
+                    processes[0].return_code = 1
+                # Re-reading a terminal job must not discard the other job's process.
+                self.assertEqual(executor.status(first).state, outcome)
+                self.assertFalse(processes[1].terminated)
+                self.assertEqual(executor.status(second).state, JobState.QUEUED)
+                self.assertEqual(executor.cancel(second).state, JobState.CANCELLED)
+                self.assertTrue(processes[1].terminated)
 
 
 class LocalProcessLifecycleTests(unittest.TestCase):

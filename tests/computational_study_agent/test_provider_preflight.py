@@ -11,6 +11,7 @@ from computational_study_agent.planner import build_study_plan
 from computational_study_agent.provider_preflight import (
     required_providers, runs_locally, unavailable_provider_issues,
 )
+from pyscf_agent.executors import LocalExecutor, LocalProcessExecutor
 from tests.pyscf_agent.test_libdmet2_model_routing import model_request
 
 
@@ -48,6 +49,14 @@ class ProviderPreflightTests(unittest.TestCase):
                 self.assertEqual(len(required[expected]['case_ids']), 2)
                 self.assertEqual(required[expected]['task_types'], {'model_hamiltonian'})
 
+    def test_preflight_only_reuses_a_matching_in_memory_compilation(self):
+        plan = StudyApplicationService().prepare_plan(study_spec('libdmet')).plan
+        with mock.patch('computational_study_agent.task_input.CalculationApplicationService') as service:
+            self.assertEqual(set(required_providers(plan.cases)), {'provider.libdmet'})
+            service.assert_not_called()
+        plan.cases[0].request['embedding']['provider'] = 'libdmet2'
+        self.assertEqual(set(required_providers(plan.cases)), {'provider.libdmet', 'provider.libdmet2'})
+
     def test_missing_provider_gives_one_error_with_install_hint(self):
         plan = build_study_plan(study_spec('libdmet'))
         issues = unavailable_provider_issues(plan.cases, availability=missing)
@@ -65,6 +74,10 @@ class ProviderPreflightTests(unittest.TestCase):
 
     def test_only_local_targets_are_checked(self):
         self.assertTrue(runs_locally(None))
+        self.assertTrue(runs_locally(LocalExecutor()))
+        self.assertTrue(runs_locally(LocalProcessExecutor()))
+        self.assertFalse(runs_locally(LocalExecutor(request_runner=mock.Mock())))
+        self.assertFalse(runs_locally(LocalProcessExecutor(python_executable='/other-venv/bin/python')))
         self.assertTrue(runs_locally(Executor('local-process')))
         self.assertFalse(runs_locally(Executor('slurm')))
 

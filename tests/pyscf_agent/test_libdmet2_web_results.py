@@ -150,9 +150,9 @@ assert(!('SCF converged' in rows));
 
     def test_missing_checks_and_failed_preliminary_scf_keep_failure_reason(self):
         self.render(r"""
-const rows = renderDmet({provider: 'libdmet2', impurity_solver: 'ccsd', smearing: {beta: 1000},
-  impurity_solver_details: [
-    {call: 1, converged: true, lambda_converged: true, preliminary_scf: [{converged: true, beta: 1000}]},
+const first = {call: 1, converged: true, lambda_converged: true, preliminary_scf: [{converged: true, beta: 1000}]};
+let rows = renderDmet({provider: 'libdmet2', impurity_solver: 'ccsd', smearing: {beta: 1000},
+  impurity_solver_details: [first,
     {call: 2, converged: false, error: 'unshifted gradient failed',
      preliminary_scf: [{converged: true, accepted: false}]}],
   quality_checks: [check('particle_count', null, 1e-5)]});
@@ -161,6 +161,14 @@ assert.equal(rows['CCSD preliminary SCF'], 'Not converged');
 assert.equal(rows['CCSD lambda convergence'], 'Incomplete evidence');
 assert.match(rows['DMET failed / missing evidence'], /particle count: Not recorded/);
 assert.match(rows['DMET failed / missing evidence'], /unshifted gradient failed/);
+
+rows = renderDmet({impurity_solver: 'ccsd', impurity_solver_details: [first,
+  {call: 2, converged: false, error: 'SCF setup failed', preliminary_scf: []}]});
+assert.equal(rows['DMET impurity solves'], '2');
+assert.equal(rows['CCSD preliminary SCF'], 'Incomplete evidence');
+assert.equal(rows['CCSD lambda convergence'], 'Incomplete evidence');
+assert.match(rows['DMET failed / missing evidence'], /SCF setup failed/);
+assert.match(rows['DMET failed / missing evidence'], /^solve 2:/);
 """)
 
     def test_empty_full_mu_limit_requires_explicit_convention(self):
@@ -184,16 +192,4 @@ assert(!Object.keys(rows).some(label => label.startsWith('CCSD')));
 assert.match(rows['DMET failed / missing evidence'], /Particle count: 2\.000e-8/);
 assert.match(rows['DMET failed / missing evidence'], /missing contract: invalid evidence/);
 assert.equal(rows['DMET scientific checks'], '0/2 required checks passed');
-""")
-
-    def test_missing_scf_for_a_failed_solve_keeps_partial_evidence(self):
-        self.render(r"""
-const rows = renderDmet({impurity_solver: 'ccsd', impurity_solver_details: [
-  {call: 1, converged: true, lambda_converged: true, preliminary_scf: [{converged: true, beta: 1000}]},
-  {call: 2, converged: false, error: 'SCF setup failed', preliminary_scf: []}]});
-assert.equal(rows['DMET impurity solves'], '2');
-assert.equal(rows['CCSD preliminary SCF'], 'Incomplete evidence');
-assert.equal(rows['CCSD lambda convergence'], 'Incomplete evidence');
-assert.match(rows['DMET failed / missing evidence'], /SCF setup failed/);
-assert.match(rows['DMET failed / missing evidence'], /^solve 2:/);
 """)

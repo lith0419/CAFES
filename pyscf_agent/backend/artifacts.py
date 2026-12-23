@@ -19,6 +19,8 @@ COMPACT_CONTEXT_KEYS = (
     'solver',
     'method',
     'reference',
+    'frontier_orbitals',
+    'dipole_source',
     'initial_reference',
     'cas_reference',
     'cas_spin_adapted',

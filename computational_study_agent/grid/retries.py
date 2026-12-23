@@ -60,7 +60,8 @@ def resolve(case: StudyCase, policy: dict[str, Any], saved: object) -> StudyCase
         if not any(key in s['options'] and s['options'][key] == value for s in steps[:index + 1]):
             raise ValueError('Persisted retry differs from the authorized sequence')
     resolved = copy.deepcopy(case)
-    solver = resolved.request.get('solver')
+    inputs = resolved.inputs
+    solver = inputs.get('solver')
     if not isinstance(solver, dict) or solver.get('name') != 'dmet':
         raise ValueError('Grid convergence retries require DMET')
     target = solver.setdefault('options', {})
@@ -70,17 +71,18 @@ def resolve(case: StudyCase, policy: dict[str, Any], saved: object) -> StudyCase
         if not any(s['initialization'] == 'neighbor_density' for s in steps[:index + 1]):
             raise ValueError('Unrequested neighbor density in retry')
         source = normalize_density_source(source)
-        if not all(source.get(k) for k in ('source_case_id', 'source_run_id', 'path', 'sha256')) or source.get('allow_beta_change'):
+        if not all(source.get(k) for k in ('source_case_id', 'source_run_id', 'path')) or source.get('allow_beta_change'):
             raise ValueError('Grid retry requires a pinned same-beta neighbor density')
         target['reference_density_source'] = source
         target.pop('correlation_potential_source', None)
     if steps[index]['initialization'] == 'opposite_seed':
-        original = case.request['solver']['options'].get('reference_density_guess')
+        original = case.inputs['solver']['options'].get('reference_density_guess')
         if original not in ('af', 'cdw'):
             raise ValueError('Opposite-seed retry requires an AFM or CDW original seed')
         target['reference_density_guess'] = {'af': 'cdw', 'cdw': 'af'}[original]
         target.pop('reference_density_source', None)
         target.pop('correlation_potential_source', None)
+    resolved.inputs = inputs
     return resolved
 
 
@@ -131,7 +133,7 @@ def advance(
             saved['step'] = index
             saved['options'].update(step['options'])
             if step['initialization'] == 'neighbor_density':
-                seed = case.request['solver']['options'].get('reference_density_guess')
+                seed = case.inputs['solver']['options'].get('reference_density_guess')
                 if seed not in ('af', 'cdw'):
                     raise ValueError('Neighbor retry requires an AFM or CDW original seed')
                 if available is None:
@@ -142,8 +144,7 @@ def advance(
                     history.append({**entry, 'status': 'skipped', 'reason': 'no_qualified_same_branch_donor'})
                     continue
                 saved['density_source'] = {'source_case_id': donor['case_id'], 'source_run_id': donor['run_id'],
-                                           'path': donor['density_artifact']['path'],
-                                           'sha256': donor['density_artifact']['sha256']}
+                                           'path': donor['density_artifact']['path']}
             resolved = resolve(case, plan.grid_refinement, saved)
             if resolved.request == current.request:
                 history.append({**entry, 'status': 'skipped', 'reason': 'unchanged_request'})

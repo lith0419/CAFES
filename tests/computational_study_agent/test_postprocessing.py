@@ -55,16 +55,15 @@ def report_with_cases_and_rows(cases, rows, work_dir='/tmp/study'):
 
 
 class PostprocessingTests(unittest.TestCase):
-    def test_context_from_report_preserves_comparison_table(self):
-        context = PostprocessContext.from_report(sample_report('/tmp/study'))
+    def test_report_context_tracks_publication_eligibility(self):
+        report = sample_report('/tmp/study')
+        context = PostprocessContext.from_report(report)
 
         self.assertEqual(context.study_id, 'study-plot-test')
         self.assertEqual(context.system_type, 'model_hamiltonian')
         self.assertEqual(context.work_dir, '/tmp/study')
         self.assertEqual(len(context.comparison_table), 3)
 
-    def test_context_excludes_rows_that_failed_required_quality_checks(self):
-        report = sample_report('/tmp/study')
         report['comparison_table'][1]['quality_status'] = 'review_required'
         report['comparison_table'][1]['publication_eligible'] = False
 
@@ -76,8 +75,6 @@ class PostprocessingTests(unittest.TestCase):
         )
         self.assertEqual(context.metadata['excluded_case_ids'], ['case-0002'])
 
-    def test_postprocessing_skips_when_every_row_is_ineligible(self):
-        report = sample_report('/tmp/study')
         for row in report['comparison_table']:
             row['publication_eligible'] = False
 
@@ -172,8 +169,9 @@ class PostprocessingTests(unittest.TestCase):
         self.assertEqual(result['status'], 'skipped')
         self.assertEqual(result['artifacts'], [])
 
-    def test_suggest_plot_specs_includes_heatmap_for_two_variable_grid(self):
-        report = report_with_cases_and_rows(
+    @staticmethod
+    def _energy_grid(work_dir='/tmp/study'):
+        return report_with_cases_and_rows(
             [
                 {'case_id': 'case-0001', 'variables': {'U': 2, 't': -1.0}},
                 {'case_id': 'case-0002', 'variables': {'U': 4, 't': -1.0}},
@@ -186,8 +184,11 @@ class PostprocessingTests(unittest.TestCase):
                 {'case_id': 'case-0003', 'U': '2 a.u.', 't': '-0.5 a.u.', 'energy': '0.3 a.u.'},
                 {'case_id': 'case-0004', 'U': '4 a.u.', 't': '-0.5 a.u.', 'energy': '1.4 a.u.'},
             ],
+            work_dir=work_dir,
         )
 
+    def test_suggest_plot_specs_includes_heatmap_for_two_variable_grid(self):
+        report = self._energy_grid()
         specs = suggest_plot_specs(report)
         heatmap = next(spec for spec in specs if spec['tool'] == 'heatmap')
         self.assertEqual(heatmap['x'], 'U')
@@ -238,30 +239,23 @@ class PostprocessingTests(unittest.TestCase):
                 self.assertEqual({s['x'] for s in specs}, {'a', 'b'})
 
     def test_heatmap_suggestions_require_observed_unique_crossed_samples(self):
-        scenarios = [
-            ('incomplete grid with a rectangle', [(0, 0), (0, 1), (1, 0), (1, 1), (2, 1)], True),
-            ('L-shaped sample', [(0, 0), (0, 1), (1, 0)], False),
-            ('duplicate coordinate', [(0, 0), (0, 1), (1, 0), (1, 1), (0, 0)], False),
-        ]
-        for name, coordinates, expect_heatmap in scenarios:
-            with self.subTest(name=name):
+        square = [(0, 0), (0, 1), (1, 0), (1, 1)]
+        for coordinates, unavailable, expect_heatmap in (
+            (square + [(2, 1)], {}, True),
+            (square[:-1], {}, False),
+            (square + [(0, 0)], {}, False),
+            (square, {'energy': None}, False),
+            (square, {'status': 'failed'}, False),
+            (square, {'publication_eligible': False}, False),
+        ):
+            with self.subTest(coordinates=coordinates, unavailable=unavailable):
                 rows = [{'case_id': str(i), 'a': a, 'b': b, 'energy': i + 1.0}
                         for i, (a, b) in enumerate(coordinates)]
                 cases = [{'case_id': row['case_id'], 'variables': {'a': row['a'], 'b': row['b']}}
                          for row in rows]
-                specs = suggest_plot_specs(report_with_cases_and_rows(cases, rows))
-                self.assertEqual(any(s['tool'] == 'heatmap' for s in specs), expect_heatmap)
-
-    def test_heatmap_suggestions_ignore_missing_and_ineligible_grid_corners(self):
-        for unavailable in ({'energy': None}, {'status': 'failed'}, {'publication_eligible': False}):
-            with self.subTest(unavailable=unavailable):
-                rows = [{'case_id': str(i), 'a': a, 'b': b, 'energy': i + 1.0}
-                        for i, (a, b) in enumerate([(0, 0), (0, 1), (1, 0), (1, 1)])]
-                cases = [{'case_id': row['case_id'], 'variables': {'a': row['a'], 'b': row['b']}}
-                         for row in rows]
                 rows[-1].update(unavailable)
                 specs = suggest_plot_specs(report_with_cases_and_rows(cases, rows))
-                self.assertFalse(any(s['tool'] == 'heatmap' for s in specs))
+                self.assertEqual(any(s['tool'] == 'heatmap' for s in specs), expect_heatmap)
 
     def test_heatmap_axes_are_not_limited_to_first_two_variables(self):
         rows = [{'case_id': str(i), 'ordinal': i, 'a': a, 'b': b, 'energy': i + 1.0}
@@ -341,98 +335,35 @@ class PostprocessingTests(unittest.TestCase):
             run_plot_spec(report, {'x': 'bond_length', 'y': 'attempt_count'})
 
     def test_suggest_plot_specs_prioritizes_model_correlation_metrics(self):
-        rows = [
-            {
-                'case_id': 'case-0001',
-                'U': '2 a.u.',
-                'final_energy': '-6.2 a.u.',
-                'energy': '-6.2 a.u.',
-                'mean_double_occupancy': 0.22,
-                'nearest_neighbor_spin_correlation': -0.14,
-                'nearest_neighbor_charge_correlation': -0.03,
-            },
-            {
-                'case_id': 'case-0002',
-                'U': '4 a.u.',
-                'final_energy': '-5.1 a.u.',
-                'energy': '-5.1 a.u.',
-                'mean_double_occupancy': 0.11,
-                'nearest_neighbor_spin_correlation': -0.31,
-                'nearest_neighbor_charge_correlation': -0.07,
-            },
-        ]
-        report = report_with_cases_and_rows(
-            [
-                {'case_id': 'case-0001', 'variables': {'U': 2}},
-                {'case_id': 'case-0002', 'variables': {'U': 4}},
-            ],
-            rows,
+        metrics = ['final_energy', 'mean_double_occupancy', 'nearest_neighbor_spin_correlation',
+                   'nearest_neighbor_charge_correlation']
+        points = (
+            (2, 0, -6.2, 0.22, -0.14, -0.03),
+            (4, 0, -5.1, 0.11, -0.31, -0.07),
+            (2, 1, -5.9, 0.24, -0.12, 0.02),
+            (4, 1, -4.7, 0.15, -0.27, -0.01),
         )
-
-        specs = suggest_plot_specs(report)
-
-        self.assertEqual(
-            [spec['y'] for spec in specs],
-            [
-                'final_energy',
-                'mean_double_occupancy',
-                'nearest_neighbor_spin_correlation',
-                'nearest_neighbor_charge_correlation',
-            ],
-        )
-        self.assertEqual(specs[1]['ylabel'], 'Mean double occupancy')
-        self.assertEqual(specs[2]['ylabel'], 'Spin correlation')
-        self.assertEqual(specs[3]['ylabel'], 'Charge correlation')
-
-    def test_suggest_plot_specs_uses_model_correlation_metrics_for_heatmaps(self):
-        rows = [
-            {
-                'case_id': 'case-0001', 'U': '2 a.u.', 'V': '0 a.u.',
-                'final_energy': '-6.2 a.u.', 'mean_double_occupancy': 0.22,
-                'nearest_neighbor_spin_correlation': -0.14,
-                'nearest_neighbor_charge_correlation': -0.03,
-            },
-            {
-                'case_id': 'case-0002', 'U': '4 a.u.', 'V': '0 a.u.',
-                'final_energy': '-5.1 a.u.', 'mean_double_occupancy': 0.11,
-                'nearest_neighbor_spin_correlation': -0.31,
-                'nearest_neighbor_charge_correlation': -0.07,
-            },
-            {
-                'case_id': 'case-0003', 'U': '2 a.u.', 'V': '1 a.u.',
-                'final_energy': '-5.9 a.u.', 'mean_double_occupancy': 0.24,
-                'nearest_neighbor_spin_correlation': -0.12,
-                'nearest_neighbor_charge_correlation': 0.02,
-            },
-            {
-                'case_id': 'case-0004', 'U': '4 a.u.', 'V': '1 a.u.',
-                'final_energy': '-4.7 a.u.', 'mean_double_occupancy': 0.15,
-                'nearest_neighbor_spin_correlation': -0.27,
-                'nearest_neighbor_charge_correlation': -0.01,
-            },
-        ]
-        report = report_with_cases_and_rows(
-            [
-                {'case_id': 'case-0001', 'variables': {'U': 2, 'V': 0}},
-                {'case_id': 'case-0002', 'variables': {'U': 4, 'V': 0}},
-                {'case_id': 'case-0003', 'variables': {'U': 2, 'V': 1}},
-                {'case_id': 'case-0004', 'variables': {'U': 4, 'V': 1}},
-            ],
-            rows,
-        )
-
-        specs = suggest_plot_specs(report)
-
-        self.assertEqual([spec['tool'] for spec in specs], ['heatmap'] * 4)
-        self.assertEqual(
-            [spec['color'] for spec in specs],
-            [
-                'final_energy',
-                'mean_double_occupancy',
-                'nearest_neighbor_spin_correlation',
-                'nearest_neighbor_charge_correlation',
-            ],
-        )
+        for grid in (False, True):
+            with self.subTest(grid=grid):
+                cases, rows = [], []
+                for i, (u, v, energy, occupancy, spin, charge) in enumerate(points if grid else points[:2]):
+                    case_id = f'case-{i + 1:04d}'
+                    variables = {'U': u, 'V': v} if grid else {'U': u}
+                    cases.append({'case_id': case_id, 'variables': variables})
+                    row = {key: f'{value} a.u.' for key, value in variables.items()}
+                    row.update(case_id=case_id, final_energy=f'{energy} a.u.', mean_double_occupancy=occupancy,
+                               nearest_neighbor_spin_correlation=spin, nearest_neighbor_charge_correlation=charge)
+                    if not grid:
+                        row['energy'] = row['final_energy']
+                    rows.append(row)
+                specs = suggest_plot_specs(report_with_cases_and_rows(cases, rows))
+                if grid:
+                    self.assertEqual([spec['tool'] for spec in specs], ['heatmap'] * 4)
+                    self.assertEqual([spec['color'] for spec in specs], metrics)
+                else:
+                    self.assertEqual([spec['y'] for spec in specs], metrics)
+                    self.assertEqual([spec['ylabel'] for spec in specs[1:]],
+                                     ['Mean double occupancy', 'Spin correlation', 'Charge correlation'])
 
     def test_run_plot_spec_reports_missing_matplotlib_cleanly(self):
         context = PostprocessContext.from_report(sample_report('/tmp/study'))
@@ -516,77 +447,42 @@ class PostprocessingTests(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec('matplotlib'), 'matplotlib is not installed')
     def test_run_plot_spec_writes_prefixed_artifacts_and_data(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            report = sample_report(tmpdir)
-            context = PostprocessContext.from_report(report)
-            result = run_plot_spec(
-                context,
-                {'tool': 'line_plot', 'x': 'U', 'y': 'energy', 'output': 'energy-vs-u'},
-                output_dir=Path(tmpdir) / 'postprocessing',
-            )
-
-            paths = [item['path'] for item in result['artifacts']]
-            kinds_by_path = {item['path']: item['kind'] for item in result['artifacts']}
-            self.assertTrue((Path(tmpdir) / 'postprocessing' / 'plot-energy-vs-u.png').exists())
-            self.assertTrue((Path(tmpdir) / 'postprocessing' / 'plot-energy-vs-u.spec.json').exists())
-            self.assertTrue((Path(tmpdir) / 'postprocessing' / 'plot-energy-vs-u.data.tsv').exists())
-            self.assertTrue((Path(tmpdir) / 'postprocessing' / 'plot-energy-vs-u.data.json').exists())
-            self.assertIn('postprocessing/plot-energy-vs-u.png', paths)
-            self.assertIn('postprocessing/plot-energy-vs-u.spec.json', paths)
-            self.assertIn('postprocessing/plot-energy-vs-u.data.tsv', paths)
-            self.assertIn('postprocessing/plot-energy-vs-u.data.json', paths)
-            self.assertEqual(kinds_by_path['postprocessing/plot-energy-vs-u.png'], 'postprocess-plot')
-            self.assertEqual(kinds_by_path['postprocessing/plot-energy-vs-u.spec.json'], 'postprocess-plot-spec')
-            self.assertEqual(kinds_by_path['postprocessing/plot-energy-vs-u.data.tsv'], 'postprocess-plot-data-tsv')
-            self.assertEqual(kinds_by_path['postprocessing/plot-energy-vs-u.data.json'], 'postprocess-plot-data-json')
-            for artifact in result['artifacts']:
-                self.assertTrue({'kind', 'path', 'size_bytes', 'mime_type', 'description'} <= set(artifact))
-                self.assertNotIn('sha256', artifact)
-            data_payload = json.loads((Path(tmpdir) / 'postprocessing' / 'plot-energy-vs-u.data.json').read_text(encoding='utf-8'))
-            self.assertEqual(data_payload['schema'], 'pyscf-agent.postprocess-plot-data.v1')
-            self.assertEqual(data_payload['plot_artifact_prefix'], 'plot-')
-            self.assertEqual(data_payload['plot_spec']['x'], 'U')
-            self.assertEqual(len(data_payload['rows']), 3)
-            self.assertIn('U_numeric', data_payload['columns'])
-            self.assertIn('energy_numeric', data_payload['columns'])
-            tsv_text = (Path(tmpdir) / 'postprocessing' / 'plot-energy-vs-u.data.tsv').read_text(encoding='utf-8')
-            self.assertIn('case_id\tlabel\tstatus\tU\tenergy\tU_numeric', tsv_text)
-            self.assertIn('case-0001', tsv_text)
-
-    @unittest.skipUnless(importlib.util.find_spec('matplotlib'), 'matplotlib is not installed')
-    def test_run_heatmap_spec_writes_png_and_spec(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            report = report_with_cases_and_rows(
-                [
-                    {'case_id': 'case-0001', 'variables': {'U': 2, 't': -1.0}},
-                    {'case_id': 'case-0002', 'variables': {'U': 4, 't': -1.0}},
-                    {'case_id': 'case-0003', 'variables': {'U': 2, 't': -0.5}},
-                    {'case_id': 'case-0004', 'variables': {'U': 4, 't': -0.5}},
-                ],
-                [
-                    {'case_id': 'case-0001', 'U': '2 a.u.', 't': '-1.0 a.u.', 'energy': '-1.2 a.u.'},
-                    {'case_id': 'case-0002', 'U': '4 a.u.', 't': '-1.0 a.u.', 'energy': '-0.2 a.u.'},
-                    {'case_id': 'case-0003', 'U': '2 a.u.', 't': '-0.5 a.u.', 'energy': '0.3 a.u.'},
-                    {'case_id': 'case-0004', 'U': '4 a.u.', 't': '-0.5 a.u.', 'energy': '1.4 a.u.'},
-                ],
-                work_dir=tmpdir,
-            )
-            context = PostprocessContext.from_report(report)
-            result = run_plot_spec(
-                context,
-                {'tool': 'heatmap', 'x': 'U', 'y': 't', 'color': 'energy', 'output': 'energy-heatmap'},
-                output_dir=Path(tmpdir) / 'postprocessing',
-            )
-
-            self.assertTrue((Path(tmpdir) / 'postprocessing' / 'plot-energy-heatmap.png').exists())
-            self.assertTrue((Path(tmpdir) / 'postprocessing' / 'plot-energy-heatmap.spec.json').exists())
-            self.assertTrue((Path(tmpdir) / 'postprocessing' / 'plot-energy-heatmap.data.tsv').exists())
-            self.assertTrue((Path(tmpdir) / 'postprocessing' / 'plot-energy-heatmap.data.json').exists())
-            data_payload = json.loads((Path(tmpdir) / 'postprocessing' / 'plot-energy-heatmap.data.json').read_text(encoding='utf-8'))
-            self.assertEqual(len(data_payload['rows']), 4)
-            self.assertIn('energy_numeric', data_payload['columns'])
-            self.assertEqual(result['spec']['colormap'], 'RdBu_r')
-            self.assertEqual(result['spec']['center'], 0.0)
+        for tool, output, options, count in (
+            ('line_plot', 'energy-vs-u', {'y': 'energy'}, 3),
+            ('heatmap', 'energy-heatmap', {'y': 't', 'color': 'energy'}, 4),
+        ):
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as tmpdir:
+                report = sample_report(tmpdir) if tool == 'line_plot' else self._energy_grid(tmpdir)
+                result = run_plot_spec(
+                    PostprocessContext.from_report(report), {'tool': tool, 'x': 'U', 'output': output, **options},
+                    output_dir=Path(tmpdir) / 'postprocessing',
+                )
+                kinds = {a['path']: a['kind'] for a in result['artifacts']}
+                prefix = f'postprocessing/plot-{output}'
+                for extension, kind in (
+                    ('png', 'postprocess-plot'), ('spec.json', 'postprocess-plot-spec'),
+                    ('data.tsv', 'postprocess-plot-data-tsv'), ('data.json', 'postprocess-plot-data-json'),
+                ):
+                    path = f'{prefix}.{extension}'
+                    self.assertTrue((Path(tmpdir) / path).exists())
+                    self.assertEqual(kinds[path], kind)
+                for artifact in result['artifacts']:
+                    self.assertTrue({'kind', 'path', 'size_bytes', 'mime_type', 'description'} <= set(artifact))
+                    self.assertNotIn('sha256', artifact)
+                data = json.loads((Path(tmpdir) / f'{prefix}.data.json').read_text(encoding='utf-8'))
+                self.assertEqual(data['schema'], 'pyscf-agent.postprocess-plot-data.v1')
+                self.assertEqual(data['plot_artifact_prefix'], 'plot-')
+                self.assertEqual(data['plot_spec']['x'], 'U')
+                self.assertEqual(len(data['rows']), count)
+                self.assertIn('U_numeric', data['columns'])
+                self.assertIn('energy_numeric', data['columns'])
+                if tool == 'heatmap':
+                    self.assertEqual(result['spec']['colormap'], 'RdBu_r')
+                    self.assertEqual(result['spec']['center'], 0.0)
+                else:
+                    tsv = (Path(tmpdir) / f'{prefix}.data.tsv').read_text(encoding='utf-8')
+                    self.assertIn('case_id\tlabel\tstatus\tU\tenergy\tU_numeric', tsv)
+                    self.assertIn('case-0001', tsv)
 
 
 if __name__ == '__main__':

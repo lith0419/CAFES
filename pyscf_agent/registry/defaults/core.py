@@ -15,8 +15,10 @@ def build_core_families(
 
     return {
         'task_types': [
-            _capability('molecular', 'Molecular electronic structure', 'task_type'),
-            _capability('model_hamiltonian', 'Model Hamiltonian', 'task_type'),
+            _capability('molecular', 'Molecular electronic structure', 'task_type',
+                        metadata={'aliases': ['molecule', 'molecular_electronic_structure']}),
+            _capability('model_hamiltonian', 'Model Hamiltonian', 'task_type',
+                        metadata={'aliases': ['model']}),
             _capability(
                 'periodic',
                 'Periodic electronic structure',

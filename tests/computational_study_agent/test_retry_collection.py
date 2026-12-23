@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from computational_study_agent.application.service import StudyApplicationService
-from computational_study_agent.execution_receipts import StudyExecutionInterrupted
+from computational_study_agent.execution_receipts import StudyExecutionInterrupted, write_receipt
 from computational_study_agent.schema import StudyReport
 from computational_study_agent.web_api import handle_study_execution_collect_request
 from pyscf_agent.executors import LocalProcessExecutor, SubmissionIncompleteError
@@ -107,7 +107,6 @@ class RetryCollectionTests(unittest.TestCase):
 
     def test_unknown_submission_is_reconciled_without_another_submission(self):
         from computational_study_agent.execution_receipts import inspect_receipt, load_receipt, receipt_path
-        from pyscf_agent.serialization import json_fingerprint
         for submitted_count in (2, 1):  # A retry submits only part of the saved plan.
             with self.subTest(submitted_count=submitted_count):
                 executor = Remote(fail_first=False)
@@ -115,9 +114,8 @@ class RetryCollectionTests(unittest.TestCase):
                 evidence = {}
                 def lose_ack(tasks, **kwargs):
                     batches = submit(tasks, **kwargs)
-                    evidence.update(batches=[b.to_dict() for b in batches], task_fingerprints={
-                        t.task_id: json_fingerprint({'request': t.request, 'channel': t.channel,
-                                                'locale': t.locale, 'run_id': t.run_id}) for t in tasks})
+                    evidence.update(batches=[b.to_dict() for b in batches], tasks={
+                        t.task_id: {'request': t.request, 'run_id': t.run_id} for t in tasks})
                     raise OSError('SSH acknowledgement lost after real submission')
                 executor.submit_independent_tasks = lose_ack
                 executor.recover_submission = lambda path: copy.deepcopy(evidence)
@@ -129,7 +127,7 @@ class RetryCollectionTests(unittest.TestCase):
                     with self.assertRaises(StudyExecutionInterrupted):
                         service.run_study(submitted, work_dir=root)
                     saved = copy.deepcopy(evidence)
-                    evidence['task_fingerprints']['case-0001'] = 'different request'
+                    evidence['tasks']['case-0001']['request'] = '{}'
                     with self.assertRaisesRegex(ValueError, 'requests do not match'):
                         service.reconcile_execution(plan, work_dir=root, submission_path='/server/submission.json')
                     evidence.update(copy.deepcopy(saved))
@@ -151,12 +149,22 @@ class RetryCollectionTests(unittest.TestCase):
                     states = [case['state'] for case in collected['status_summary']['cases']]
                     self.assertEqual(states, ['completed'] * submitted_count)
 
-    def test_failed_retry_submits_only_selected_case_and_keeps_old_artifacts(self):
+    def test_collect_never_retries_mixed_results_and_explicit_retry_preserves_artifacts(self):
         executor = Remote()
         service = StudyApplicationService(task_executor=executor)
         plan = plan_for_service()
         with tempfile.TemporaryDirectory() as root:
             first = service.run_study(plan, work_dir=root)
+            with patch('computational_study_agent.web_api.get_study_application_service', return_value=service):
+                for _ in range(2):
+                    status, _, body = handle_study_execution_collect_request(json.dumps({
+                        'study_id': plan.study_id, 'plan': plan.to_dict(), 'work_dir': root,
+                    }).encode())
+                    payload = json.loads(body)
+                    self.assertEqual(status.value, 200, payload)
+                    self.assertEqual(payload['report']['status'], 'completed_with_issues')
+                    self.assertEqual([c['attempt_count'] for c in payload['report']['cases']], [1, 1])
+            self.assertEqual(executor.submit_count, 1)
             old_path = Path(first.cases[0]['task_report']['work_dir']) / first.cases[0]['task_report']['run_id'] / 'task-report.json'
             old_bytes = old_path.read_bytes()
             second = service.run_study(plan, work_dir=root, rerun_case_ids=['case-0001'])
@@ -174,23 +182,6 @@ class RetryCollectionTests(unittest.TestCase):
             self.assertEqual([row['state_counts'] for row in summaries], [{'completed': 1}] * 2)
             self.assertEqual(StudyReport.from_dict(second.to_dict()).cases, second.cases)
 
-    def test_collect_endpoint_and_repeated_collection_never_retry_mixed_results(self):
-        executor = Remote()
-        service = StudyApplicationService(task_executor=executor)
-        plan = plan_for_service()
-        with tempfile.TemporaryDirectory() as root:
-            service.run_study(plan, work_dir=root)
-            with patch('computational_study_agent.web_api.get_study_application_service', return_value=service):
-                for _ in range(2):
-                    status, _, body = handle_study_execution_collect_request(json.dumps({
-                        'study_id': plan.study_id, 'plan': plan.to_dict(), 'work_dir': root,
-                    }).encode())
-                    payload = json.loads(body)
-                    self.assertEqual(status.value, 200, payload)
-                    self.assertEqual(payload['report']['status'], 'completed_with_issues')
-                    self.assertEqual([c['attempt_count'] for c in payload['report']['cases']], [1, 1])
-            self.assertEqual(executor.submit_count, 1)
-
     def test_new_service_collects_interrupted_handles_without_wait_or_retry(self):
         executor = Remote(interrupt=True)
         plan = plan_for_service()
@@ -206,19 +197,22 @@ class RetryCollectionTests(unittest.TestCase):
             self.assertTrue(all(r.status == 'completed_with_issues' for r in reports))
 
     def test_collect_sequential_partial_execution_does_not_start_next_case(self):
-        executor = Remote(fail_first=False, interrupt=True)
-        service = StudyApplicationService(task_executor=executor)
-        plan = plan_for_service()
-        with tempfile.TemporaryDirectory() as root:
-            with self.assertRaises(StudyExecutionInterrupted):
-                service.run_study(plan, work_dir=root, batch_independent=False)
-            report = service.collect_study(plan, work_dir=root)
-            self.assertEqual(executor.submit_count, 1)
-            self.assertEqual([c['attempt_count'] for c in report.cases], [1, 0])
-            self.assertEqual(report.cases[1]['task_report']['execution_status'], 'not_executed')
-            completed = service.run_study(plan, work_dir=root, batch_independent=False)
-            self.assertEqual(executor.submit_count, 2)
-            self.assertEqual(completed.status, 'succeeded')
+        for by_id, batch_on_resume in ((False, False), (True, True)):
+            with self.subTest(by_id=by_id), tempfile.TemporaryDirectory() as root:
+                executor = Remote(fail_first=False, interrupt=True)
+                service = StudyApplicationService(task_executor=executor)
+                plan = plan_for_service()
+                with self.assertRaises(StudyExecutionInterrupted):
+                    service.run_study(plan, work_dir=root, batch_independent=False)
+                reader = StudyApplicationService(task_executor=executor) if by_id else service
+                report = reader.collect_study(plan.study_id if by_id else plan, work_dir=root)
+                self.assertEqual(executor.submit_count, 1)
+                self.assertEqual([c['attempt_count'] for c in report.cases], [1, 0])
+                self.assertEqual(report.cases[1]['task_report']['execution_status'], 'not_executed')
+                self.assertEqual([r['status'] for r in report.comparison_table], ['succeeded', 'not_executed'])
+                completed = service.run_study(plan, work_dir=root, batch_independent=batch_on_resume)
+                self.assertEqual(executor.submit_count, 2)
+                self.assertEqual(completed.status, 'succeeded')
 
     def test_explicit_subset_keeps_other_failed_cases(self):
         executor = Remote()
@@ -239,6 +233,12 @@ class RetryCollectionTests(unittest.TestCase):
             service.run_study(plan, work_dir=root)
             path = Path(root) / plan.study_id / 'study-state.json'
             original = path.read_text()
+            state = json.loads(original)
+            del state['cases']['case-0001']['execution']
+            path.write_text(json.dumps(state))
+            with self.assertRaisesRegex(ValueError, 'association is missing'):
+                service.run_study(plan, work_dir=root)
+            self.assertEqual(executor.submit_count, 1)
             for content in ('{broken', '{}', None):
                 with self.subTest(content=content):
                     if content is None:
@@ -249,6 +249,45 @@ class RetryCollectionTests(unittest.TestCase):
                         service.run_study(plan, work_dir=root, resume=False)
                     self.assertEqual(executor.submit_count, 1)
                     path.write_text(original)
+
+    def test_pre_transport_receipt_failure_is_safe_to_restart(self):
+        for fail_at in ('prepared', 'submission_unknown'):
+            with self.subTest(status=fail_at), tempfile.TemporaryDirectory() as root:
+                executor = Remote(fail_first=False)
+                service = StudyApplicationService(task_executor=executor)
+                plan = plan_for_service()
+
+                def interrupt(path, receipt):
+                    if receipt['status'] == fail_at:
+                        raise OSError('interrupted before transport')
+                    return write_receipt(path, receipt)
+
+                with patch('computational_study_agent.executor.write_receipt', side_effect=interrupt):
+                    with self.assertRaisesRegex(OSError, 'before transport'):
+                        service.run_study(plan, work_dir=root)
+                self.assertFalse(executor.submissions)
+                report = service.run_study(plan, work_dir=root)
+                self.assertEqual(report.status, 'succeeded')
+                self.assertEqual([case['attempt_count'] for case in report.cases], [1, 1])
+                self.assertEqual(len(executor.submissions), 1)
+
+    def test_collection_checks_saved_identity_without_revalidating_submission(self):
+        executor = Remote(fail_first=False)
+        plan = plan_for_service()
+        with tempfile.TemporaryDirectory() as root:
+            StudyApplicationService(task_executor=executor).run_study(plan, work_dir=root)
+
+            def unavailable_source(_plan):
+                raise ValueError('Original input is no longer available')
+
+            reader = StudyApplicationService(task_executor=executor, plan_validator=unavailable_source)
+            self.assertEqual(reader.collect_study(plan.study_id, work_dir=root).status, 'succeeded')
+            with self.assertRaisesRegex(ValueError, 'Original input'):
+                reader.run_study(plan, work_dir=root)
+            plan.cases[0].request['runtime'] = {'max_cycle': 1234}
+            with self.assertRaisesRegex(ValueError, 'differ'):
+                reader.collect_study(plan, work_dir=root)
+            self.assertEqual(len(executor.submissions), 1)
 
     def test_corrupt_receipt_and_unknown_submission_block_resubmission(self):
         for unknown in (False, True):
@@ -288,21 +327,6 @@ class RetryCollectionTests(unittest.TestCase):
             report = service.collect_study(plan, work_dir=root)
             self.assertEqual(executor.submit_count, 1)
             self.assertEqual([c['attempt_count'] for c in report.cases], [1, 1])
-
-    def test_incomplete_collection_keeps_receipt_recoverable(self):
-        executor = Remote(fail_first=False)
-        executor.omit_report = True
-        service = StudyApplicationService(task_executor=executor)
-        plan = plan_for_service()
-        with tempfile.TemporaryDirectory() as root:
-            with self.assertRaises(StudyExecutionInterrupted):
-                service.run_study(plan, work_dir=root)
-            path = Path(root) / plan.study_id / 'execution-receipt.json'
-            self.assertNotEqual(json.loads(path.read_text())['status'], 'collected')
-            executor.omit_report = False
-            report = service.collect_study(plan, work_dir=root)
-            self.assertEqual(report.status, 'succeeded')
-            self.assertEqual(executor.submit_count, 1)
 
     def test_adaptive_collect_prepares_refinement_without_submitting_it(self):
         executor = Remote(fail_first=False, interrupt=True)
@@ -356,39 +380,6 @@ class RetryCollectionTests(unittest.TestCase):
                               limited.cases[0]['attempt_count']], [1, 2, 2])
             self.assertEqual(len(list((Path(root) / plan.study_id / 'cases').glob('*/task-report.json'))), 2)
 
-    def test_new_checkpoint_missing_association_does_not_migrate_as_legacy(self):
-        executor = Remote()
-        service = StudyApplicationService(task_executor=executor)
-        plan = plan_for_service(1)
-        with tempfile.TemporaryDirectory() as root:
-            service.run_study(plan, work_dir=root)
-            path = Path(root) / plan.study_id / 'study-state.json'
-            state = json.loads(path.read_text())
-            del state['cases']['case-0001']['execution']
-            path.write_text(json.dumps(state))
-            with self.assertRaisesRegex(ValueError, 'association is missing'):
-                service.run_study(plan, work_dir=root)
-            self.assertEqual(executor.submit_count, 1)
-
-    def test_incorrect_report_identity_is_not_marked_collected(self):
-        executor = Remote()
-        service = StudyApplicationService(task_executor=executor)
-        original = executor.collect_independent_tasks
-        def wrong_identity(batches):
-            result = original(batches)
-            result.reports['case-0001']['run_id'] = 'another-run'
-            return result
-        executor.collect_independent_tasks = wrong_identity
-        plan = plan_for_service(1)
-        with tempfile.TemporaryDirectory() as root:
-            with self.assertRaises(StudyExecutionInterrupted):
-                service.run_study(plan, work_dir=root)
-            path = Path(root) / plan.study_id / 'execution-receipt.json'
-            self.assertNotEqual(json.loads(path.read_text())['status'], 'collected')
-            executor.collect_independent_tasks = original
-            service.collect_study(plan, work_dir=root)
-            self.assertEqual(executor.submit_count, 1)
-
     def test_invalid_batch_does_not_partially_update_any_checkpoint(self):
         from pyscf_agent.executors import ExecutorContractError
         for recoverable in (True, False):
@@ -415,6 +406,13 @@ class RetryCollectionTests(unittest.TestCase):
                     state = json.loads((Path(root) / plan.study_id / 'study-state.json').read_text())
                     self.assertTrue(all(case['execution']['pending'] for case in state['cases'].values()))
                     self.assertTrue(all('task_report' not in case for case in state['cases'].values()))
+                    if recoverable:
+                        receipt = Path(root) / plan.study_id / 'execution-receipt.json'
+                        self.assertNotEqual(json.loads(receipt.read_text())['status'], 'collected')
+                        setattr(executor, method, original)
+                        report = service.collect_study(plan, work_dir=root)
+                        self.assertEqual(report.status, 'succeeded')
+                        self.assertEqual(executor.submit_count, 1)
 
     def test_adaptive_refined_collection_does_not_submit_recovery(self):
         class RefinementFailure(Remote):

@@ -94,6 +94,9 @@ class StudyCapabilityView:
             method, namespace='molecular.method', action='planner'
         )
 
+    def unsupported_method_message(self, name: str) -> str:
+        return f'Unsupported molecular method: {name}. Supported methods: {", ".join(self.molecular_methods)}.'
+
     def canonical_molecular_method(self, method: Any) -> Optional[str]:
         return self.platform_registry.canonical_capability_id(method, namespace='molecular.method')
 
@@ -107,6 +110,10 @@ class StudyCapabilityView:
         return self.platform_registry.capability_is_allowed(
             solver, namespace='model_hamiltonian.solver', action='planner'
         )
+
+    def unsupported_solver_message(self, name: str) -> str:
+        return (f'Unsupported model Hamiltonian solver: {name}. '
+                f'Supported solvers: {", ".join(self.model_hamiltonian_solvers)}.')
 
     def canonical_model_solver(self, solver: Any) -> Optional[str]:
         return self.platform_registry.canonical_capability_id(
@@ -157,29 +164,12 @@ def study_capability_snapshot(registry: StudyCapabilityView = None) -> Dict[str,
     return copy.deepcopy((registry or default_study_capabilities()).as_dict())
 
 
-def _request_spin(request: Dict[str, Any]) -> int:
-    system = request.get('system') if isinstance(request.get('system'), dict) else {}
-    try:
-        return int(request.get('spin', system.get('spin', 0)) or 0)
-    except (TypeError, ValueError):
-        return 0
-
-
-def _request_restricted_value(request: Dict[str, Any]) -> Optional[bool]:
-    value = request.get('restricted')
-    if value is None:
-        return None
-    if isinstance(value, str):
-        return value.strip().lower() in ('1', 'true', 'yes', 'on')
-    return bool(value)
-
-
 def molecular_reference_mode(request: Dict[str, Any], capability: Any) -> str:
     metadata = getattr(capability, 'metadata', {}) if capability is not None else {}
     policy = metadata.get('reference_policy') if isinstance(metadata, dict) else {}
     policy = policy if isinstance(policy, dict) else {}
-    spin = _request_spin(request)
-    restricted = _request_restricted_value(request)
+    spin = request['system'].get('spin', 0)
+    restricted = request['method'].get('restricted')
     if restricted is None:
         return str(policy.get('open_shell_default' if spin else 'closed_shell_default') or 'unknown')
     if not restricted:
@@ -195,7 +185,7 @@ def molecular_request_contract_issues(
 ) -> List[Tuple[str, str]]:
     """Validate registry-declared molecular method and post-CAS contracts."""
     capability_registry = registry or default_study_capabilities()
-    method = capability_registry.canonical_molecular_method(request.get('method') or 'hf')
+    method = capability_registry.canonical_molecular_method(request['method'].get('name') or 'hf')
     if not method:
         return []
     method_capability = capability_registry.molecular_method_capability(method)

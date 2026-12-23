@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import io
 import json
 import math
@@ -14,6 +13,7 @@ STATE_KIND = 'dmet_mean_field_state'
 
 
 def normalize_density_source(value):
+    # sha256 is accepted from requests saved before 0.3.1 but never compared.
     if value is None:
         return None
     allowed = {'source_case_id', 'source_run_id', 'path', 'sha256', 'allow_beta_change'}
@@ -30,12 +30,9 @@ def normalize_density_source(value):
     if result.get('path'):
         if not Path(result['path']).expanduser().is_absolute():
             raise ValueError('reference_density_source.path must be absolute')
-        digest = result.get('sha256', '')
-        if len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
-            raise ValueError('reference_density_source.path requires a sha256 checksum')
-    elif not result.get('source_case_id') or result.get('sha256'):
+    elif not result.get('source_case_id'):
         raise ValueError(
-            'Deferred reference_density_source requires source_case_id and no checksum'
+            'Deferred reference_density_source requires source_case_id'
         )
     return result
 
@@ -241,12 +238,10 @@ def load_density_seed(spec, configuration, *, np):
             'DMET density source must be resolved to a pinned artifact before execution'
         )
     path = Path(source['path']).expanduser()
-    content = path.read_bytes()
-    digest = hashlib.sha256(content).hexdigest()
-    if digest != source['sha256']:
-        raise ValueError('DMET source density checksum mismatch')
+    if not path.is_file():
+        raise ValueError('DMET source density file is missing: {0}'.format(path))
     try:
-        with np.load(io.BytesIO(content), allow_pickle=False) as archive:
+        with np.load(path, allow_pickle=False) as archive:
             metadata = json.loads(archive['metadata_json'].item())
             density = archive['mean_field_density_matrix']
     except (ValueError, KeyError, TypeError, OSError) as exc:
@@ -287,7 +282,7 @@ def load_density_seed(spec, configuration, *, np):
         'strategy': 'neighbor_mean_field_density',
         'source_case_id': source.get('source_case_id'),
         'source_run_id': metadata['source_run_id'],
-        'source_artifact': {'kind': STATE_KIND, 'path': str(path), 'sha256': digest},
+        'source_artifact': {'kind': STATE_KIND, 'path': str(path)},
         'source_seed': metadata.get('source_seed'),
         'source_provider': metadata.get('provider', 'libdmet'),
         'source_parameters': source_parameters,

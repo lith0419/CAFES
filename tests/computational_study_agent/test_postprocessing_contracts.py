@@ -198,11 +198,9 @@ class PostprocessingContractTests(unittest.TestCase):
         self.assertFalse(normalized['sort_by_x'])
         self.assertEqual(normalized['dpi'], 600)
 
-    def test_heatmap_rejects_unsupported_grouping_and_nonfinite_center(self):
-        context = pp.PostprocessContext.from_report(sample_report())
         for extra in ({'group': 'solver'}, {'center': float('inf')}, {'center': True}):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
-                pp._normalized_plot_spec(context, {'tool': 'heatmap', 'x': 'U', 'y': 'energy', 'color': 'U', **extra})
+                pp._normalized_plot_spec(context, {**base, 'tool': 'heatmap', 'color': 'U', **extra})
 
     def test_numeric_exclusions_are_visible_and_plot_matches_data_export(self):
         report = sample_report()

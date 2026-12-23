@@ -71,7 +71,6 @@ class _FakeSlurmExecutor:
 
 class RemoteRpcTests(unittest.TestCase):
     def test_recovery_reads_server_owned_evidence_without_submitting_again(self):
-        from pyscf_agent.serialization import json_fingerprint
         executor = _FakeSlurmExecutor()
         task = {'task_id': 'case-1', 'request': {'method': 'hf'},
                 'run_id': 'case-1', 'channel': 'study', 'locale': 'en'}
@@ -83,8 +82,7 @@ class RemoteRpcTests(unittest.TestCase):
             recovered = dispatch_rpc('recover-submission', {'submission_path': str(evidence_path)},
                                      executor=executor, work_root=root)
             self.assertEqual(recovered['batches'], submitted['batches'])
-            self.assertEqual(recovered['task_fingerprints'], {
-                'case-1': json_fingerprint({key: task[key] for key in ('request', 'channel', 'locale', 'run_id')})})
+            self.assertEqual(recovered['tasks'], {'case-1': {'request': task['request'], 'run_id': 'case-1'}})
             with self.assertRaises(ValueError):
                 dispatch_rpc('recover-submission', {'submission_path': str(Path(root).parent / 'submission.json')},
                              executor=executor, work_root=root)

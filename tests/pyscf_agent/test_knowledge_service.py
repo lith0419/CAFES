@@ -143,19 +143,16 @@ class KnowledgeServiceTests(unittest.TestCase):
         self.assertEqual(repeated, [candidate])
         self.assertEqual(len(self.service.list_candidates()), 1)
 
-    def test_empty_extraction_is_also_completed(self):
-        snapshot = self.snapshot()
-        self.assertEqual(self.service.stage_candidates(snapshot['analysis_id'], []), [])
-        self.assertTrue(self.service.get_analysis(snapshot['analysis_id'])['extraction_completed'])
-        self.assertEqual(self.service.stage_candidates(snapshot['analysis_id'], [{'title': 'late'}]), [])
-
-    def test_invalid_batch_rolls_back_all_candidates_and_completion_marker(self):
-        snapshot = self.snapshot()
+    def test_invalid_batch_rolls_back_and_can_be_retried_with_an_empty_extraction(self):
+        analysis_id = self.snapshot()['analysis_id']
         item = {'title': 'A', 'body': 'Valid draft.', 'scope': {}}
         with self.assertRaises(ValueError):
-            self.service.stage_candidates(snapshot['analysis_id'], [item, {'title': 'B', 'body': ''}])
+            self.service.stage_candidates(analysis_id, [item, {'title': 'B', 'body': ''}])
         self.assertEqual(self.service.list_candidates(), [])
-        self.assertFalse(self.service.get_analysis(snapshot['analysis_id'])['extraction_completed'])
+        self.assertFalse(self.service.get_analysis(analysis_id)['extraction_completed'])
+        self.assertEqual(self.service.stage_candidates(analysis_id, []), [])
+        self.assertTrue(self.service.get_analysis(analysis_id)['extraction_completed'])
+        self.assertEqual(self.service.stage_candidates(analysis_id, [{'title': 'late'}]), [])
 
     def test_evidence_must_resolve_and_match_the_immutable_snapshot(self):
         snapshot = self.snapshot(report={'a/b': [{'~value': -2}]})
@@ -201,7 +198,9 @@ class KnowledgeServiceTests(unittest.TestCase):
             self.edit(rejected, body='No implicit reopening')
         self.assertEqual(len(self.service.effective_pages()), 1)
 
-    def test_builtin_edit_is_a_local_override_and_never_changes_package(self):
+    def test_builtin_override_and_withdrawal_preserve_the_installed_page(self):
+        with self.assertRaises(ValueError):
+            self.service.withdraw_page('builtin:support', revision=0)
         before = self.export.read_bytes()
         candidate = self.service.create_edit('builtin:support')
         self.assertEqual(self.service.create_edit('builtin:support'), candidate)
@@ -219,6 +218,14 @@ class KnowledgeServiceTests(unittest.TestCase):
         self.assertEqual([page['revision'] for page in history], [1, 0])
         self.assertEqual(history[-1]['body'], self.baseline['body'])
 
+        restored = self.service.withdraw_page(published['page_id'], revision=published['revision'])
+        self.assertEqual(restored['origin'], 'builtin')
+        self.assertEqual(restored['body'], self.baseline['body'])
+        self.assertEqual(restored['override_status'], 'withdrawn')
+        self.assertEqual(restored['revision'], 2)
+        self.assertEqual(len(self.service.effective_pages()), 1)
+        self.assertEqual(self.export.read_bytes(), before)
+
     def test_withdrawn_local_page_stays_in_history_but_not_retrieval(self):
         page = self.publication()
         pending = self.service.create_edit(page['page_id'])
@@ -235,18 +242,6 @@ class KnowledgeServiceTests(unittest.TestCase):
         self.assertEqual(restored['revision'], 3)
         self.assertEqual([item['status'] for item in self.service.page_history(page['page_id'])],
                          ['published', 'withdrawn', 'published'])
-
-    def test_withdrawing_override_restores_baseline_and_cannot_remove_installed_page(self):
-        with self.assertRaises(ValueError):
-            self.service.withdraw_page('builtin:support', revision=0)
-        edit = self.edit(self.service.create_edit('builtin:support'), body='Local revision')
-        page = self.service.approve_candidate(edit['candidate_id'], revision=edit['revision'])
-        restored = self.service.withdraw_page(page['page_id'], revision=page['revision'])
-        self.assertEqual(restored['origin'], 'builtin')
-        self.assertEqual(restored['body'], self.baseline['body'])
-        self.assertEqual(restored['override_status'], 'withdrawn')
-        self.assertEqual(restored['revision'], 2)
-        self.assertEqual(len(self.service.effective_pages()), 1)
 
     def test_package_upgrade_invalidates_override_and_requires_fresh_review(self):
         edit = self.edit(self.service.create_edit('builtin:support'), body='Prior local override')

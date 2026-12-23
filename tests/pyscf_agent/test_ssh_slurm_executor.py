@@ -181,7 +181,10 @@ class SshSlurmExecutorTests(unittest.TestCase):
 
         def run_command(args, input_text):
             calls.append((list(args), json.loads(input_text)))
-            return _CommandResult(success_response('submit-task', handle.to_dict()))
+            return _CommandResult(
+                success_response('submit-task', handle.to_dict()),
+                prefix='Authorized users only\nCluster maintenance Friday\n',
+            )
 
         executor = SshSlurmExecutor(_profile(), command_runner=run_command)
         returned = executor.submit_task(
@@ -189,10 +192,11 @@ class SshSlurmExecutorTests(unittest.TestCase):
             channel='cli',
             locale='en',
             work_dir='/client/must-not-cross-boundary',
-            run_id='n2-point',
+            run_id='n2-point', resource_profile='cpu_intensive',
         )
 
         args, payload = calls[0]
+        self.assertEqual(payload['resource_profile'], 'cpu_intensive')
         self.assertEqual(returned, handle)
         self.assertIn('scientist@amarel.example.edu', args)
         self.assertIn('ConnectTimeout=10', args)
@@ -203,19 +207,6 @@ class SshSlurmExecutorTests(unittest.TestCase):
         self.assertNotIn('calculate nitrogen', args[-1])
         self.assertNotIn('work_dir', payload)
         self.assertEqual(payload['request'], 'calculate nitrogen')
-
-    def test_submit_task_sends_selected_resource_profile(self):
-        captured = {}
-        handle = _job()
-
-        def run_command(_args, input_text):
-            captured.update(json.loads(input_text))
-            return _CommandResult(success_response('submit-task', handle.to_dict()))
-
-        executor = SshSlurmExecutor(_profile(), command_runner=run_command)
-        executor.submit_task('request', resource_profile='cpu_intensive')
-
-        self.assertEqual(captured['resource_profile'], 'cpu_intensive')
 
     def test_remote_work_requires_the_configured_cluster(self):
         for cluster_id in ('expected', 'other'):
@@ -334,19 +325,6 @@ local_source_root = ..
             for command in calls
         ))
 
-    def test_ignores_login_banner_before_rpc_json(self):
-        handle = _job()
-
-        def run_command(_args, _input_text):
-            return _CommandResult(
-                success_response('submit-task', handle.to_dict()),
-                prefix='Authorized users only\nCluster maintenance Friday\n',
-            )
-
-        executor = SshSlurmExecutor(_profile(), command_runner=run_command)
-
-        self.assertEqual(executor.submit_task('request'), handle)
-
     def test_model_input_file_is_sent_as_checked_attachment(self):
         handle = _job()
         captured = {}
@@ -395,20 +373,13 @@ local_source_root = ..
                 'options': {'restart_manifest': manifest},
             },
         }
-        SshSlurmExecutor(_profile(), command_runner=run_command).submit_task(request)
+        executor = SshSlurmExecutor(_profile(), command_runner=run_command)
+        executor.submit_task(request)
 
         self.assertEqual(captured['request']['solver']['options']['restart_manifest'], manifest)
         self.assertEqual(captured['attachments'], [])
 
-    def test_remote_mps_restart_rejects_path_string(self):
-        executor = SshSlurmExecutor(_profile(), command_runner=lambda *_args: None)
-        request = {
-            'solver': {
-                'name': 'block2_dmrg',
-                'options': {'restart_manifest': '/client/checkpoints/mps.json'},
-            },
-        }
-
+        request['solver']['options']['restart_manifest'] = '/client/checkpoints/mps.json'
         with self.assertRaisesRegex(ValueError, 'inline checkpoint manifest'):
             executor.submit_task(request)
 
@@ -500,70 +471,37 @@ local_source_root = ..
         self.assertEqual(calls[0][0], 'batch-status')
         self.assertEqual(len(calls[0][1]['jobs']), 2)
 
-    def test_completed_job_waits_until_task_report_is_visible(self):
+    def test_completed_job_obeys_the_remote_report_propagation_timeout(self):
         job = _job()
-        status_calls = []
+        for delayed in (True, False):
+            with self.subTest(eventually_visible=delayed):
+                calls = []
 
-        def run_command(args, _input_text):
-            operation = args[-1].split()[-1]
-            if operation == 'batch-status':
-                status_calls.append(operation)
-                report_available = len(status_calls) > 1
-                data = {'statuses': [{
-                    'schema': 'pyscf-agent.job-status.v1',
-                    'handle': job.to_dict(),
-                    'state': JobState.COMPLETED.value,
-                    'terminal': True,
-                    'updated_at': '2026-08-03T00:01:00+00:00',
-                    'started_at': None,
-                    'completed_at': '2026-08-03T00:01:00+00:00',
-                    'task_status': 'succeeded' if report_available else None,
-                    'report_available': report_available,
-                    'message': 'done',
-                }]}
-                return _CommandResult(success_response(operation, data))
-            raise AssertionError('Unexpected RPC operation: {0}'.format(operation))
+                def run_command(args, _input_text):
+                    operation = args[-1].split()[-1]
+                    self.assertEqual(operation, 'batch-status')
+                    calls.append(operation)
+                    available = delayed and len(calls) > 1
+                    data = {'statuses': [{
+                        'schema': 'pyscf-agent.job-status.v1',
+                        'handle': job.to_dict(), 'state': JobState.COMPLETED.value, 'terminal': True,
+                        'updated_at': '2026-08-03T00:01:00+00:00', 'started_at': None,
+                        'completed_at': '2026-08-03T00:01:00+00:00',
+                        'task_status': 'succeeded' if available else None,
+                        'report_available': available,
+                        'message': 'done' if available else 'report pending',
+                    }]}
+                    return _CommandResult(success_response(operation, data))
 
-        executor = SshSlurmExecutor(
-            _profile(),
-            command_runner=run_command,
-            sleeper=lambda _seconds: None,
-        )
-        executor._wait_for_jobs([job])
-
-        self.assertEqual(len(status_calls), 2)
-
-    def test_report_propagation_timeout_comes_from_remote_profile(self):
-        job = _job()
-
-        def run_command(args, _input_text):
-            operation = args[-1].split()[-1]
-            if operation != 'batch-status':
-                raise AssertionError('Unexpected RPC operation: {0}'.format(operation))
-            return _CommandResult(success_response(operation, {'statuses': [{
-                'schema': 'pyscf-agent.job-status.v1',
-                'handle': job.to_dict(),
-                'state': JobState.COMPLETED.value,
-                'terminal': True,
-                'updated_at': '2026-08-03T00:01:00+00:00',
-                'started_at': None,
-                'completed_at': '2026-08-03T00:01:00+00:00',
-                'task_status': None,
-                'report_available': False,
-                'message': 'report pending',
-            }]}))
-
-        executor = SshSlurmExecutor(
-            _profile(report_propagation_timeout_seconds=0.1),
-            command_runner=run_command,
-            sleeper=lambda _seconds: None,
-        )
-        with mock.patch(
-            'pyscf_agent.executors.ssh_slurm.time.monotonic',
-            side_effect=[0.0, 0.2, 0.4],
-        ):
-            with self.assertRaisesRegex(RemoteProtocolError, 'TaskReport did not become visible'):
-                executor._wait_for_jobs([job])
+                profile = _profile() if delayed else _profile(report_propagation_timeout_seconds=0.1)
+                executor = SshSlurmExecutor(profile, command_runner=run_command, sleeper=lambda _seconds: None)
+                if delayed:
+                    executor._wait_for_jobs([job])
+                    self.assertEqual(len(calls), 2)
+                else:
+                    with mock.patch('pyscf_agent.executors.ssh_slurm.time.monotonic', side_effect=[0.0, 0.2, 0.4]):
+                        with self.assertRaisesRegex(RemoteProtocolError, 'TaskReport did not become visible'):
+                            executor._wait_for_jobs([job])
 
 
 if __name__ == '__main__':

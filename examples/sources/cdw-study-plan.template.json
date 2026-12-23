@@ -4821,9 +4821,7 @@
 "local_id": "ccsd_t",
 "aliases": [
 "ccsd(t)",
-"ccsd-t",
-"ccsdt",
-"ccsd triples"
+"ccsd-t"
 ],
 "tags": [
 "model_hamiltonian_solvers"
@@ -6297,9 +6295,7 @@
 "local_id": "ccsd_t",
 "aliases": [
 "ccsd(t)",
-"ccsd-t",
-"ccsdt",
-"ccsd triples"
+"ccsd-t"
 ],
 "tags": [
 "molecular_methods"
@@ -28619,6 +28615,5 @@ null,
 }
 ]
 }
-],
-"expanded_sha256": "b6f1a606eb208dd2b2e50f75cf14f3211ea2065030aa52d458c54bb1f667008b"
+]
 }

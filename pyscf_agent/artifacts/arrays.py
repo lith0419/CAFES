@@ -45,7 +45,7 @@ def write_array(value: Any, directory: Path) -> dict:
         mime_type='application/x-npy',
     )
     return {**reference, 'schema': ARRAY_SCHEMA, 'shape': list(array.shape),
-            'dtype': str(array.dtype), 'array_sha256': digest.hexdigest()}
+            'dtype': str(array.dtype)}
 
 
 def read_array(value: Any, *, mmap_mode: str | None = 'r') -> Any:

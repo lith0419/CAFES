@@ -114,7 +114,7 @@ Use `task_type=model_hamiltonian`, `representation=finite_cluster`, and
   a bipartite graph; it works with restricted or unrestricted references;
 - `reference_density_source`: optional finite-graph or translational density warm start from
   a saved converged neighboring Run. Use `{"source_case_id": "saved-neighbor-id"}`
-  in a Study retry, or a fixed absolute `path` with `sha256`. The Study resolves
+  in a Study retry, or a fixed absolute `path`. The Study resolves
   the source Run and its `dmet_mean_field_state` artifact. The provider checks
   site basis, fragments, spin/reference and solver compatibility, physical
   density bounds, and source convergence/quality. By default only U/V may change;

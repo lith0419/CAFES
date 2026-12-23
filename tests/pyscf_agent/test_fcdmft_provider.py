@@ -283,72 +283,36 @@ class FCDMFTProviderTests(unittest.TestCase):
         self.assertIn('gw_double_counting', stages)
         self.assertIn('dmft_bath', stages)
 
-    def test_unconverged_analysis_separates_hf_reference_from_dmft_result(self):
-        state = result_analyst({
-            'execution_status': 'unconverged',
-            'locale': 'en',
-            'structured_results': {
-                'task_type': 'periodic',
-                'method': 'hf_dmft',
-                'solver': 'hf_dmft',
-                'reference_converged': True,
-                'reference_energy': -7.25,
-                'energy_unit': 'Ha/cell',
-                'dmft_result': {
-                    'method': 'hf_dmft',
-                    'converged': False,
-                    'impurity_solver': 'cc',
-                    'ncore': 1,
-                    'nval': 3,
-                    'nbath': 4,
-                    'bath_discretization': 'opt',
-                    'max_iterations': 6,
-                    'convergence_tolerance': 1e-5,
-                },
-            },
-            'messages': [],
-            'logs': [],
-            'errors': [],
-        })
-
-        summary = state['analysis_summary']
-        self.assertIn('did not converge within max_iterations=6', summary)
-        self.assertIn('HF mean-field reference energy=-7.25 Ha/cell', summary)
-        self.assertIn('Correlated window=[1, 3)', summary)
-        self.assertIn('No HF+DMFT total energy is available', summary)
-        self.assertNotIn('Current energy', summary)
-
-    def test_success_analysis_does_not_report_reference_as_dmft_energy(self):
-        state = result_analyst({
-            'execution_status': 'succeeded',
-            'locale': 'en',
-            'structured_results': {
-                'task_type': 'periodic',
-                'method': 'hf_dmft',
-                'solver': 'hf_dmft',
-                'reference_converged': True,
-                'reference_energy': -7.25,
-                'energy_unit': 'Ha/cell',
-                'dmft_result': {
-                    'method': 'hf_dmft',
-                    'converged': True,
-                    'impurity_solver': 'cc',
-                    'ncore': 1,
-                    'nval': 3,
-                    'nbath': 4,
-                    'bath_discretization': 'opt',
-                },
-            },
-            'messages': [],
-            'logs': [],
-        })
-
-        summary = state['analysis_summary']
-        self.assertIn('Periodic HF+DMFT completed', summary)
-        self.assertIn('HF_mean_field_energy=-7.25 Ha/cell', summary)
-        self.assertIn('DMFT_converged=yes', summary)
-        self.assertIn('DMFT_total_energy=unavailable', summary)
-        self.assertNotIn('; energy=-7.25', summary)
+    def test_dmft_summary_keeps_reference_and_correlated_energy_separate(self):
+        for status in ('unconverged', 'succeeded'):
+            with self.subTest(status=status):
+                dmft = {
+                    'method': 'hf_dmft', 'converged': status == 'succeeded', 'impurity_solver': 'cc',
+                    'ncore': 1, 'nval': 3, 'nbath': 4, 'bath_discretization': 'opt',
+                }
+                if status == 'unconverged':
+                    dmft.update(max_iterations=6, convergence_tolerance=1e-5)
+                state = result_analyst({
+                    'execution_status': status, 'locale': 'en', 'messages': [], 'logs': [], 'errors': [],
+                    'structured_results': {
+                        'task_type': 'periodic', 'method': 'hf_dmft', 'solver': 'hf_dmft',
+                        'reference_converged': True, 'reference_energy': -7.25,
+                        'energy_unit': 'Ha/cell', 'dmft_result': dmft,
+                    },
+                })
+                summary = state['analysis_summary']
+                if status == 'unconverged':
+                    self.assertIn('did not converge within max_iterations=6', summary)
+                    self.assertIn('HF mean-field reference energy=-7.25 Ha/cell', summary)
+                    self.assertIn('Correlated window=[1, 3)', summary)
+                    self.assertIn('No HF+DMFT total energy is available', summary)
+                    self.assertNotIn('Current energy', summary)
+                else:
+                    self.assertIn('Periodic HF+DMFT completed', summary)
+                    self.assertIn('HF_mean_field_energy=-7.25 Ha/cell', summary)
+                    self.assertIn('DMFT_converged=yes', summary)
+                    self.assertIn('DMFT_total_energy=unavailable', summary)
+                    self.assertNotIn('; energy=-7.25', summary)
 
     def test_hf_dmft_recovery_increases_dmft_iterations_and_clears_current_error(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -439,49 +403,38 @@ class FCDMFTProviderTests(unittest.TestCase):
     def tearDown(self):
         clear_runtime_contexts()
 
-    def test_periodic_task_round_trip_preserves_hf_dmft_solver(self):
-        task = task_spec_from_dict({
-            'task_type': 'periodic',
-            'method': {'name': 'hf', 'restricted': True},
-            'solver': {'name': 'hf_dmft', 'options': {'nval': 4}},
-        })
-        payload = task_spec_to_dict(task)
+    def test_periodic_task_round_trip_preserves_dmft_solver_and_options(self):
+        for method, solver, options in (
+            ({'name': 'hf'}, 'hf_dmft', {}),
+            ({'name': 'hf'}, 'hf_dmft', {'nval': 4}),
+            ({'name': 'dft', 'xc': 'pbe'}, 'gw_dmft', {'nval': 4, 'gw_full_self_energy': True}),
+        ):
+            with self.subTest(solver=solver, options=options):
+                task = task_spec_from_dict({
+                    'task_type': 'periodic',
+                    'method': {**method, 'restricted': True},
+                    'solver': {'name': solver, 'options': dict(options)} if options else {'name': solver},
+                })
+                serialized = task_spec_to_dict(task)
+                self.assertEqual(serialized['solver']['name'], solver)
+                for key, value in options.items():
+                    self.assertEqual(serialized['solver']['options'][key], value)
+                if not options:
+                    # An empty model section in a full payload must not reclassify it.
+                    reparsed = task_spec_from_partial(serialized)
+                    self.assertEqual(reparsed.task_type, 'periodic')
+                    self.assertEqual(reparsed.method.name, method['name'])
+                    self.assertEqual(reparsed.job.name, 'single_point')
+                    self.assertEqual(reparsed.solver.name, solver)
 
-        self.assertEqual(payload['solver']['name'], 'hf_dmft')
-        self.assertEqual(payload['solver']['options']['nval'], 4)
-
-    def test_periodic_task_round_trip_preserves_gw_dmft_solver(self):
-        task = task_spec_from_dict({
-            'task_type': 'periodic',
-            'method': {'name': 'dft', 'restricted': True, 'xc': 'pbe'},
-            'solver': {
-                'name': 'gw_dmft',
-                'options': {'nval': 4, 'gw_full_self_energy': True},
-            },
-        })
-        payload = task_spec_to_dict(task)
-
-        self.assertEqual(payload['solver']['name'], 'gw_dmft')
-        self.assertEqual(payload['solver']['options']['nval'], 4)
-        self.assertTrue(payload['solver']['options']['gw_full_self_energy'])
-
-    def test_serialized_periodic_task_is_not_reclassified_by_empty_model_defaults(self):
-        task = task_spec_from_dict({
-            'task_type': 'periodic',
-            'method': {'name': 'hf', 'restricted': True},
-            'solver': {'name': 'hf_dmft'},
-        })
-
-        reparsed = task_spec_from_partial(task_spec_to_dict(task))
-
-        self.assertEqual(reparsed.task_type, 'periodic')
-        self.assertEqual(reparsed.method.name, 'hf')
-        self.assertEqual(reparsed.job.name, 'single_point')
-        self.assertEqual(reparsed.solver.name, 'hf_dmft')
-
-    def test_options_reject_unknown_fields(self):
-        with self.assertRaisesRegex(ValueError, r'Unsupported HF\+DMFT solver option'):
-            normalize_hf_dmft_options({'legacy_guess': True})
+    def test_invalid_dmft_options_are_rejected(self):
+        for normalize, options, reason in (
+            (normalize_hf_dmft_options, {'legacy_guess': True}, r'Unsupported HF\+DMFT solver option'),
+            (normalize_hf_dmft_options, {'target_occupancy': 0}, 'target_occupancy must be a positive'),
+            (normalize_gw_dmft_options, {'gw_full_self_energy': False}, 'requires gw_full_self_energy=true'),
+        ):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, reason):
+                normalize(options)
 
     def test_periodic_gw_options_and_reference_contract_are_explicit(self):
         task = task_spec_from_dict({
@@ -509,14 +462,6 @@ class FCDMFTProviderTests(unittest.TestCase):
         self.assertEqual(options['gw_analytic_continuation'], 'pade')
         self.assertEqual(options['gw_real_frequency_points'], 51)
         self.assertTrue(options['gw_finite_size_correction'])
-
-    def test_gw_dmft_options_require_full_matrix_self_energy(self):
-        with self.assertRaisesRegex(ValueError, 'requires gw_full_self_energy=true'):
-            normalize_gw_dmft_options({'gw_full_self_energy': False})
-
-    def test_options_reject_nonpositive_target_occupancy(self):
-        with self.assertRaisesRegex(ValueError, 'target_occupancy must be a positive'):
-            normalize_hf_dmft_options({'target_occupancy': 0})
 
     def test_direct_style_bath_discretization_requires_two_energies(self):
         for method in ('opt', 'direct', 'log'):

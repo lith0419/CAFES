@@ -39,7 +39,7 @@ and the colorbar outside. An explicit `figure_size` (inches) scales this layout.
 ## Content and limits
 
 All `sources[].path` entries in `manifest.json` point to bundled JSON files under
-`examples/`, verified by their `sha256`. Workspace and cluster paths are replaced
+`examples/`. Workspace and cluster paths are replaced
 by `source://` identifiers, which name the archived sources but are not
 downloadable; each `original_archive` records the original path and hash. All
 four Studies are marked `execution_inputs_complete=false`.
@@ -61,7 +61,7 @@ four Studies are marked `execution_inputs_complete=false`.
 Repeated case data are stored as `*.template.json` files: one `row_template`
 plus per-case `changes`, so shared data such as the lattice appear once. The
 Web importer expands them into standard `study-plan.json` and
-`study-report.json` files and checks their `expanded_sha256`. The reader is
+`study-report.json` files. The reader is
 `computational_study_agent/example_storage.py`.
 
 Nothing in the Planner depends on these Study IDs: geometry, active space,

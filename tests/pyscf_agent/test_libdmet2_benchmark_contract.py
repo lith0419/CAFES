@@ -23,9 +23,9 @@ class Libdmet2BenchmarkContractTests(unittest.TestCase):
                      {'fragment_id': 'b', 'label': 'B', 'orbital_indices': [2, 3]}]
         reviewed = [{**fragment, 'valence_orbital_indices': fragment['orbital_indices'],
                      'virtual_orbital_indices': []} for fragment in requested]
-        preparation = {'audit': {'fragment_partition': {'sha256': 'reviewed', 'fragments': reviewed}}}
+        preparation = {'audit': {'fragment_partition': {'fragments': reviewed}}}
         result = {
-            'fragment_partition_sha256': 'reviewed', 'energy': -1.8,
+            'energy': -1.8,
             'electron_count_per_cell': 4., 'correlation_potential_fit': 'fragment_embedding',
             'bath_policy': 'native_valence_svd',
             'energy_decomposition': {'constant_energy': 0.2},
@@ -39,47 +39,40 @@ class Libdmet2BenchmarkContractTests(unittest.TestCase):
         }
         return requested, preparation, result
 
-    def test_multifragment_evidence_accepts_fractional_fragment_charges(self):
-        evidence = verify_multifragment_evidence(*self._multifragment_evidence())
+    def test_multifragment_evidence_checks_membership_sums_and_solver_calls(self):
+        requested, preparation, result = self._multifragment_evidence()
+        evidence = verify_multifragment_evidence(requested, preparation, result)
         self.assertTrue(evidence['passed'])
         self.assertEqual(evidence['population_sum'], 4.)
         self.assertLess(evidence['energy_residual'], 1e-12)
 
-    def test_multifragment_evidence_rejects_missing_or_failed_fragment_solves(self):
-        requested, preparation, original = self._multifragment_evidence()
-        for failure in ('missing_solver', 'empty_calls', 'unconverged', 'missing_energy_evaluations'):
-            result = copy.deepcopy(original)
-            with self.subTest(failure=failure):
-                if failure == 'missing_solver':
-                    result['impurity_solver_details'].pop()
-                elif failure == 'empty_calls':
-                    result['impurity_solver_details'][1]['calls'] = []
-                elif failure == 'unconverged':
-                    result['impurity_solver_details'][1]['calls'][0]['converged'] = False
-                else:
-                    result['impurity_solver_details'][1]['energy_evaluations'] = []
-                with self.assertRaises(AssertionError):
-                    verify_multifragment_evidence(requested, preparation, result)
+        for field, value in (
+            ('bath_policy', 'gamma_full_cell_no_environment'),
+            ('impurity_solver_details', result['impurity_solver_details'][:-1]),
+        ):
+            with self.subTest(field=field), self.assertRaises(AssertionError):
+                verify_multifragment_evidence(requested, preparation, {**result, field: value})
 
-    def test_multifragment_evidence_recomputes_partition_and_cell_sums(self):
-        requested, preparation, original = self._multifragment_evidence()
-        for failure in ('membership', 'fingerprint', 'energy_sum', 'population_sum', 'orbital_roles', 'bath'):
-            result = copy.deepcopy(original)
-            with self.subTest(failure=failure):
-                if failure == 'membership':
-                    result['fragment_results'][1]['orbital_indices'] = [0, 3]
-                elif failure == 'fingerprint':
-                    result['fragment_partition_sha256'] = 'different'
-                elif failure == 'energy_sum':
-                    result['fragment_results'][1]['energy_contribution'] += 0.5
-                elif failure == 'population_sum':
-                    result['fragment_results'][1]['impurity_electron_population'] += 0.5
-                elif failure == 'orbital_roles':
-                    result['fragment_results'][1]['virtual_orbital_indices'] = [2]
-                else:
-                    result['bath_policy'] = 'gamma_full_cell_no_environment'
-                with self.assertRaises(AssertionError):
-                    verify_multifragment_evidence(requested, preparation, result)
+        for field, value in (
+            ('orbital_indices', [0, 3]),
+            ('virtual_orbital_indices', [2]),
+            ('energy_contribution', result['fragment_results'][1]['energy_contribution'] + 0.5),
+            ('impurity_electron_population', result['fragment_results'][1]['impurity_electron_population'] + 0.5),
+        ):
+            changed = copy.deepcopy(result)
+            changed['fragment_results'][1][field] = value
+            with self.subTest(fragment=field), self.assertRaises(AssertionError):
+                verify_multifragment_evidence(requested, preparation, changed)
+
+        for failure in ('calls', 'energy_evaluations', 'unconverged'):
+            changed = copy.deepcopy(result)
+            solver = changed['impurity_solver_details'][1]
+            if failure == 'unconverged':
+                solver['calls'][0]['converged'] = False
+            else:
+                solver[failure] = []
+            with self.subTest(solver=failure), self.assertRaises(AssertionError):
+                verify_multifragment_evidence(requested, preparation, changed)
 
     def test_rank_rejection_requires_known_failure_and_unavailable_final_energy(self):
         report = {'execution_status': 'failed', 'structured_results': {

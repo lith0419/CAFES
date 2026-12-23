@@ -48,9 +48,8 @@ authorized decisions, use `submit_study` on the same Study ID once `can_run=true
 ## Retry, continuation and reconnect
 
 Keep the parent Study and stable Tasks. A selected retry creates new Runs.
-For a custom retry of collected cases, call `get_retry_context`, then pass the
-returned fingerprint, Study ID, selected case IDs and any requested overrides
-to `prepare_retry`. If a review already returned a preview, reuse it.
+For a custom retry of collected cases, pass the Study ID, selected case IDs and
+any requested overrides to `prepare_retry`. If a review already returned a preview, reuse it.
 Check the execution scope, dependent cases, changes and cost before starting.
 Use `start_retry` with the preview's `action_id` (nested under `retry_action`
 for reviews). Only set `approve_cost=true` for approval of that estimate.

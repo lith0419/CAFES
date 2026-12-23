@@ -18,12 +18,16 @@ def _check(check_id, category, observed, operator, **contract):
 
 
 class ResultQualityTests(unittest.TestCase):
-    def test_equal_requires_both_non_null_operands(self):
+    def test_equal_rejects_missing_or_incompatible_operands(self):
+        invalid_pairs = (
+            (None, None), (None, True), (True, None), (True, 1), (0, False),
+            (1, '1'), ('true', True), ({}, {}), ([], []), ([True], [1]),
+            (float('nan'), float('nan')), (float('inf'), float('inf')),
+            (1, float('-inf')), (10 ** 1000, 10 ** 1000),
+        )
         for operands in (
             {}, {'observed': True}, {'expected': True},
-            {'observed': None, 'expected': None},
-            {'observed': None, 'expected': True},
-            {'observed': True, 'expected': None},
+            *({'observed': a, 'expected': b} for a, b in invalid_pairs),
         ):
             with self.subTest(operands=operands):
                 result = evaluate_quality_checks([{
@@ -31,20 +35,6 @@ class ResultQualityTests(unittest.TestCase):
                     'required': True, 'source': 'test.result', **operands,
                 }])
                 self.assertEqual(result['quality_status'], 'blocked')
-                self.assertEqual(result['required_invalid_ids'], ['sector'])
-                self.assertFalse(result['publication_eligible'])
-
-    def test_equal_rejects_incompatible_or_non_scalar_evidence(self):
-        for observed, expected in (
-            (True, 1), (0, False), (1, '1'), ('true', True),
-            ({}, {}), ([], []), ([True], [1]),
-            (float('nan'), float('nan')), (float('inf'), float('inf')),
-            (1, float('-inf')), (10 ** 1000, 10 ** 1000),
-        ):
-            with self.subTest(observed=observed, expected=expected):
-                result = evaluate_quality_checks([
-                    _check('sector', 'constraint', observed, 'equal', expected=expected),
-                ])
                 self.assertEqual(result['required_invalid_ids'], ['sector'])
                 self.assertFalse(result['publication_eligible'])
 
@@ -112,53 +102,32 @@ class ResultQualityTests(unittest.TestCase):
         self.assertEqual(result['quality_status'], 'passed')
         self.assertTrue(result['publication_eligible'])
 
-    def test_required_convergence_failure_requires_review(self):
-        result = evaluate_quality_checks([
-            _check(
-                'energy_change',
-                'convergence',
-                2.0e-5,
-                'absolute_less_than',
-                limit=1.0e-6,
-            ),
-            _check('energy_finite', 'constraint', -1.0, 'finite'),
-        ])
+    def test_required_evidence_determines_review_or_block(self):
+        energy = _check('energy_change', 'convergence', 2e-5, 'absolute_less_than', limit=1e-6)
+        finite = _check('energy_finite', 'constraint', -1.0, 'finite')
+        sector = _check('sector', 'constraint', False, 'equal', expected=True)
+        missing = _check('missing_value', 'convergence', None, 'less_than', limit=1e-6)
+        for checks, status, issue in (
+            ([energy, finite], 'review_required', 'convergence_failed_ids'),
+            ([sector], 'blocked', 'constraint_failed_ids'),
+            ([missing], 'review_required', 'required_invalid_ids'),
+        ):
+            with self.subTest(issue=issue):
+                result = evaluate_quality_checks(checks)
+                self.assertEqual(result['quality_status'], status)
+                self.assertFalse(result['publication_eligible'])
+                self.assertEqual(result[issue], [checks[0]['id']])
 
-        self.assertEqual(result['quality_status'], 'review_required')
-        self.assertFalse(result['publication_eligible'])
-        self.assertEqual(result['convergence_failed_ids'], ['energy_change'])
-
-    def test_required_constraint_failure_blocks_result(self):
-        result = evaluate_quality_checks([
-            _check('sector', 'constraint', False, 'equal', expected=True),
-        ])
-
-        self.assertEqual(result['quality_status'], 'blocked')
-        self.assertFalse(result['publication_eligible'])
-        self.assertEqual(result['constraint_failed_ids'], ['sector'])
-
-    def test_missing_checks_preserve_legacy_behavior(self):
-        result = evaluate_quality_checks(None)
-
-        self.assertEqual(result['evidence_status'], 'legacy_unavailable')
-        self.assertEqual(result['quality_status'], 'legacy')
-        self.assertIsNone(result['publication_eligible'])
-
-
-    def test_missing_convergence_evidence_requires_review(self):
-        result = evaluate_quality_checks([
-            _check('missing_value', 'convergence', None, 'less_than', limit=1.0e-6),
-        ])
-
-        self.assertEqual(result['quality_status'], 'review_required')
-        self.assertEqual(result['required_invalid_ids'], ['missing_value'])
-
-    def test_declared_but_empty_checks_are_not_treated_as_legacy(self):
-        result = evaluate_quality_checks([])
-
-        self.assertEqual(result['evidence_status'], 'available')
-        self.assertEqual(result['quality_status'], 'blocked')
-        self.assertFalse(result['publication_eligible'])
+    def test_missing_and_empty_check_lists_have_distinct_evidence_status(self):
+        for checks, evidence, status, eligible in (
+            (None, 'legacy_unavailable', 'legacy', None),
+            ([], 'available', 'blocked', False),
+        ):
+            with self.subTest(checks=checks):
+                result = evaluate_quality_checks(checks)
+                self.assertEqual(result['evidence_status'], evidence)
+                self.assertEqual(result['quality_status'], status)
+                self.assertIs(result['publication_eligible'], eligible)
 
 
 if __name__ == '__main__':

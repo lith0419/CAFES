@@ -39,7 +39,15 @@ class HubbardDiagnosticTests(unittest.TestCase):
         self.assertIsNone(diagnostics['score'])
         self.assertEqual(diagnostics['level'], 'unknown')
 
-    def test_invalid_spin_density_is_solver_stress_even_if_spin_sum_is_valid(self):
+    def test_invalid_density_or_nonfinite_evidence_indicates_solver_stress(self):
+        def check(result):
+            diagnostics = _compute_strong_correlation_diagnostics(
+                hubbard_dimer_spec(), {'solver': 'ccsd', 'converged': True, **result},
+            )
+            self.assertEqual(diagnostics['physics_level'], 'unknown')
+            self.assertEqual(diagnostics['solver_stress_level'], 'strong')
+            return diagnostics
+
         for alpha, beta, nelec in (
             (np.diag([1.1, -0.1]), np.diag([-0.1, 1.1]), None),
             (np.diag([1., 0.]), np.diag([0., 1.]), [2, 0]),
@@ -47,12 +55,15 @@ class HubbardDiagnosticTests(unittest.TestCase):
         ):
             with self.subTest(alpha=alpha.tolist(), nelec=nelec):
                 summary = _natural_occupation_summary_from_dm1([alpha, beta], nelec=nelec)
-                diagnostics = _compute_strong_correlation_diagnostics(
-                    hubbard_dimer_spec(), {'solver': 'ccsd', 'converged': True, 'natural_occupation_summary': summary},
-                )
-                self.assertEqual(diagnostics['physics_level'], 'unknown')
-                self.assertEqual(diagnostics['solver_stress_level'], 'strong')
+                diagnostics = check({'natural_occupation_summary': summary})
                 self.assertEqual(diagnostics['level_reason'], 'solver_stress')
+        for result in (
+            {'double_excitation_amplitude_summary': {'max_abs_t2': float('nan')}},
+            {'correlation_energy': float('inf'), 'reference_energy': 0.},
+            {'dmet_local_observables': {'double_occupancy': [0.1], 'double_occupancy_reference': [0.]}},
+        ):
+            with self.subTest(result=result):
+                check(result)
 
     def test_context_alone_does_not_establish_correlation(self):
         for converged in (None, True, False):
@@ -73,19 +84,6 @@ class HubbardDiagnosticTests(unittest.TestCase):
             for item in diagnostics['diagnostics']:
                 if item['category'] == 'context':
                     self.assertIsNone(item['score'])
-
-    def test_nonfinite_solver_evidence_and_inconsistent_local_density_are_stress(self):
-        for result in (
-            {'double_excitation_amplitude_summary': {'max_abs_t2': float('nan')}},
-            {'correlation_energy': float('inf'), 'reference_energy': 0.},
-            {'dmet_local_observables': {'double_occupancy': [0.1], 'double_occupancy_reference': [0.]}},
-        ):
-            with self.subTest(result=result):
-                diagnostics = _compute_strong_correlation_diagnostics(
-                    hubbard_dimer_spec(), {'solver': 'ccsd', 'converged': True, **result},
-                )
-                self.assertEqual(diagnostics['physics_level'], 'unknown')
-                self.assertEqual(diagnostics['solver_stress_level'], 'strong')
 
     def test_nonconvergence_and_amplitudes_do_not_raise_physics_score(self):
         summary = _natural_occupation_summary_from_dm1([np.diag([1., 0.]), np.diag([0., 1.])])
@@ -158,7 +156,7 @@ class HubbardDiagnosticTests(unittest.TestCase):
 
     def test_dimer_fci_matches_analytic_correlation_trend(self):
         scores = []
-        for u in (0., 2., 4., 8., 16.):
+        for u in (-8., 0., 2., 4., 8., 16.):
             with self.subTest(u=u), contextlib.redirect_stdout(io.StringIO()):
                 spec = hubbard_dimer_spec()
                 for site in spec['sites']:
@@ -167,7 +165,13 @@ class HubbardDiagnosticTests(unittest.TestCase):
                 diagnostics = result['strong_correlation_diagnostics']
                 radical = math.sqrt(u * u + 16.)
                 self.assertAlmostEqual(result['energy'], (u - radical) / 2., places=8)
-                self.assertAlmostEqual(_item(diagnostics, 'double_occupancy_suppression')['score'], u / radical, places=6)
+                double = _item(diagnostics, 'double_occupancy_suppression')
+                if u < 0:
+                    self.assertEqual(diagnostics['physics_level'], 'strong')
+                    self.assertGreater(double['value']['connected_opposite_spin_density'], 0.)
+                    self.assertIsNone(double['score'])
+                    continue
+                self.assertAlmostEqual(double['score'], u / radical, places=6)
                 self.assertAlmostEqual(result['natural_occupation_summary']['spin_resolved']['score'], u * u / (u * u + 16.), places=8)
                 scores.append(diagnostics['physics_score'])
         self.assertEqual(scores, sorted(scores))
@@ -184,18 +188,6 @@ class HubbardDiagnosticTests(unittest.TestCase):
         self.assertEqual(summary['spin_resolved']['score'], 1.)
         self.assertEqual(diagnostics['physics_level'], 'unknown')
         self.assertIsNone(_item(diagnostics, 'natural_orbital_occupations')['score'])
-
-    def test_attractive_dimer_enhancement_is_not_scored_as_weak_suppression(self):
-        spec = hubbard_dimer_spec()
-        for site in spec['sites']:
-            site['U'] = -8.
-        with contextlib.redirect_stdout(io.StringIO()):
-            result = run_model_hamiltonian_solver(spec, 'fci', ['energy', 'strong_correlation_diagnostics'])
-        diagnostics = result['strong_correlation_diagnostics']
-        self.assertEqual(diagnostics['physics_level'], 'strong')
-        double = _item(diagnostics, 'double_occupancy_suppression')
-        self.assertGreater(double['value']['connected_opposite_spin_density'], 0.)
-        self.assertIsNone(double['score'])
 
     def test_noninteracting_open_shell_doped_and_polarized_chains(self):
         for nalpha, nbeta, u in ((2, 2, 0), (2, 1, 0), (3, 0, 0), (4, 0, 16)):

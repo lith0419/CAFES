@@ -53,8 +53,9 @@ class WebAccessTests(unittest.TestCase):
                 status, _, text = self.request('/api/save-model-hamiltonian-input', method='POST', body=body, **headers)
                 self.assertEqual(status, 200, text)
 
-    def test_same_origin_holds_behind_a_proxy_that_rewrites_host(self):
-        self.assertTrue(is_same_origin({'Sec-Fetch-Site': 'same-origin', 'Origin': 'https://hub.example', 'Host': 'inner:80'}))
+        self.assertTrue(is_same_origin({
+            'Sec-Fetch-Site': 'same-origin', 'Origin': 'https://hub.example', 'Host': 'inner:80',
+        }))
 
     def test_local_server_refuses_foreign_host_names(self):
         self.serve()
@@ -71,7 +72,9 @@ class WebAccessTests(unittest.TestCase):
         for path in ('/', '/?token=wrong', '/?token=', '/api/capabilities', '/assets/shared.js', '/computational-study/'):
             self.assertEqual(self.request(path)[0], 403, path)
         self.assertEqual(self.request('/api/capabilities', method='POST', body='{}')[0], 403)
-        status, headers, _ = self.request('/?token=secret-token', Host='hub.example')
+        with self.assertLogs('pyscf_agent.web.server', 'INFO') as logs:
+            status, headers, _ = self.request('/?token=secret-token', Host='hub.example')
+        self.assertNotIn('secret-token', ''.join(logs.output))
         self.assertEqual((status, headers['Location']), (302, './'))
         cookie, *attributes = headers['Set-Cookie'].split('; ')
         self.assertIn('HttpOnly', attributes)
@@ -85,12 +88,6 @@ class WebAccessTests(unittest.TestCase):
         # The cookie alone does not let another site act for the user.
         self.assertEqual(self.request('/api/capabilities', method='POST', body='{}', Cookie=cookie,
                                       Sec_Fetch_Site='cross-site')[0], 403)
-
-    def test_token_is_not_logged(self):
-        self.serve(access_token='secret-token')
-        with self.assertLogs('pyscf_agent.web.server', 'INFO') as logs:
-            self.request('/?token=secret-token')
-        self.assertNotIn('secret-token', ''.join(logs.output))
 
     def test_pages_and_redirects_stay_below_a_proxy_prefix(self):
         self.serve()

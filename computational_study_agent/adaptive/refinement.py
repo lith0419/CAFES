@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-from pyscf_agent.serialization import json_default
 
 import copy
-import hashlib
-import json
 import math
 from typing import Any, Dict, List, Optional
 
-from dataclasses import asdict, fields
-from pyscf_agent.contracts import RuntimeSpec
+from dataclasses import asdict
 from pyscf_agent.backend.parsing import task_spec_from_partial
+from pyscf_agent.backend.system_input import resolve_system_input
+from pyscf_agent.registry.platform import unsupported_active_space_solver_message
+from pyscf_agent.registry.solvers import automatic_cas_solver, solver_policy
 
 from pyscf_agent.backend.active_space_probe import build_molecular_active_space_probe_request
 
@@ -21,7 +20,9 @@ from .active_space_contracts import (
     active_space_contract_from_case_report,
     active_space_solver_contract_from_request,
     apply_strong_post_cas_correction,
+    normalize_active_space_solver_name,
     request_method_name,
+    routed_request,
     validate_adaptive_solver,
 )
 from .initial_scan import (
@@ -38,13 +39,26 @@ from .initial_scan import (
 )
 from .study_active_space import resolve_study_active_space_contracts
 from ..planner import build_study_plan
-from ..costing import ensure_plan_cost_estimate, molecular_dimensions
-from ..normalization import normalize_system_type
-from ..schema import StudyCase, StudyPlan
+from ..costing import bind_continuation_budget, ensure_plan_cost_estimate, molecular_dimensions, policy_for_new_stage
+from ..normalization import canonical_task_input, normalize_system_type, project_task_input
+from ..schema import StudyCase, StudyPlan, study_options
 from ..study_state import checkpoint_artifact
 
 CAS_METHODS = ('casci', 'casscf')
 DIRECT_ACTIVE_SPACE_PROBE_SCHEMA = 'pyscf-agent.direct-active-space-probe.v1'
+
+
+def _routed_case(case: StudyCase, inputs: Dict[str, Any], *, recovery=False, layout=None) -> StudyCase:
+    """Keep the source coordinates and model, leaving validation of the new task to the next stage."""
+    request = (
+        routed_request(inputs, case.request, recovery=recovery) if layout is None
+        else project_task_input(inputs, case.request, layout)
+    )
+    return StudyCase.from_inputs(
+        case_id=case.case_id, label=case.label, inputs=inputs, request=request,
+        variables=copy.deepcopy(case.variables), operations=copy.deepcopy(case.operations),
+        model_spec=copy.deepcopy(case.model_spec),
+    )
 
 
 def _recovery_solver(current_solver: Any, site_count: Optional[int], options: Dict[str, Any]) -> str:
@@ -80,7 +94,7 @@ def _active_space_is_candidate(active_space: Any) -> bool:
 
 
 def _approved_active_space_from_case_or_decision(case: StudyCase, decision: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    request_active_space = case.request.get('active_space') if isinstance(case.request, dict) else None
+    request_active_space = case.inputs.get('active_space')
     if _active_space_is_approved(request_active_space):
         return copy.deepcopy(request_active_space)
     decision_active_space = decision.get('active_space_contract') if isinstance(decision, dict) else None
@@ -90,7 +104,7 @@ def _approved_active_space_from_case_or_decision(case: StudyCase, decision: Dict
 
 
 def _active_space_candidate_from_case_or_decision(case: StudyCase, decision: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    request_active_space = case.request.get('active_space') if isinstance(case.request, dict) else None
+    request_active_space = case.inputs.get('active_space')
     if _active_space_is_candidate(request_active_space):
         return copy.deepcopy(request_active_space)
     decision_active_space = decision.get('active_space_contract') if isinstance(decision, dict) else None
@@ -100,8 +114,7 @@ def _active_space_candidate_from_case_or_decision(case: StudyCase, decision: Dic
 
 
 def _molecular_size_for_case(case: StudyCase) -> Dict[str, Optional[int]]:
-    request = case.request if isinstance(case.request, dict) else {}
-    size = molecular_dimensions(request)
+    size = molecular_dimensions(case.inputs)
     alpha, beta = size['nalpha'], size['nbeta']
     return {
         'norb': size['norb'],
@@ -155,14 +168,10 @@ def _molecular_recovery_method(
     return None
 
 
-def _molecular_reference_label(request: Dict[str, Any], method: Any = None) -> str:
-    method_name = str(method or request.get('method') or '').strip().lower()
-    restricted = request.get('restricted')
-    try:
-        spin = int(request.get('spin') or 0)
-    except (TypeError, ValueError):
-        spin = 0
-    if method_name in CAS_METHODS and restricted is not False:
+def _molecular_reference_label(request: Dict[str, Any], method: str) -> str:
+    restricted = request.get('method', {}).get('restricted')
+    if method in CAS_METHODS and restricted is not False:
+        spin = resolve_system_input(request).spin
         return 'rohf_spin_adapted' if spin else 'rhf_spin_adapted'
     if restricted is False:
         return 'unrestricted'
@@ -184,19 +193,10 @@ def _configure_molecular_method_request(
 ) -> Dict[str, Any]:
     """Apply method/reference compatibility rules to an adaptive molecular request."""
     method_name = str(method or '').strip().lower()
-    request['method'] = method_name
+    fields = request.setdefault('method', {})
+    fields['name'] = method_name
     if method_name != 'dft':
-        request['xc'] = None
-
-    post_cas = request.get('post_cas')
-    if not isinstance(post_cas, dict):
-        post_cas = {}
-        request['post_cas'] = post_cas
-    sc_nevpt2 = post_cas.get('sc_nevpt2')
-    if not isinstance(sc_nevpt2, dict):
-        sc_nevpt2 = {}
-        post_cas['sc_nevpt2'] = sc_nevpt2
-
+        fields['xc'] = None
     if method_name in CAS_METHODS:
         # Resolve the solver before a new orbital selection replaces active_space.
         validate_adaptive_solver(request)
@@ -205,20 +205,20 @@ def _configure_molecular_method_request(
             request['solver'] = {'name': solver, 'options': options}
         # Adaptive diagnostics may use UHF/UMP2, but the executable CAS route is
         # spin adapted so open-shell cases use ROHF and can support SC-NEVPT2.
-        request['restricted'] = True
+        fields['restricted'] = True
         apply_strong_post_cas_correction(request, strong_post_cas)
     else:
         # A CAS eigensolver belongs to the CAS task only.  Keeping it on an
         # adaptively selected MP2/CC request misstates what actually ran and
         # can leak solver-specific options into unrelated execution paths.
         request.pop('solver', None)
-        sc_nevpt2['enabled'] = False
+        request.setdefault('post_cas', {}).setdefault('sc_nevpt2', {})['enabled'] = False
     return request
 
 
 def _molecular_reference_transition(source_request: Dict[str, Any], target_request: Dict[str, Any]) -> Dict[str, Any]:
-    source_method = str(source_request.get('method') or '').strip().lower()
-    target_method = str(target_request.get('method') or '').strip().lower()
+    source_method = request_method_name(source_request)
+    target_method = request_method_name(target_request)
     source_reference = _molecular_reference_label(source_request, source_method)
     target_reference = _molecular_reference_label(target_request, target_method)
     return {
@@ -244,7 +244,7 @@ def _molecular_recovery_request(
     active_space_candidate: Optional[Dict[str, Any]] = None,
     adaptive_options: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    request = copy.deepcopy(case.request)
+    request = case.inputs
     _configure_molecular_method_request(request, method, strong_post_cas=_strong_post_cas(adaptive_options))
     request['analysis'] = {'outputs': _case_outputs_for_molecular_method(observables, method)}
     if method in CAS_METHODS:
@@ -266,14 +266,9 @@ def _molecular_recovery_request(
 
 
 def _runtime_recovery_request(request: Dict[str, Any], *, minimum_max_cycle: int = 200) -> Dict[str, Any]:
-    next_request = copy.deepcopy(request)
-    runtime_fields = {field.name for field in fields(RuntimeSpec)} | {'runtime'}
-    runtime_input = {key: value for key, value in request.items() if key in runtime_fields}
-    runtime = asdict(task_spec_from_partial(runtime_input).runtime)
+    next_request = canonical_task_input(request)
+    runtime = asdict(task_spec_from_partial({'runtime': next_request.get('runtime', {})}).runtime)
     runtime['max_cycle'] = max(runtime['max_cycle'] * 2, minimum_max_cycle)
-    # Remove shorthand runtime aliases so they cannot override this canonical update.
-    for field in runtime:
-        next_request.pop(field, None)
     next_request['runtime'] = runtime
     return next_request
 
@@ -333,7 +328,17 @@ def _nearest_decision(
     *,
     case_id: Optional[str] = None,
     atom: Any = None,
+    unit: Optional[str] = None,
+    spin: Optional[int] = None,
 ) -> Dict[str, Any]:
+    def check_same_point(decision):
+        # Legacy decisions record only atom text. Check each field that was saved.
+        for field, value in (('atom', atom), ('unit', unit), ('spin', spin)):
+            stored = decision.get('initial_scan_' + field)
+            if stored is not None and stored != value:
+                raise ValueError('Initial-scan geometry differs for {0} ({1})'.format(case_id, field))
+        return decision
+
     if not decisions:
         raise ValueError('Cannot refine a study without initial-scan diagnostic decisions')
     matches = [item for item in decisions if case_id and item.get('case_id') == case_id]
@@ -344,9 +349,7 @@ def _nearest_decision(
         # A partial probe can reuse ordinal IDs for different coordinates.
         # Only treat an ID as authoritative at the same point.
         if not match.get('variables') or not variables or match['variables'] == variables:
-            if match.get('initial_scan_atom') is not None and match['initial_scan_atom'] != atom:
-                raise ValueError('Initial-scan geometry differs for {0}'.format(case_id))
-            return match
+            return check_same_point(match)
     if not variables and case_id:
         raise ValueError('No matching initial-scan decision for {0}'.format(case_id))
     distances = [_decision_distance(variables, item) for item in decisions]
@@ -354,9 +357,7 @@ def _nearest_decision(
     nearest = [item for item, distance in zip(decisions, distances) if math.isclose(distance, best, abs_tol=1e-12)]
     if len(nearest) != 1:
         raise ValueError('Ambiguous initial-scan decisions for {0}'.format(case_id or variables))
-    if best == 0 and nearest[0].get('initial_scan_atom') is not None and nearest[0]['initial_scan_atom'] != atom:
-        raise ValueError('Initial-scan geometry differs for {0}'.format(case_id))
-    return nearest[0]
+    return check_same_point(nearest[0]) if best == 0 else nearest[0]
 
 
 def _case_outputs_for_solver(original_outputs: List[str], solver: str) -> List[str]:
@@ -374,10 +375,8 @@ def _active_space_solver_for_decision(
     selected_decision: Dict[str, Any],
     adaptive_options: Dict[str, Any],
 ) -> str:
-    configured = str(adaptive_options.get('active_space_solver') or 'auto').strip().lower().replace('-', '_')
-    if configured in ('block2', 'dmrg'):
-        configured = 'block2_dmrg'
-    if configured in ('fci', 'block2_dmrg'):
+    configured = normalize_active_space_solver_name(adaptive_options.get('active_space_solver'))
+    if configured:
         return configured
     contract = selected_decision.get('active_space_contract')
     contract = contract if isinstance(contract, dict) else {}
@@ -388,15 +387,18 @@ def _active_space_solver_for_decision(
         or (contract.get('audit_summary') or {}).get('recommended_next_step')
         or ''
     ).strip().lower()
-    if 'block2' in next_step or 'dmrg' in next_step:
-        return 'block2_dmrg'
+    # Audit recommendations encode <solver>_<method>. Respect the solver
+    # only when the registry recognizes the whole name or alias.
+    recommended = normalize_active_space_solver_name(next_step.removesuffix('_casci').removesuffix('_casscf'))
+    if recommended:
+        return recommended
     try:
         ncas = int(contract.get('ncas'))
     except (TypeError, ValueError):
         ncas = None
-    if ncas is not None and ncas > int(adaptive_options.get('max_cas_orbitals') or 14):
-        return 'block2_dmrg'
-    return 'fci'
+    return automatic_cas_solver(
+        large=ncas is not None and ncas > int(adaptive_options.get('max_cas_orbitals') or 14),
+    )
 
 
 def _configure_active_space_solver_request(
@@ -413,19 +415,29 @@ def _configure_active_space_solver_request(
         selected_decision,
         adaptive_options,
     )
-    if solver == 'block2_dmrg':
-        method = 'casscf'
+    policy = solver_policy(solver)
+    if not policy:
+        raise ValueError(unsupported_active_space_solver_message(solver))
+    if policy.adaptive_method:
+        method = policy.adaptive_method
         _configure_molecular_method_request(request, method)
-        options = copy.deepcopy(requested_options)
-        if not options:
-            options = copy.deepcopy(adaptive_options.get('block2_dmrg_options') or {})
-        options.setdefault('preset', 'balanced')
-        options.setdefault('save_mps', True)
-        request['solver'] = {'name': 'block2_dmrg', 'options': options}
+    request['solver'] = {
+        'name': policy.name,
+        'options': policy.routed_options(requested_options, adaptive_options),
+    }
+    if not policy.supports_sc_nevpt2:
         apply_strong_post_cas_correction(request, None)
+    if policy.orbital_ordering:
         orbital_processing = adaptive_options.get('active_space_orbital_processing')
         if isinstance(orbital_processing, dict) and orbital_processing:
             request['orbital_processing'] = copy.deepcopy(orbital_processing)
+    else:
+        orbital_processing = request.get('orbital_processing')
+        if isinstance(orbital_processing, dict):
+            orbital_processing['localization_scope'] = 'analysis'
+            orbital_processing['orbital_ordering'] = 'canonical'
+            orbital_processing['orbital_order'] = []
+    if policy.adaptive_outputs:
         current_analysis = request.get('analysis')
         current_outputs = (
             list(current_analysis.get('outputs') or [])
@@ -435,17 +447,10 @@ def _configure_active_space_solver_request(
         request['analysis'] = {
             'outputs': _dedupe(
                 _case_outputs_for_molecular_method(current_outputs, method)
-                + ['entanglement_diagnostics', 'symmetry_analysis']
+                + list(policy.adaptive_outputs)
             ),
         }
-    else:
-        request['solver'] = {'name': 'fci', 'options': requested_options}
-        orbital_processing = request.get('orbital_processing')
-        if isinstance(orbital_processing, dict):
-            orbital_processing['localization_scope'] = 'analysis'
-            orbital_processing['orbital_ordering'] = 'canonical'
-            orbital_processing['orbital_order'] = []
-    return method, solver
+    return method, policy.name
 
 
 def _casscf_review_active_space(selected_decision: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -474,20 +479,14 @@ def _build_model_refined_plan_from_decisions(
         configured_solver_options = configured_solver_options if isinstance(configured_solver_options, dict) else {}
         solver_options = configured_solver_options.get(solver)
         solver_options = copy.deepcopy(solver_options) if isinstance(solver_options, dict) else {}
-        request = copy.deepcopy(case.request)
-        request['solver'] = {
-            'name': solver,
-            'options': solver_options,
-        } if solver_options else solver
+        request = case.inputs
+        request['solver'] = {'name': solver}
+        if solver_options:
+            request['solver']['options'] = solver_options
+        layout = {'solver': request['solver'] if solver_options else solver}
         request['analysis'] = {'outputs': _case_outputs_for_solver(original_outputs, solver)}
-        refined_cases.append(StudyCase(
-            case_id=case.case_id,
-            label=case.label,
-            request=request,
-            variables=copy.deepcopy(case.variables),
-            operations=copy.deepcopy(case.operations),
-            model_spec=copy.deepcopy(case.model_spec),
-        ))
+        layout['analysis'] = request['analysis']
+        refined_cases.append(_routed_case(case, request, layout=layout))
         decision_log.append({
             'case_id': case.case_id,
             'label': case.label,
@@ -520,15 +519,17 @@ def _build_molecular_refined_plan_from_decisions(
     refined_cases: List[StudyCase] = []
     decision_log = []
     for case in base_plan.cases:
+        request = case.inputs
+        system = resolve_system_input(request)
         selected_decision = _nearest_decision(
-            case.variables, study_decisions, case_id=case.case_id, atom=case.request.get('atom'),
+            case.variables, study_decisions, case_id=case.case_id,
+            atom=system.atom, unit=system.unit, spin=system.spin,
         )
         method = str(
             selected_decision.get('recommended_method')
             or selected_decision.get('recommended_solver')
             or adaptive_options['molecular_method_policy']['weak']
         ).lower()
-        request = copy.deepcopy(case.request)
         _configure_molecular_method_request(request, method, strong_post_cas=_strong_post_cas(adaptive_options))
         request['analysis'] = {'outputs': _case_outputs_for_molecular_method(original_outputs, method)}
         if method in CAS_METHODS:
@@ -560,14 +561,7 @@ def _build_molecular_refined_plan_from_decisions(
         else:
             request['active_space'] = {'enabled': False}
             active_space_solver = method
-        refined_cases.append(StudyCase(
-            case_id=case.case_id,
-            label=case.label,
-            request=request,
-            variables=copy.deepcopy(case.variables),
-            operations=copy.deepcopy(case.operations),
-            model_spec=copy.deepcopy(case.model_spec),
-        ))
+        refined_cases.append(_routed_case(case, request))
         decision_log.append({
             'case_id': case.case_id,
             'label': case.label,
@@ -584,7 +578,7 @@ def _build_molecular_refined_plan_from_decisions(
             'score': selected_decision.get('score'),
             'recommended_solver': active_space_solver,
             'recommended_method': method,
-            'reference_transition': _molecular_reference_transition(case.request, request),
+            'reference_transition': _molecular_reference_transition(case.inputs, request),
             'active_space_contract': copy.deepcopy(selected_decision.get('active_space_contract')),
             'study_active_space_status': selected_decision.get('study_active_space_status'),
             'study_active_space_policy': copy.deepcopy(study_active_space_policy),
@@ -611,7 +605,7 @@ def build_refined_plan_from_decisions(
 ) -> Dict[str, Any]:
     if any('initial_scan_blocked' in (item.get('tags') or []) for item in decisions if isinstance(item, dict)):
         raise ValueError('Cannot build a refined adaptive plan because one or more initial-scan cases were blocked')
-    adaptive_options = _normalize_options(options)
+    adaptive_options = _normalize_options(study_options(spec, options))
     base_spec_payload = _as_study_spec_payload(spec)
     system_type = normalize_system_type(base_spec_payload.get('system_type'))
     if system_type == 'model_hamiltonian':
@@ -639,7 +633,7 @@ def build_refined_plan_from_decisions(
         observables=original_outputs,
         comparison=copy.deepcopy(base_plan.comparison),
         capability_snapshot=copy.deepcopy(base_plan.capability_snapshot),
-        resource_policy=copy.deepcopy(base_plan.resource_policy),
+        resource_policy=policy_for_new_stage(base_plan.resource_policy),
     )
     # Refined methods can be much more expensive than the initial scan, so
     # preserve the caller's policy and estimate this exact set of cases now.
@@ -687,7 +681,7 @@ def _unify_active_space_review_cases(
         active_space['enabled'] = True
         active_space['selection_method'] = 'manual'
         active_space['approved'] = False
-        case.request['active_space'] = active_space
+        case.inputs = {**case.inputs, 'active_space': active_space}
     return resolved_decisions, policy
 
 
@@ -702,7 +696,7 @@ def build_casscf_active_space_review_plan(
     shared molecular active-space probe first so no case receives a fabricated
     frontier-space fallback.
     """
-    adaptive_options = _normalize_options(options)
+    adaptive_options = _normalize_options(study_options(spec, options))
     base_spec_payload = _as_study_spec_payload(spec)
     if normalize_system_type(base_spec_payload.get('system_type')) != 'molecular':
         return None
@@ -713,7 +707,7 @@ def build_casscf_active_space_review_plan(
     target_case_count = 0
 
     for case in base_plan.cases:
-        requested_method = request_method_name(case.request)
+        requested_method = request_method_name(case.inputs)
         if requested_method not in CAS_METHODS:
             continue
         target_case_count += 1
@@ -734,15 +728,7 @@ def build_casscf_active_space_review_plan(
         active_space['enabled'] = True
         active_space['selection_method'] = 'manual'
         active_space['approved'] = False
-        request['active_space'] = active_space
-        review_cases.append(StudyCase(
-            case_id=case.case_id,
-            label=case.label,
-            request=request,
-            variables=copy.deepcopy(case.variables),
-            operations=copy.deepcopy(case.operations),
-            model_spec=copy.deepcopy(case.model_spec),
-        ))
+        review_cases.append(_routed_case(case, request))
         review_decision = {
             'case_id': case.case_id,
             'label': case.label,
@@ -760,7 +746,7 @@ def build_casscf_active_space_review_plan(
             ).format(requested_method.upper()),
             'next_step': 'Approve or edit the proposed ActiveSpaceAudit, then run this CASSCF/CASCI calculation.',
         }
-        solver, _solver_options = _request_solver_contract(case.request)
+        solver, _solver_options = _request_solver_contract(case.inputs)
         if solver:
             review_decision['recommended_solver'] = solver
         review_decisions.append(review_decision)
@@ -780,7 +766,7 @@ def build_casscf_active_space_review_plan(
         observables=observables,
         comparison=copy.deepcopy(base_plan.comparison),
         capability_snapshot=copy.deepcopy(base_plan.capability_snapshot),
-        resource_policy=copy.deepcopy(base_plan.resource_policy),
+        resource_policy=policy_for_new_stage(base_plan.resource_policy),
     )
     ensure_plan_cost_estimate(review_plan)
     return {
@@ -792,14 +778,9 @@ def build_casscf_active_space_review_plan(
 
 
 def _request_solver_contract(request: Dict[str, Any]) -> tuple[Optional[str], Dict[str, Any]]:
-    solver = request.get('solver') if isinstance(request, dict) else None
-    if isinstance(solver, dict):
-        name = str(solver.get('name') or '').strip().lower().replace('-', '_') or None
-        options = solver.get('options') if isinstance(solver.get('options'), dict) else {}
-        return name, copy.deepcopy(options)
-    if isinstance(solver, str) and solver.strip():
-        return solver.strip().lower().replace('-', '_'), {}
-    return None, {}
+    solver = request.get('solver', {})
+    name = str(solver.get('name') or '').strip().lower().replace('-', '_') or None
+    return name, copy.deepcopy(solver.get('options', {}))
 
 
 def build_casscf_active_space_probe_plan(
@@ -808,7 +789,7 @@ def build_casscf_active_space_probe_plan(
 ) -> Optional[Dict[str, Any]]:
     """Build per-case numerical probes for direct CAS requests without evidence."""
 
-    adaptive_options = _normalize_options(options)
+    adaptive_options = _normalize_options(study_options(spec, options))
     base_spec_payload = _as_study_spec_payload(spec)
     if normalize_system_type(base_spec_payload.get('system_type')) != 'molecular':
         return None
@@ -818,35 +799,28 @@ def build_casscf_active_space_probe_plan(
     strategy = adaptive_options.get('initial_scan_strategy') or 'auto'
 
     for case in base_plan.cases:
-        requested_method = request_method_name(case.request)
+        requested_method = request_method_name(case.inputs)
         if requested_method not in CAS_METHODS:
             continue
         target_cases.append(case.to_dict())
         if _active_space_candidate_from_case_or_decision(case, {}):
             continue
-        target_solver, target_solver_options = _request_solver_contract(case.request)
-        request_active_space = case.request.get('active_space')
-        selection_method = (
-            request_active_space.get('selection_method')
-            if isinstance(request_active_space, dict)
-            else None
-        )
+        target_solver, target_solver_options = _request_solver_contract(case.inputs)
+        probe_request = case.inputs
+        request_active_space = probe_request.get('active_space', {})
         probe = build_molecular_active_space_probe_request(
-            case.request,
+            probe_request,
             strategy=strategy,
             target_method=requested_method,
             target_solver=target_solver,
             target_solver_options=target_solver_options,
-            selection_method=selection_method,
+            selection_method=request_active_space.get('selection_method'),
         )
-        probe_cases.append(StudyCase(
-            case_id=case.case_id,
-            label=case.label,
-            request=probe['request'],
-            variables=copy.deepcopy(case.variables),
-            operations=copy.deepcopy(case.operations),
-            model_spec=copy.deepcopy(case.model_spec),
-        ))
+        # The shared builder also emits a flat output list for single-task callers.
+        # Only its nested list includes the original analysis outputs here.
+        probe['request'].pop('outputs', None)
+        request = canonical_task_input(probe['request'])
+        probe_cases.append(_routed_case(case, request))
 
     if not probe_cases:
         return None
@@ -869,7 +843,7 @@ def build_casscf_active_space_probe_plan(
         ),
         comparison=copy.deepcopy(base_plan.comparison),
         capability_snapshot=copy.deepcopy(base_plan.capability_snapshot),
-        resource_policy=copy.deepcopy(base_plan.resource_policy),
+        resource_policy=policy_for_new_stage(base_plan.resource_policy),
         workflow_provenance=provenance,
     )
     ensure_plan_cost_estimate(probe_plan)
@@ -922,7 +896,7 @@ def build_casscf_active_space_review_from_probe(
             source = 'per-case molecular active-space probe'
         if not candidate:
             continue
-        request = copy.deepcopy(target_case.request)
+        request = target_case.inputs
         method = request_method_name(request) or 'casscf'
         _configure_molecular_method_request(request, method, strong_post_cas=_strong_post_cas(adaptive_options))
         candidate['enabled'] = True
@@ -939,14 +913,7 @@ def build_casscf_active_space_review_from_probe(
             adaptive_options,
         )
         solver, _solver_options = _request_solver_contract(request)
-        review_cases.append(StudyCase(
-            case_id=target_case.case_id,
-            label=target_case.label,
-            request=request,
-            variables=copy.deepcopy(target_case.variables),
-            operations=copy.deepcopy(target_case.operations),
-            model_spec=copy.deepcopy(target_case.model_spec),
-        ))
+        review_cases.append(_routed_case(target_case, request))
         review_decision = {
             'case_id': target_case.case_id,
             'label': target_case.label,
@@ -984,7 +951,7 @@ def build_casscf_active_space_review_from_probe(
         observables=observables,
         comparison=copy.deepcopy(plan.comparison),
         capability_snapshot=copy.deepcopy(plan.capability_snapshot),
-        resource_policy=copy.deepcopy(plan.resource_policy),
+        resource_policy=policy_for_new_stage(plan.resource_policy),
     )
     ensure_plan_cost_estimate(review_plan)
     return {
@@ -999,7 +966,7 @@ def _case_model_site_count(case: StudyCase) -> Optional[int]:
     sites = case.model_spec.get('sites') if isinstance(case.model_spec, dict) else None
     if isinstance(sites, list):
         return len(sites)
-    model_hamiltonian = case.request.get('model_hamiltonian') if isinstance(case.request, dict) else {}
+    model_hamiltonian = case.inputs.get('model_hamiltonian', {})
     spec = model_hamiltonian.get('spec') if isinstance(model_hamiltonian, dict) else {}
     sites = spec.get('sites') if isinstance(spec, dict) else None
     return len(sites) if isinstance(sites, list) else None
@@ -1042,10 +1009,10 @@ def build_recovery_plan_for_unresolved_refined_cases(
         failure_description = 'did not converge' if initial_status == 'unconverged' else 'failed during execution'
         decision = decision_by_id.get(case.case_id, {})
         if refined_plan.system_type == 'model_hamiltonian':
-            current_solver = row.get('solver') or case.request.get('solver')
+            current_solver = row.get('solver') or case.inputs.get('solver', {}).get('name')
             solver = _recovery_solver(current_solver, _case_model_site_count(case), adaptive_options)
-            request = _runtime_recovery_request(case.request)
-            request['solver'] = solver
+            request = _runtime_recovery_request(case.inputs)
+            request['solver'] = {'name': solver}
             current_method = current_solver
             recovery_method = solver
             recovery_action = 'switch_solver' if str(solver).lower() != str(current_solver or '').lower() else 'increase_max_cycle'
@@ -1055,17 +1022,17 @@ def build_recovery_plan_for_unresolved_refined_cases(
                 request.get('runtime', {}).get('max_cycle'),
             )
         else:
-            current_method = row.get('method') or request_method_name(case.request) or row.get('solver')
+            current_method = row.get('method') or request_method_name(case.inputs) or row.get('solver')
             # A spin mismatch needs a reviewed solver change. Switching methods
             # or increasing the iteration limit cannot resolve the spin choice.
             if row.get('cas_spin_state') == 'mismatch':
                 continue
             recovery_method = _molecular_recovery_method(current_method, case, decision, adaptive_options)
-            _, solver_options = active_space_solver_contract_from_request(case.request)
+            _, solver_options = active_space_solver_contract_from_request(case.inputs)
             if solver_options.get('total_spin') is not None and recovery_method not in CAS_METHODS:
                 recovery_method = current_method
             if not recovery_method:
-                recovery_method = str(current_method or case.request.get('method') or 'hf').strip().lower()
+                recovery_method = str(current_method or request_method_name(case.inputs) or 'hf').strip().lower()
             active_space_candidate = _recovery_active_space_candidate(case, decision, adaptive_options)
             request = _runtime_recovery_request(_molecular_recovery_request(
                 case,
@@ -1096,14 +1063,8 @@ def build_recovery_plan_for_unresolved_refined_cases(
                     recovery_method.upper(),
                     request.get('runtime', {}).get('max_cycle'),
                 )
-        recovery_cases.append(StudyCase(
-            case_id=case.case_id,
-            label=case.label,
-            request=request,
-            variables=copy.deepcopy(case.variables),
-            operations=copy.deepcopy(case.operations),
-            model_spec=copy.deepcopy(case.model_spec),
-        ))
+        layout = {'runtime': request['runtime'], 'solver': solver} if refined_plan.system_type == 'model_hamiltonian' else None
+        recovery_cases.append(_routed_case(case, request, recovery=True, layout=layout))
         diagnostic_level = decision.get('diagnostic_level') or decision.get('level')
         physics_level = decision.get('physics_level') or diagnostic_level
         recovery_tags = _dedupe(
@@ -1150,7 +1111,7 @@ def build_recovery_plan_for_unresolved_refined_cases(
                 else None
             ),
             'reference_transition': (
-                _molecular_reference_transition(case.request, request)
+                _molecular_reference_transition(case.inputs, request)
                 if refined_plan.system_type == 'molecular'
                 else None
             ),
@@ -1166,7 +1127,7 @@ def build_recovery_plan_for_unresolved_refined_cases(
         observables=copy.deepcopy(refined_plan.observables),
         comparison=copy.deepcopy(refined_plan.comparison),
         capability_snapshot=copy.deepcopy(refined_plan.capability_snapshot),
-        resource_policy=copy.deepcopy(refined_plan.resource_policy),
+        resource_policy=policy_for_new_stage(refined_plan.resource_policy),
     )
     ensure_plan_cost_estimate(recovery_plan)
     return {
@@ -1203,14 +1164,14 @@ def _molecular_atom_symbols(atom: Any) -> List[str]:
 
 
 def _effective_restricted_reference(request: Dict[str, Any]) -> bool:
-    explicit = request.get('restricted')
+    explicit = request.get('method', {}).get('restricted')
     if explicit is not None:
         return bool(explicit)
-    method = str(request.get('method') or '').strip().lower()
+    method = request_method_name(request)
     if method in CAS_METHODS:
         return True
     try:
-        return int(request.get('spin') or 0) == 0
+        return int(request.get('system', {}).get('spin') or 0) == 0
     except (TypeError, ValueError):
         return True
 
@@ -1218,7 +1179,7 @@ def _effective_restricted_reference(request: Dict[str, Any]) -> bool:
 def _reference_label(request: Dict[str, Any]) -> str:
     restricted = _effective_restricted_reference(request)
     try:
-        spin = int(request.get('spin') or 0)
+        spin = int(request.get('system', {}).get('spin') or 0)
     except (TypeError, ValueError):
         spin = 0
     if restricted and spin:
@@ -1233,14 +1194,15 @@ def _continuation_contract(
 ) -> Optional[Dict[str, Any]]:
     if not isinstance(request, dict):
         return None
-    symbols = _molecular_atom_symbols(request.get('atom'))
-    basis = str(request.get('basis') or '').strip().lower()
-    method = str(request.get('method') or '').strip().lower()
+    system = request.get('system', {})
+    symbols = _molecular_atom_symbols(system.get('atom'))
+    basis = str(system.get('basis') or '').strip().lower()
+    method = request_method_name(request)
     if not symbols or not basis or not method:
         return None
     try:
-        charge = int(request.get('charge') or 0)
-        spin = int(request.get('spin') or 0)
+        charge = int(system.get('charge') or 0)
+        spin = int(system.get('spin') or 0)
     except (TypeError, ValueError):
         return None
     contract = {
@@ -1258,18 +1220,7 @@ def _continuation_contract(
 def _case_request_from_report(case_report: Dict[str, Any], fallback: StudyCase) -> Dict[str, Any]:
     task_report = case_report.get('task_report') if isinstance(case_report, dict) else None
     executed_spec = task_report.get('task_spec') if isinstance(task_report, dict) else None
-    if isinstance(executed_spec, dict):
-        system = executed_spec.get('system') if isinstance(executed_spec.get('system'), dict) else {}
-        method = executed_spec.get('method') if isinstance(executed_spec.get('method'), dict) else {}
-        return {
-            'atom': system.get('atom'),
-            'basis': system.get('basis'),
-            'charge': system.get('charge'),
-            'spin': system.get('spin'),
-            'method': method.get('name'),
-            'restricted': method.get('restricted'),
-        }
-    return fallback.request if isinstance(fallback.request, dict) else {}
+    return canonical_task_input(executed_spec) if isinstance(executed_spec, dict) else fallback.inputs
 
 
 def _case_coordinate(case: StudyCase, coordinate: Optional[str]) -> Optional[float]:
@@ -1352,7 +1303,7 @@ def _path_restart_anchor(
     )
     target_contract = _continuation_contract(target_request, include_method=False)
     target_coordinate = _case_coordinate(target_case, coordinate)
-    target_method = str(target_row.get('method') or target_request.get('method') or '').strip().lower()
+    target_method = str(target_row.get('method') or request_method_name(target_request)).strip().lower()
     target_reference = _reference_label(target_request)
     if not target_contract or target_coordinate is None or not target_method:
         return None
@@ -1381,7 +1332,7 @@ def _path_restart_anchor(
         candidates.append({
             'case_id': source_case_id,
             'coordinate': source_coordinate,
-            'method': str(source_row.get('method') or source_request.get('method') or '').strip().lower(),
+            'method': str(source_row.get('method') or request_method_name(source_request)).strip().lower(),
             'reference': _reference_label(source_request),
             'target_method': target_method,
             'target_reference': target_reference,
@@ -1400,20 +1351,13 @@ def _path_restart_case(
     case: StudyCase,
     source: Dict[str, Any],
 ) -> StudyCase:
-    request = copy.deepcopy(case.request)
+    request = case.inputs
     request['initial_state'] = {
         'mode': 'projected_1rdm',
         'source_case_id': source['case_id'],
         'source_artifact': copy.deepcopy(source['artifact']),
     }
-    return StudyCase(
-        case_id=case.case_id,
-        label=case.label,
-        request=request,
-        variables=copy.deepcopy(case.variables),
-        operations=copy.deepcopy(case.operations),
-        model_spec=copy.deepcopy(case.model_spec),
-    )
+    return _routed_case(case, request, layout={})
 
 
 def _path_restart_self_source(
@@ -1425,7 +1369,7 @@ def _path_restart_self_source(
     artifact = checkpoint_artifact(reports_by_id.get(case.case_id) or {}, 'one_particle_state')
     request = _case_request_from_report(reports_by_id.get(case.case_id) or {}, case)
     position = _case_coordinate(case, coordinate)
-    method = str(row.get('method') or request.get('method') or '').strip().lower()
+    method = str(row.get('method') or request_method_name(request)).strip().lower()
     if not artifact or position is None or not method:
         return None
     return {
@@ -1449,7 +1393,7 @@ def _path_restart_deferred_source(
     """Describe a 1RDM that the preceding case will produce in this branch."""
     request = _case_request_from_report(reports_by_id.get(source_case.case_id) or {}, source_case)
     position = _case_coordinate(source_case, coordinate)
-    method = str(source_row.get('method') or request.get('method') or '').strip().lower()
+    method = str(source_row.get('method') or request_method_name(request)).strip().lower()
     if position is None or not method:
         return None
     return {
@@ -1489,48 +1433,26 @@ def _path_restart_approval_branch(
 
 def path_window_restart_approval(
     restart_decisions: List[Dict[str, Any]],
+    plans: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Build the review contract for explicit bidirectional continuation."""
-    review_items = [
-        item
-        for item in restart_decisions
-        if isinstance(item, dict) and item.get('approval_required')
-    ]
+    review_cost = any(
+        not plan['cost_estimate']['can_execute'] for plan in (plans or {}).values()
+    )
+    review_items = []
+    for item in restart_decisions:
+        if not isinstance(item, dict):
+            continue
+        if item.get('approval_required'):
+            review_items.append(item)
+        elif review_cost:
+            review_items.append(dict(item, approval_reason='cost_review_required'))
     if not review_items:
         return None
-    contract = [
-        {
-            key: item.get(key)
-            for key in (
-                'case_id',
-                'target_method',
-                'target_reference',
-                'window_case_ids',
-                'left_source_case_id',
-                'left_source_coordinate',
-                'left_source_method',
-                'left_source_reference',
-                'left_source_mode',
-                'right_source_case_id',
-                'right_source_coordinate',
-                'right_source_method',
-                'right_source_reference',
-                'right_source_mode',
-                'left_source_artifact',
-                'right_source_artifact',
-                'approval_reason',
-            )
-        }
-        for item in review_items
-    ]
-    token = hashlib.sha256(
-        json.dumps(contract, ensure_ascii=False, sort_keys=True, default=json_default, allow_nan=False).encode('utf-8')
-    ).hexdigest()
-    return {
+    approval = {
         'schema': 'pyscf-agent.path-restart-approval.v1',
         'kind': 'path_restart_approval',
         'status': 'approval_required',
-        'approval_token': token,
         'case_ids': [str(item.get('case_id')) for item in review_items],
         'items': [
             {
@@ -1569,6 +1491,9 @@ def path_window_restart_approval(
             'Review the exact seed and propagation chain before execution.'
         ),
     }
+    if plans:
+        bind_continuation_budget(approval, plans)
+    return approval
 
 
 def build_path_window_restart_plans(
@@ -1695,7 +1620,7 @@ def build_path_window_restart_plans(
             row = rows_by_id.get(case_id) or {}
             left_source = sources_by_direction['left'][case_id]
             right_source = sources_by_direction['right'][case_id]
-            target_method = str(row.get('method') or case.request.get('method') or '').strip().lower()
+            target_method = str(row.get('method') or request_method_name(case.inputs) or '').strip().lower()
             target_reference = _reference_label(
                 _case_request_from_report(reports_by_id.get(case.case_id) or {}, case)
             )
@@ -1720,7 +1645,7 @@ def build_path_window_restart_plans(
                 'case_id': case.case_id,
                 'label': case.label,
                 'variables': copy.deepcopy(case.variables),
-                'method': row.get('method') or case.request.get('method'),
+                'method': row.get('method') or request_method_name(case.inputs),
                 'target_method': target_method,
                 'target_reference': target_reference,
                 'initial_state_kind': 'scf_reference_1rdm',
@@ -1755,7 +1680,7 @@ def build_path_window_restart_plans(
                     'Recompute {0} with the same target method while propagating the AO-projected '
                     'SCF-reference 1RDM through adjacent cases from both coordinate directions. '
                     'Accept a replacement only when the branches agree.'
-                ).format(str(row.get('method') or case.request.get('method') or 'method').upper()),
+                ).format(str(row.get('method') or request_method_name(case.inputs) or 'method').upper()),
                 'next_step': (
                     'Compare the two same-method continuation branches. If they disagree or the path '
                     'remains non-smooth, review a unified local CASSCF ActiveSpaceAudit.'
@@ -1800,11 +1725,11 @@ def build_path_window_restart_plans(
             observables=copy.deepcopy(refined_plan.observables),
             comparison=copy.deepcopy(refined_plan.comparison),
             capability_snapshot=copy.deepcopy(refined_plan.capability_snapshot),
-            resource_policy=copy.deepcopy(refined_plan.resource_policy),
+            resource_policy=policy_for_new_stage(refined_plan.resource_policy),
         )
         ensure_plan_cost_estimate(restart_plan)
         plans[direction] = restart_plan.to_dict()
-    approval = path_window_restart_approval(branch_decisions)
+    approval = path_window_restart_approval(branch_decisions, plans)
     return {
         'path_window_restart_plans': plans,
         'path_window_restart_decisions': branch_decisions,
@@ -2272,16 +2197,8 @@ def build_path_refinement_plan(
             reviewed_active_space['approved'] = False
             reviewed_active_space['enabled'] = True
             reviewed_active_space['selection_method'] = 'manual'
-            request['active_space'] = reviewed_active_space
-            current_method = row.get('method') or case.request.get('method') or 'unknown'
-            path_cases.append(StudyCase(
-                case_id=case.case_id,
-                label=case.label,
-                request=request,
-                variables=copy.deepcopy(case.variables),
-                operations=copy.deepcopy(case.operations),
-                model_spec=copy.deepcopy(case.model_spec),
-            ))
+            current_method = row.get('method') or request_method_name(case.inputs) or 'unknown'
+            path_cases.append(_routed_case(case, request, recovery=True))
             path_decisions.append({
                 'case_id': case.case_id,
                 'label': case.label,
@@ -2328,7 +2245,7 @@ def build_path_refinement_plan(
         observables=copy.deepcopy(refined_plan.observables),
         comparison=copy.deepcopy(refined_plan.comparison),
         capability_snapshot=copy.deepcopy(refined_plan.capability_snapshot),
-        resource_policy=copy.deepcopy(refined_plan.resource_policy),
+        resource_policy=policy_for_new_stage(refined_plan.resource_policy),
     )
     ensure_plan_cost_estimate(path_plan)
     return {

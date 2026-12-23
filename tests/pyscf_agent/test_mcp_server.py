@@ -47,16 +47,16 @@ class StructuredTaskPreparationTests(unittest.TestCase):
         self.assertTrue(prepared['workflow_configuration'])
         self.assertEqual(executor.mock_calls, [])
 
-    def test_missing_geometry_and_unsupported_method_are_invalid(self):
-        service = CalculationApplicationService()
+    def test_validation_rejects_missing_geometry_unsupported_methods_and_unknown_schemas(self):
+        executor = Mock()
+        service = CalculationApplicationService(task_executor=executor)
         self.assertFalse(service.validate_task_spec({})['valid'])
         invalid = service.validate_task_spec(dict(H2, method='invented_method'))
         self.assertFalse(invalid['valid'])
         self.assertTrue(any(e['code'] == 'unsupported_method' for e in invalid['errors']))
-
-    def test_unknown_contract_version_is_rejected_before_normalization(self):
         with self.assertRaises(ValueError):
-            CalculationApplicationService().validate_task_spec(dict(H2, schema='task.v999'))
+            service.validate_task_spec(dict(H2, schema='task.v999'))
+        self.assertEqual(executor.mock_calls, [])
 
 
 class MCPCommandTests(unittest.TestCase):

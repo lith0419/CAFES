@@ -317,7 +317,7 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(status.value, 200)
         self.assertEqual(json.loads(body.decode('utf-8'))['status']['state'], 'cancelled')
 
-    def test_handle_execution_targets_request_returns_public_registry(self):
+    def test_unknown_execution_target_is_rejected_with_the_public_registry(self):
         registry = ExecutionTargetRegistry(
             {'local': LocalExecutor(request_runner=DummyBackend().execute_request)},
             default_target='local',
@@ -331,11 +331,16 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(payload['default_target'], 'local')
         self.assertEqual(payload['targets'][0]['label'], 'Local')
 
-    def test_handle_resource_profiles_request_returns_safe_scheduler_limits(self):
-        registry = ExecutionTargetRegistry(
-            {'amarel': ProfileExecutor()},
-            default_target='amarel',
+        status, _, body = web_api.handle_run_request(
+            json.dumps({'prepared_request': '{"basis": "sto-3g"}', 'execution_target': 'missing'}).encode(),
+            execution_targets=registry,
         )
+        self.assertEqual(status.value, 400)
+        self.assertIn('Available targets: local', json.loads(body)['error'])
+
+    def test_public_scheduler_profile_can_be_selected_for_execution(self):
+        executor = ProfileExecutor()
+        registry = ExecutionTargetRegistry({'amarel': executor}, default_target='amarel')
 
         status, _headers, body = web_api.handle_resource_profiles_request(
             registry,
@@ -351,13 +356,6 @@ class WebApiTests(unittest.TestCase):
             {'id': 'memory_intensive', 'label': 'Memory Intensive', 'memory_mb': 65536},
         ])
         self.assertNotIn('remote_host', payload)
-
-    def test_handle_run_request_forwards_selected_resource_profile(self):
-        executor = ProfileExecutor()
-        registry = ExecutionTargetRegistry(
-            {'amarel': executor},
-            default_target='amarel',
-        )
 
         status, _headers, _body = web_api.handle_run_request(
             json.dumps({
@@ -396,23 +394,6 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(status.value, 200)
         self.assertEqual(local_backend.calls, [])
         self.assertEqual(len(remote_backend.calls), 1)
-
-    def test_handle_run_request_rejects_unknown_execution_target(self):
-        registry = ExecutionTargetRegistry(
-            {'local': LocalExecutor(request_runner=DummyBackend().execute_request)},
-            default_target='local',
-        )
-
-        status, _headers, body = web_api.handle_run_request(
-            json.dumps({
-                'prepared_request': '{"basis": "sto-3g"}',
-                'execution_target': 'missing',
-            }).encode('utf-8'),
-            execution_targets=registry,
-        )
-
-        self.assertEqual(status.value, 400)
-        self.assertIn('Available targets: local', json.loads(body.decode('utf-8'))['error'])
 
     def test_handle_capabilities_request_exposes_statuses(self):
         status, headers, body = web_api.handle_capabilities_request()
@@ -466,38 +447,18 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(payload['locale'], 'en')
         self.assertEqual(builder.feedback_calls[0]['locale'], 'en')
 
-    def test_build_agent_request_preserves_model_hamiltonian_file_payload(self):
-        request_text = web_api.build_agent_request({
-            'task_type': 'model_hamiltonian',
-            'model_hamiltonian_input_file': '/tmp/pyscf_model_hamiltonian_input.py',
-            'solver': 'fci',
-            'outputs': ['energy', 'strong_correlation_diagnostics'],
-        })
-
-        payload = json.loads(request_text)
-        self.assertEqual(payload['task_type'], 'model_hamiltonian')
-        self.assertEqual(payload['model_hamiltonian_input_file'], '/tmp/pyscf_model_hamiltonian_input.py')
-        self.assertEqual(payload['solver'], 'fci')
-        self.assertEqual(payload['outputs'], ['energy', 'strong_correlation_diagnostics'])
-
-    def test_build_agent_request_omits_stale_inline_model_spec_when_file_is_present(self):
-        request_text = web_api.build_agent_request({
-            'task_type': 'model_hamiltonian',
+    def test_model_file_request_preserves_outputs_and_ignores_a_stale_inline_model(self):
+        request = {
+            'task_type': 'model_hamiltonian', 'solver': 'fci',
             'model_hamiltonian_input_file': '/tmp/current_model_input.py',
-            'model_hamiltonian': {
-                'spec': {
-                    'model': 'hubbard',
-                    'nelec': [3, 3],
-                    'sites': [],
-                    'bonds': [],
-                }
-            },
-            'solver': 'fci',
-        })
-
-        payload = json.loads(request_text)
-        self.assertEqual(payload['model_hamiltonian_input_file'], '/tmp/current_model_input.py')
-        self.assertNotIn('model_hamiltonian', payload)
+        }
+        stale = {'spec': {'model': 'hubbard', 'nelec': [3, 3], 'sites': [], 'bonds': []}}
+        outputs = ['energy', 'strong_correlation_diagnostics']
+        for extra in ({'outputs': outputs}, {'model_hamiltonian': stale}):
+            with self.subTest(fields=list(extra)):
+                payload = json.loads(web_api.build_agent_request({**request, **extra}))
+                expected = dict(request, outputs=outputs) if 'outputs' in extra else request
+                self.assertEqual(payload, expected)
 
     def test_build_agent_request_preserves_advanced_molecular_fields(self):
         request_text = web_api.build_agent_request({
@@ -613,34 +574,18 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(payload['preview']['seekpath_preview']['spacegroup_number'], 221)
         self.assertGreater(payload['preview']['seekpath_preview']['explicit_point_count'], 0)
 
-    def test_handle_periodic_structure_preview_request_validates_seekpath_controls(self):
-        status, _headers, body = web_api.handle_periodic_structure_preview_request(
-            json.dumps({
-                'structure_format': 'poscar',
-                'structure_text': (
-                    'Helium cell\n1.0\n5 0 0\n0 5 0\n0 0 5\n'
-                    'He\n1\nDirect\n0 0 0\n'
-                ),
-                'seekpath_symprec': 1.0,
-                'seekpath_reference_distance': 0.001,
-            }).encode('utf-8')
-        )
-
-        payload = json.loads(body.decode('utf-8'))
-        self.assertEqual(status.value, 400)
-        self.assertIn('SeeK-path symmetry tolerance', payload['error'])
-
-    def test_handle_periodic_structure_preview_request_reports_parse_error(self):
-        status, _headers, body = web_api.handle_periodic_structure_preview_request(
-            json.dumps({
-                'structure_format': 'poscar',
-                'structure_text': 'not a POSCAR',
-            }).encode('utf-8')
-        )
-
-        payload = json.loads(body.decode('utf-8'))
-        self.assertEqual(status.value, 400)
-        self.assertIn('Periodic structure preview failed', payload['error'])
+    def test_periodic_preview_reports_invalid_controls_and_structure_errors(self):
+        for data, error in (
+            ({'structure_text': 'Helium cell\n1.0\n5 0 0\n0 5 0\n0 0 5\nHe\n1\nDirect\n0 0 0\n',
+              'seekpath_symprec': 1.0, 'seekpath_reference_distance': 0.001}, 'SeeK-path symmetry tolerance'),
+            ({'structure_text': 'not a POSCAR'}, 'Periodic structure preview failed'),
+        ):
+            with self.subTest(error=error):
+                status, _, body = web_api.handle_periodic_structure_preview_request(
+                    json.dumps({'structure_format': 'poscar', **data}).encode()
+                )
+                self.assertEqual(status.value, 400)
+                self.assertIn(error, json.loads(body)['error'])
 
     def test_run_directory_comes_from_the_request_or_the_model_input_file(self):
         with tempfile.TemporaryDirectory() as root:
@@ -727,34 +672,23 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(status.value, 400)
         self.assertIn('fixed to auto', payload['error'])
 
-    def test_handle_prepare_request_returns_json_error_on_builder_exception(self):
-        status, headers, body = web_api.handle_prepare_request(
-            json.dumps({
-                'messages': [{'role': 'user', 'content': 'Calculate the properties of propane'}],
-                'request': 'Calculate the properties of propane',
-                'task_spec': {},
-            }).encode('utf-8'),
-            llm_request_builder=ExplodingLLMBuilder(),
-        )
-
-        payload = json.loads(body.decode('utf-8'))
-        self.assertEqual(status.value, 500)
-        self.assertEqual(headers['Content-Type'], 'application/json; charset=utf-8')
-        self.assertNotIn('builder exploded', payload['error'])
-        self.assertIn('Internal server error', payload['error'])
-
-    def test_handle_run_request_returns_json_error_on_backend_exception(self):
-        status, headers, body = web_api.handle_run_request(
-            json.dumps({'prepared_request': '{"basis": "sto-3g"}'}).encode('utf-8'),
-            task_executor=LocalExecutor(request_runner=ExplodingBackend().execute_request),
-            llm_request_builder=None,
-        )
-
-        payload = json.loads(body.decode('utf-8'))
-        self.assertEqual(status.value, 500)
-        self.assertEqual(headers['Content-Type'], 'application/json; charset=utf-8')
-        self.assertNotIn('backend exploded', payload['error'])
-        self.assertIn('Internal server error', payload['error'])
+    def test_internal_errors_return_json_without_exception_details(self):
+        goal = 'Calculate the properties of propane'
+        for handler, request, options, detail in (
+            (web_api.handle_prepare_request,
+             {'messages': [{'role': 'user', 'content': goal}], 'request': goal, 'task_spec': {}},
+             {'llm_request_builder': ExplodingLLMBuilder()}, 'builder exploded'),
+            (web_api.handle_run_request, {'prepared_request': '{"basis": "sto-3g"}'},
+             {'task_executor': LocalExecutor(request_runner=ExplodingBackend().execute_request),
+              'llm_request_builder': None}, 'backend exploded'),
+        ):
+            with self.subTest(handler=handler.__name__):
+                status, headers, body = handler(json.dumps(request).encode(), **options)
+                self.assertEqual(status.value, 500)
+                self.assertEqual(headers['Content-Type'], 'application/json; charset=utf-8')
+                error = json.loads(body)['error']
+                self.assertNotIn(detail, error)
+                self.assertIn('Internal server error', error)
 
     def test_handle_result_analysis_request_returns_formal_analysis(self):
         builder = DummyLLMBuilder({})

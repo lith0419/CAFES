@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from computational_study_agent.application import StudyApplicationService
+from computational_study_agent.case_runs import report_case
 from computational_study_agent.executor import run_study
 from computational_study_agent.grid.refinement import build_point
 from computational_study_agent.planner import build_study_plan
@@ -25,7 +26,9 @@ class LiveGridProgressTests(unittest.TestCase):
             plan = json.loads((directory / 'study-plan.json').read_text())
             state = load_checkpoint(directory / 'study-state.json', initial.study_id)
             grid = json.loads((directory / 'grid-refinement-state.json').read_text())
-            first = state['cases'][plan['cases'][0]['case_id']]
+            # This hand-written v1 row can coexist with the other cases' indexed runs.
+            key = plan['cases'][0]['case_id']
+            first = state['cases'][key] = report_case(state['cases'][key])
             old_energy = first['task_report']['structured_results']['final_energy']
             first['execution'] = {'pending': True, 'run_id': 'retry-2', 'attempt_count': 2}
             first['attempt_count'] = 2

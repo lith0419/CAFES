@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-import hashlib
 import json
 from pathlib import Path
 import sys
@@ -29,18 +28,6 @@ def _source_version(path):
     except (OSError, SyntaxError, ValueError, TypeError):
         pass
     return ''
-
-
-def _source_digest(root, relative_paths):
-    digest = hashlib.sha256()
-    try:
-        for relative in sorted(relative_paths):
-            content = (root / relative).read_bytes()
-            digest.update(str(relative).encode('utf-8') + b'\0')
-            digest.update(content + b'\0')
-    except OSError:
-        return ''
-    return digest.hexdigest()
 
 
 def libdmet2_availability():
@@ -81,9 +68,6 @@ def libdmet2_availability():
         reason = 'Missing optional dependencies: {0}.'.format(', '.join(missing))
     else:
         reason = ''
-    source_paths = [path.relative_to(root) for path in root.rglob('*.py')] if new_api else []
-    source_paths = [path for path in source_paths
-                    if not any(part in ('test', 'tests', '__pycache__') for part in path.parts)]
     namespace_manifest = {}
     if root:
         try:
@@ -94,7 +78,7 @@ def libdmet2_availability():
                 namespace_manifest = {
                     key: namespace_manifest[key] for key in (
                         'schema', 'upstream_version', 'distribution', 'distribution_version',
-                        'namespace', 'source_sha256', 'transformed_sha256', 'rewriter_version',
+                        'namespace', 'rewriter_version',
                     ) if key in namespace_manifest
                 }
         except (OSError, ValueError):
@@ -107,8 +91,6 @@ def libdmet2_availability():
         'library_available': spec is not None, 'api_family': family,
         'module_path': origin, 'source_root': str(root.parent) if root else '',
         'version': _source_version(Path(origin)) if origin else '',
-        'source_sha256': _source_digest(root, source_paths) if new_api else '',
-        'api_fingerprint': _source_digest(root, new_files) if new_api else '',
         'namespace_manifest': namespace_manifest,
         'missing_dependencies': missing, 'mixed_modules': sorted(set(mixed_modules)),
         'supported_stages': (['embedding_preparation', 'periodic_dmet']

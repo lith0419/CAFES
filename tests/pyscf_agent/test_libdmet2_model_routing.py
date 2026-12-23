@@ -52,7 +52,8 @@ class LibDMET2ModelRoutingTests(unittest.TestCase):
         self.assertFalse(task.embedding.enabled)
         self.assertEqual(_validate_embedding_spec(task), [])
         self.assertEqual(_validate_model_solver_spec(task, task.model_hamiltonian.spec), [])
-        compiled = self.compile(model_request())
+        registry = default_registry()
+        compiled = compile_task_workflow(task_spec_to_dict(task), registry.modules_for(scope='task'))
         self.assertIn('embedding.libdmet2.model_dmet', compiled.execution_order)
         self.assertFalse(any(module.startswith('embedding.libdmet.') for module in compiled.execution_order))
         self.assertNotIn('embedding.libdmet2.prepare_subspace', compiled.execution_order)
@@ -60,6 +61,17 @@ class LibDMET2ModelRoutingTests(unittest.TestCase):
         self.assertEqual(node['runtime_id'], 'pyscf_agent.providers.libdmet2.model.prepare_model_dmet_provider')
         self.assertLess(compiled.execution_order.index('embedding.libdmet2.model_dmet'),
                         compiled.execution_order.index('core.input_generation'))
+
+        from pyscf_agent.backend.module_runtime import get_default_runtime_registry
+
+        self.assertEqual(registry.registry_issues(), ())
+        self.assertEqual(validate_runtime_configuration(compiled.to_dict(),
+                                                        get_default_runtime_registry()), ())
+        capability = registry.capability('dmet', namespace='model_hamiltonian.solver')
+        self.assertEqual(capability.required_provider_ids, ())
+        self.assertEqual(capability.metadata['provider_selector'], 'embedding.provider')
+        self.assertEqual(registry.module_for_capability('embedding.method.model_dmet_libdmet2').provider_id,
+                         'provider.libdmet2')
 
     def test_default_provider_keeps_legacy_seed_and_solver(self):
         request = model_request()
@@ -69,51 +81,39 @@ class LibDMET2ModelRoutingTests(unittest.TestCase):
         self.assertIn('embedding.libdmet.dmet', compiled.execution_order)
         self.assertNotIn('embedding.libdmet2.model_dmet', compiled.execution_order)
 
-    def test_model_module_is_bound_and_registry_has_one_capability_owner(self):
-        from pyscf_agent.backend.module_runtime import get_default_runtime_registry
-
-        registry = default_registry()
-        self.assertEqual(registry.registry_issues(), ())
-        self.assertEqual(validate_runtime_configuration(self.compile(model_request()).to_dict(),
-                                                        get_default_runtime_registry()), ())
-        capability = registry.capability('dmet', namespace='model_hamiltonian.solver')
-        self.assertEqual(capability.required_provider_ids, ())
-        self.assertEqual(capability.metadata['provider_selector'], 'embedding.provider')
-        self.assertEqual(registry.module_for_capability('embedding.method.model_dmet_libdmet2').provider_id,
-                         'provider.libdmet2')
-
-    def test_new_prepare_uses_only_new_availability(self):
+    def test_model_preparation_requires_model_api_without_probing_legacy_runtime(self):
         from pyscf_agent.providers.libdmet2.model import prepare_model_dmet_provider
 
-        state = {'task_spec': task_spec_to_dict(task_spec_from_dict(model_request()))}
-        with mock.patch('pyscf_agent.providers.libdmet2.model.libdmet2_availability',
-                        return_value={'available': True, 'model_dmet_available': True}), \
-             mock.patch('pyscf_agent.providers.libdmet.module.libdmet_availability',
-                        side_effect=AssertionError('legacy runtime must not be probed')):
-            prepared = prepare_model_dmet_provider(state, SimpleNamespace(configuration={}))
-        self.assertEqual(prepared['solver_provider']['provider'], 'libdmet2')
-        self.assertEqual(prepared['solver_provider']['configuration']['reference_density_guess'], 'af')
+        for available in (True, False):
+            state = {'task_spec': task_spec_to_dict(task_spec_from_dict(model_request()))}
+            info = {'available': True, 'model_dmet_available': available}
+            if not available:
+                info['missing_model_files'] = ['dmet/udmet.py']
+            with self.subTest(model_api=available), mock.patch(
+                'pyscf_agent.providers.libdmet2.model.libdmet2_availability', return_value=info,
+            ), mock.patch(
+                'pyscf_agent.providers.libdmet.module.libdmet_availability',
+                side_effect=AssertionError('legacy runtime must not be probed'),
+            ):
+                invocation = SimpleNamespace(configuration={})
+                if available:
+                    prepared = prepare_model_dmet_provider(state, invocation)
+                    self.assertEqual(prepared['solver_provider']['provider'], 'libdmet2')
+                    self.assertEqual(prepared['solver_provider']['configuration']['reference_density_guess'], 'af')
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'RDMET/UDMET model API'):
+                        prepare_model_dmet_provider(state, invocation)
 
-    def test_periodic_api_alone_is_insufficient_for_model_prepare(self):
-        from pyscf_agent.providers.libdmet2.model import prepare_model_dmet_provider
-
-        state = {'task_spec': task_spec_to_dict(task_spec_from_dict(model_request()))}
-        with mock.patch('pyscf_agent.providers.libdmet2.model.libdmet2_availability', return_value={
-            'available': True, 'model_dmet_available': False, 'missing_model_files': ['dmet/udmet.py'],
-        }), self.assertRaisesRegex(RuntimeError, 'RDMET/UDMET model API'):
-            prepare_model_dmet_provider(state, SimpleNamespace(configuration={}))
-
-    def test_validation_does_not_fall_back_for_unknown_provider(self):
-        task = task_spec_from_dict(model_request('typo'))
-        errors = _validate_model_solver_spec(task, task.model_hamiltonian.spec)
-        self.assertEqual(errors[0]['code'], 'unsupported_model_dmet_provider')
-
-    def test_non_dmet_model_rejects_new_provider(self):
-        request = model_request()
-        request['solver'] = {'name': 'fci'}
-        task = task_spec_from_dict(request)
-        errors = _validate_model_solver_spec(task, task.model_hamiltonian.spec)
-        self.assertEqual(errors[0]['code'], 'unsupported_libdmet2_model_solver')
+    def test_invalid_model_provider_and_solver_pairs_do_not_fall_back(self):
+        non_dmet = dict(model_request(), solver={'name': 'fci'})
+        for request, code in (
+            (model_request('typo'), 'unsupported_model_dmet_provider'),
+            (non_dmet, 'unsupported_libdmet2_model_solver'),
+        ):
+            with self.subTest(code=code):
+                task = task_spec_from_dict(request)
+                errors = _validate_model_solver_spec(task, task.model_hamiltonian.spec)
+                self.assertEqual(errors[0]['code'], code)
 
     def test_new_validation_enforces_common_model_constraints(self):
         for options in ({'impurity_solver': 'unsupported'}, {'reference': 'invalid'},

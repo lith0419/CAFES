@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import unittest
 
-from tests.computational_study_agent.support import StudyAgentTestCase, planner_ui_source
+from tests.computational_study_agent.support import SHARED_WEB_ASSET_DIR, StudyAgentTestCase, planner_ui_source
 from computational_study_agent.application import StudyApplicationService
 from computational_study_agent.web_ui import build_study_index_html
 
@@ -149,7 +149,16 @@ class PlannerWebUiTests(StudyAgentTestCase):
             html.index('function firstPreviewCaseVariables(spec)'):
             html.index('function renderMolecularTaskSetup(spec)')
         ]
+        preview_source += html[
+            html.index('function planInputResolutionMarkup(plan)'):
+            html.index('function costEstimateRequiresApproval(estimate)')
+        ]
         script = """
+          const assert = require('node:assert/strict');
+          const summary = {};
+          const document = { getElementById: () => summary };
+          %s
+          const { escapeHtml } = AgentUI;
           let currentPlan = null;
           %s
           const spec = {
@@ -168,7 +177,17 @@ class PlannerWebUiTests(StudyAgentTestCase):
           if (plannedPreview.atom !== 'N 0 0 0; N 0 0 1.2') {
             throw new Error('Preview did not prefer the resolved planned case.');
           }
-        """ % preview_source
+          renderPlanSummary({ ...currentPlan, input_resolutions: [
+            { field: 'method.name', supplied: 'Kohn-Sham', resolved: 'dft', case_ids: ['case-0001'] },
+            { field: 'solver.name', supplied: '<solver>', resolved: 'fci',
+              case_ids: Array.from({ length: 500 }, (_, i) => 'scan-' + i) },
+          ] });
+          assert.match(summary.innerHTML, /method.name.*Kohn-Sham.*→.*dft.*case-0001/);
+          assert.match(summary.innerHTML, /solver.name.*&lt;solver&gt;.*→.*fci.*500 cases/);
+          assert.doesNotMatch(summary.innerHTML, /scan-|<solver>/);
+          renderPlanSummary(currentPlan);
+          assert.doesNotMatch(summary.innerHTML, /input-resolutions|Kohn-Sham/);
+        """ % ((SHARED_WEB_ASSET_DIR / 'shared.js').read_text(encoding='utf-8'), preview_source)
         subprocess.run(['node', '--input-type=commonjs', '-'], input=script, check=True, capture_output=True, text=True)
 
     @unittest.skipUnless(shutil.which('node'), 'node is not installed')

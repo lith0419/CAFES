@@ -168,9 +168,7 @@ class TranslatedDensityRestartTests(LegacyLibDmetTestCase):
                     site['U'] = 0.3
                 for bond in target_spec['bonds']:
                     bond['V'] = bond['effective_V'] = 0.15
-                target_options = dict(options, max_iterations=1, reference_density_source={
-                    key: artifact[key] for key in ('path', 'sha256')
-                })
+                target_options = dict(options, max_iterations=1, reference_density_source={'path': artifact['path']})
                 target = run_model_hamiltonian_solver(
                     target_spec, solver_name='dmet', outputs=['energy'],
                     solver_options=target_options, scratch_directory=root + '/target',

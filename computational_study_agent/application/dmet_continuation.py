@@ -6,8 +6,9 @@ import copy
 import uuid
 
 from pyscf_agent.artifacts import default_artifact_repository
-from pyscf_agent.serialization import json_fingerprint
-from ..costing import ensure_plan_cost_estimate, require_plan_cost_approval
+from pyscf_agent.serialization import same_json
+from ..case_runs import is_pending
+from ..costing import approve_plan_cost, require_plan_cost_approval, same_cost
 from ..dmet_branches import (
     analyze_branches,
     candidates,
@@ -18,11 +19,13 @@ from ..dmet_branches import (
 )
 from ..dmet_phase_plots import write_phase_plots
 from ..locking import study_lock
-from ..retry import RetryAction, saved_revision
+from ..retry import RetryAction, current_retry_plan
 from ..schema import StudyPlan
 from ..study_state import load_checkpoint, read_json
 from .background import invocation_lock, launch_study
-from .retries import _prepare_retry, _write as write_retry, run_retry_invocation
+from .retries import (
+    _prepare_retry, _write as write_retry, retry_invocation_request, run_retry_invocation,
+)
 
 
 def _write(directory, record):
@@ -75,10 +78,15 @@ def analyze_dmet_branches(self, study_id, *, policy=None, work_dir=None):
         return _analyze(self, directory, normalize_policy(policy))
 
 
+def _remove_density_source(case):
+    inputs = case.inputs
+    inputs['solver']['options'].pop('reference_density_source', None)
+    case.inputs = inputs
+
+
 def _options(case, mixing, iterations):
-    if not isinstance(case.request.get('solver'), dict):
-        case.request['solver'] = {'name': case.request.get('solver'), 'options': {}}
-    options = case.request['solver'].setdefault('options', {})
+    inputs = case.inputs
+    options = inputs['solver'].setdefault('options', {})
     options.update(
         correlation_potential_mixing=mixing,
         max_iterations=iterations,
@@ -86,6 +94,7 @@ def _options(case, mixing, iterations):
         bath_spin_dimension_policy='max',
         initial_correlation_potential='zero',
     )
+    case.inputs = inputs
     return options
 
 
@@ -126,9 +135,10 @@ def prepare_dmet_continuation(
         plan = StudyPlan.from_dict(read_json(directory / 'study-plan.json'))
         state = _state(directory)
         if any(
-            (c.get('execution') or {}).get('pending') for c in state['cases'].values()
+            is_pending(c) for c in state['cases'].values()
         ):
             raise ValueError('Collect pending Runs before preparing continuation')
+        plan, _ = current_retry_plan(plan, state, directory)
         if case_ids is not None and (
             not isinstance(case_ids, list)
             or not case_ids
@@ -197,11 +207,12 @@ def prepare_dmet_continuation(
                 budget_case = copy.deepcopy(case)
                 budget_case.case_id += '-continuation-' + branch
                 # A cost preview never resolves an obsolete previous source.
-                budget_case.request['solver']['options'].pop(
-                    'reference_density_source', None
-                )
+                _remove_density_source(budget_case)
                 budget_cases.append(budget_case)
         budget = copy.deepcopy(plan)
+        # A new sweep has a different scope from the original Study.
+        budget.resource_policy['approved'] = False
+        budget.resource_policy.pop('approval_scope', None)
         budget.cases, budget.grid_refinement, budget.cost_estimate = (
             budget_cases,
             {},
@@ -209,22 +220,19 @@ def prepare_dmet_continuation(
         )
         budget, issues = self.validate_plan(budget)
         self._raise_for_issues('dmet_continuation', issues)
+        budget = self._bind_plan_resources(budget, budget.resource_policy.get('resource_profile'))
         record = {
             'schema': 'pyscf-agent.dmet-continuation-action.v1',
             'action_id': uuid.uuid4().hex,
             'study_id': study_id,
             'status': 'prepared',
-            'base_study_fingerprint': saved_revision(directory),
-            'execution_config_fingerprint': json_fingerprint(
-                self._execution_config or {}
-            ),
             'steps': steps,
             'max_runs': len(steps),
             'policy': policy,
             'mixing': mixing,
             'max_iterations': max_iterations,
             'transfer': 'mean_field_density_only',
-            'cost_estimate': ensure_plan_cost_estimate(budget),
+            'cost_estimate': budget.cost_estimate,
             'budget_plan': budget.to_dict(),
         }
         _write(directory, record)
@@ -244,19 +252,15 @@ def start_dmet_continuation(
                 'started': False,
                 'status': record['status'],
             }
-        if saved_revision(directory) != record['base_study_fingerprint']:
-            raise ValueError('Study changed since continuation preview; preview again')
-        if (
-            json_fingerprint(self._execution_config or {})
-            != record['execution_config_fingerprint']
-        ):
-            raise ValueError('Execution target changed since continuation preview')
         budget = StudyPlan.from_dict(record['budget_plan'])
+        preview = record['cost_estimate']
+        budget = self._bind_plan_resources(budget, budget.resource_policy.get('resource_profile'))
+        if not same_cost(preview, budget.cost_estimate):
+            raise ValueError('Continuation budget or resource profile changed; preview again')
         if approve_cost is True:
-            budget.resource_policy['approved'] = True
-            budget.cost_estimate['approved'] = True
-            budget.cost_estimate.setdefault('policy', {})['approved'] = True
-        require_plan_cost_approval(budget)
+            approve_plan_cost(budget, require_preview_match=True, stage='dmet_continuation')
+        else:
+            require_plan_cost_approval(budget)
         config = self._execution_config
         if config is None:
             description = self._task_executor.describe() if self._task_executor else {}
@@ -268,7 +272,7 @@ def start_dmet_continuation(
                 'execution_target': 'local',
                 'local_wall_time_seconds': description.get('wall_time_seconds'),
             }
-        record['status'] = 'submitted'
+        record.update(status='submitted', budget_plan=budget.to_dict(), cost_estimate=budget.cost_estimate)
         _write(directory, record)
         try:
             return dict(
@@ -290,24 +294,42 @@ def start_dmet_continuation(
             raise
 
 
+def _check_step_budget(budget, index, step, retry):
+    """Match one reviewed slot, allowing only the documented donor reselection."""
+    slot = budget.cases[index]
+    actual = StudyPlan.from_dict(retry['plan'])
+    if (slot.case_id != step['case_id'] + '-continuation-' + step['branch']
+            or [case.case_id for case in actual.cases] != [step['case_id']]):
+        raise ValueError('Continuation step is outside the reviewed sweep')
+    case = actual.cases[0]
+    case.case_id = slot.case_id
+    _remove_density_source(case)
+    if (not same_json(case.request, slot.request)
+            or actual.resource_policy.get('resource_profile') != budget.resource_policy.get('resource_profile')):
+        raise ValueError('Continuation step or resource profile changed since preview')
+    estimate = actual.cost_estimate['cases'][0]
+    limit = budget.cost_estimate['cases'][index]
+    for key in ('work_units', 'memory_mb'):
+        if estimate.get(key) != limit.get(key):
+            raise ValueError('Continuation step cost changed since preview')
+
+
 def run_continuation_invocation(self, directory, request):
     with study_lock(directory / 'dmet-continuations'):
         record = _read(directory, request['action_id'])
         if record['status'] != 'submitted':
             return
-        if saved_revision(directory) != record['base_study_fingerprint']:
-            record.update(
-                status='failed', error='Study changed before continuation execution'
-            )
-            _write(directory, record)
-            raise ValueError(record['error'])
         record['status'] = 'running'
         _write(directory, record)
         try:
+            budget = StudyPlan.from_dict(record['budget_plan'])
+            require_plan_cost_approval(budget)
+            if not (len(budget.cases) == len(record['steps']) == record['max_runs']):
+                raise ValueError('Continuation step count differs from the reviewed budget')
             _analyze(self, directory, record['policy'])
-            for step in record['steps']:
-                plan = StudyPlan.from_dict(read_json(directory / 'study-plan.json'))
-                target = next(c for c in plan.cases if c.case_id == step['case_id'])
+            for index, step in enumerate(record['steps']):
+                target = copy.deepcopy(budget.cases[index])
+                target.case_id = step['case_id']
                 options = _options(target, record['mixing'], record['max_iterations'])
                 donor = select_donor(
                     target,
@@ -327,7 +349,6 @@ def run_continuation_invocation(self, directory, request):
                     'source_case_id': donor['case_id'],
                     'source_run_id': donor['run_id'],
                     'path': donor['density_artifact']['path'],
-                    'sha256': donor['density_artifact']['sha256'],
                 }
                 overrides = {
                     'solver.options.' + k: options[k]
@@ -346,17 +367,14 @@ def run_continuation_invocation(self, directory, request):
                     directory.name,
                     [target.case_id],
                     {target.case_id: overrides},
-                    saved_revision(directory),
                     reason=f'{step["branch"]} density continuation ({step["direction"]})',
                 )
                 # Internal steps belong to this sweep and must never become a
                 # separately runnable pending review if the coordinator stops.
                 retry = _prepare_retry(self, action, directory, persist=False)
-                # This step is covered by the reviewed finite maximum-run budget.
-                retry['plan']['resource_policy']['approved'] = True
-                retry['plan']['cost_estimate']['approved'] = True
-                retry['plan']['cost_estimate'].setdefault('policy', {})['approved'] = (
-                    True
+                _check_step_budget(budget, index, step, retry)
+                retry['cost_estimate'] = approve_plan_cost(
+                    retry['plan'], require_preview_match=True, stage='dmet_continuation_step',
                 )
                 retry['status'] = 'submitted'
                 step.update(
@@ -367,22 +385,7 @@ def run_continuation_invocation(self, directory, request):
                 run_retry_invocation(
                     self,
                     directory,
-                    {
-                        'action_id': retry['action_id'],
-                        'plan': retry['plan'],
-                        'retry_guard': {
-                            k: copy.deepcopy(retry[k])
-                            for k in (
-                                'action',
-                                'execution_case_ids',
-                                'base_case_fields',
-                            )
-                        },
-                        'kwargs': {
-                            'rerun_case_ids': [target.case_id],
-                            'locale': request.get('locale', 'en'),
-                        },
-                    },
+                    retry_invocation_request(retry, retry['plan'], request.get('locale', 'en')),
                 )
                 current = _state(directory)['cases'][target.case_id]['task_report']
                 step.update(

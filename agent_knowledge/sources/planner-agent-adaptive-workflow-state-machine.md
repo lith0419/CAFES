@@ -110,11 +110,11 @@ approval message after the case is resolved.
 - `acknowledge`
 
 `approve_cost_estimate` is available only for a deterministic estimate bound to
-the current plan fingerprint. Approval cannot be inferred or set by the LLM.
+the current cases, budget and limits. Approval cannot be inferred or set by the LLM.
 `approve_path_restart` is likewise bound to the displayed local window and
-anchor fingerprint.
+anchors.
 `approve_mps_continuation` is bound to the displayed source checkpoint,
-compatibility checks, executor identity, and continuation-plan fingerprint.
+compatibility checks, executor identity, and continuation plan.
 
 Actions that change method, active space, or runtime construct a validated
 subset plan. They do not mutate already succeeded cases.

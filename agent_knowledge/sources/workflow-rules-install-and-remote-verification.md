@@ -96,14 +96,14 @@ worktree-specific `remote.ini`, runtime identity, and binding. The deployment
 reuses the configured server Python/dependencies and derives a server profile
 from the chosen base profile; it does not provision a new scientific environment.
 
-With `require_runtime_match=true`, `SshSlurmExecutor` checks the local source
-snapshot and compares the remote environment/release ids, source revision,
-source fingerprint, and public contract. Changes to deployable source, including the
-packaged Wiki, require a new matching deployment before further submissions.
+With `require_runtime_match=true`, `SshSlurmExecutor` compares the local release
+record with the remote environment/release ids, source revision, and public
+contract. Local edits made after a deployment are not detected; deploy again
+after changing source, including the packaged Wiki.
 Do not disable the identity requirement to hide a stale deployment. Ordinary
 profiles without this option still use their configured RPC/cluster checks.
 
-Deployment source fingerprints are separate from scientific artifact
+Deployment records are separate from scientific artifact
 references. Dataset generation on an SSH target returns a lightweight receipt;
 only explicit dataset collection transfers the generated arrays to the client.
 

@@ -181,7 +181,7 @@ DMET_REFERENCE_DENSITY_OPTIONS = tuple(
 )
 ACTIVE_SPACE_SOLVER_OPTIONS = tuple(
     [('auto', 'Auto')] + [
-        (capability.id, 'block2 DMRG' if capability.id == 'block2_dmrg' else capability.label)
+        (capability.id, capability.metadata.get('short_label', capability.label))
         for capability in default_registry().capabilities(
             namespace='molecular.active_space_solver', backend_allowed=True
         )
@@ -196,15 +196,12 @@ ACTIVE_SPACE_LOCALIZATION_OPTIONS = tuple(
         if capability.id in ('boys', 'pipek_mezey')
     ]
 )
-_BLOCK2_CAPABILITY = default_registry().capability(
-    'block2_dmrg', namespace='molecular.active_space_solver'
-)
 ACTIVE_SPACE_ORDERING_OPTIONS = tuple(
     (ordering, ordering.capitalize())
-    for ordering in (
-        (_BLOCK2_CAPABILITY.metadata.get('orbital_ordering') or ['canonical'])
-        if _BLOCK2_CAPABILITY is not None
-        else ['canonical']
+    for ordering in dict.fromkeys(
+        ordering
+        for capability in default_registry().capabilities(namespace='molecular.active_space_solver', backend_allowed=True)
+        for ordering in capability.metadata.get('orbital_ordering', ['canonical'])
     )
 )
 

@@ -11,6 +11,10 @@ def _evidence(name: str, path: str, *, optional: bool = False) -> EvidenceContra
 
 
 def build_default_task_gate_contracts() -> List[GateContract]:
+    # The platform registry builds these contracts during initialization.
+    from ..registry.defaults.task_input import BLOCK2_ALIASES
+
+    block2_names = ('block2_dmrg', *BLOCK2_ALIASES)
     return [
         GateContract(
             gate_id='core.task_compilation',
@@ -55,7 +59,7 @@ def build_default_task_gate_contracts() -> List[GateContract]:
                 _evidence('solver_provider', 'solver_provider', optional=True),
             ),
             compatibility=ModuleCompatibility(task_types=('molecular', 'model_hamiltonian')),
-            activation_rules=(ActivationRule('solver.name', 'in', ('block2_dmrg', 'block2', 'block2-dmrg', 'dmrg')),),
+            activation_rules=(ActivationRule('solver.name', 'in', block2_names),),
             after=('task.input_readiness',),
             priority=20,
             description='Require one usable block2 provider distribution before DMRG execution.',

@@ -57,60 +57,37 @@ class LibDMET2FragmentRequestTests(unittest.TestCase):
         task.embedding.fragments[0]['orbital_indices'].append(9)
         self.assertEqual(request, original)
 
-    def test_invalid_fragment_containers_are_not_replaced_by_default(self):
-        for fragments in (None, {}, '', '0,1', 0, [None], [0], [[], _fragments()[0]]):
-            request = _request()
-            request['embedding']['fragments'] = fragments
+    def test_invalid_fragment_containers_and_partitions_are_rejected(self):
+        a, b = _fragments()
+        for fragments in (
+            None, {}, '', '0,1', 0, [None], [0], [[], a], [a, None],
+            [a, dict(b, orbital_indices=[1, 2])],  # overlapping orbitals
+            *([a, dict(b, fragment_id=key)] for key in ('a', '', '   ', 0)),
+        ):
             with self.subTest(fragments=fragments), self.assertRaises(ValueError):
+                request = _request()
+                request['embedding']['fragments'] = fragments
                 task_spec_from_dict(request)
 
-    def test_invalid_fragment_members_are_not_silently_dropped(self):
-        request = _request()
-        request['embedding']['fragments'] = [_fragments()[0], None]
-        with self.assertRaises(ValueError):
-            task_spec_from_dict(request)
-
-    def test_fragment_indices_require_unique_nonnegative_integers(self):
+    def test_fragment_and_subspace_indices_require_unique_nonnegative_integers(self):
         for indices in (None, [], '0,1', 0, [True], [1.0], ['1'], [-1], [0, 0]):
             request = _request()
             request['embedding']['fragments'] = [{'fragment_id': 'a', 'orbital_indices': indices}]
-            with self.subTest(indices=indices), self.assertRaises(ValueError):
+            with self.subTest(fragment=indices), self.assertRaises(ValueError):
                 task_spec_from_dict(request)
-
-    def test_explicit_subspace_indices_are_not_coerced_or_deduplicated(self):
-        for field in ('correlated_orbital_indices', 'correlated_atom_indices'):
-            for values in (None, '0,1', [True], [1.0], ['1'], [-1], [0, 0]):
+            if indices == [] or indices == 0:
+                continue
+            for field in ('correlated_orbital_indices', 'correlated_atom_indices'):
                 request = _request()
-                request['embedding'][field] = values
-                with self.subTest(field=field, values=values), self.assertRaises(ValueError):
+                request['embedding'][field] = indices
+                with self.subTest(field=field, indices=indices), self.assertRaises(ValueError):
                     task_spec_from_dict(request)
-
-    def test_fragment_identifiers_are_unique_and_nonempty(self):
-        for ids in (('same', 'same'), ('a', ''), ('a', '   '), ('a', 0)):
-            request = _request()
-            request['embedding']['fragments'] = [
-                {'fragment_id': ids[0], 'orbital_indices': [0]},
-                {'fragment_id': ids[1], 'orbital_indices': [1]},
-            ]
-            with self.subTest(ids=ids), self.assertRaises(ValueError):
-                task_spec_from_dict(request)
-
-    def test_overlap_is_rejected_before_orbital_count_is_known(self):
-        request = _request()
-        request['embedding']['fragments'] = [
-            {'fragment_id': 'a', 'orbital_indices': [0, 1]},
-            {'fragment_id': 'b', 'orbital_indices': [1, 2]},
-        ]
-        with self.assertRaises(ValueError):
-            task_spec_from_dict(request)
 
     def test_unregistered_fragment_fields_are_not_ignored(self):
         for field, value in (('weight', 2), ('multiplicity', 2), ('site_ids', [0]),
                              ('atom_indices', [0]), ('solver', 'ccsd'), ('metadata', {})):
             request = _request()
-            request['embedding']['fragments'] = [
-                {'fragment_id': 'a', 'orbital_indices': [0], field: value},
-            ]
+            request['embedding']['fragments'] = [{'fragment_id': 'a', 'orbital_indices': [0], field: value}]
             with self.subTest(field=field), self.assertRaises(ValueError):
                 task_spec_from_dict(request)
 

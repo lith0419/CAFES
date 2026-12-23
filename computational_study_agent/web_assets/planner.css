@@ -110,6 +110,8 @@ textarea, input, select, option { font-weight: 400; }
 .metric strong { display: block; font-size: 1.35rem; }
 .metric span { color: var(--muted); font-size: 0.82rem; }
 .metric.wide strong { font-size: 1rem; line-height: 1.35; }
+.input-resolutions { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
+.input-resolutions ul { margin: 0.4rem 0 0; padding: 0; list-style: none; max-height: 12rem; overflow-y: auto; line-height: 1.6; }
 .mode-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: 0.7rem; min-width: 0; }
 .contextual-controls { border-top: 1px solid #e2e8f0; padding-top: 0.8rem; }
 .model-solver-controls { border-top: 1px solid #e2e8f0; padding-top: 0.85rem; }

@@ -24,6 +24,7 @@ from pyscf_agent.providers.fcdmft.contracts import (
     PERIODIC_GW_RESULT_SCHEMA,
 )
 from pyscf_agent.registry import default_registry
+from pyscf_agent.registry.solvers import automatic_cas_solver, solver_policy
 from pyscf_agent.registry.platform import (
     artifact_kind_is_registered,
     artifact_payload_schema,
@@ -475,51 +476,26 @@ class PlatformRegistryAuditTests(unittest.TestCase):
                     option_set_id, planner_allowed=True
                 ), [])
 
-    def test_ccsd_t_aliases_are_registry_supported(self):
-        self.assertTrue(self.registry.capability_is_allowed(
-            'CCSD(T)', namespace='molecular.method', action='backend'
-        ))
-        self.assertTrue(self.registry.capability_is_allowed(
-            'ccsd-t', namespace='molecular.method', action='planner'
-        ))
-        self.assertTrue(self.registry.capability_is_allowed(
-            'CCSD(T)', namespace='model_hamiltonian.solver', action='backend'
-        ))
-        self.assertTrue(self.registry.capability_is_allowed(
-            'ccsdt', namespace='model_hamiltonian.solver', action='planner'
-        ))
-        self.assertEqual(self.registry.canonical_capability_id(
-            'CCSD(T)', namespace='molecular.method'
-        ), 'ccsd_t')
-        self.assertEqual(self.registry.canonical_capability_id(
-            'ccsdt', namespace='model_hamiltonian.solver'
-        ), 'ccsd_t')
-        contracts = result_analysis_output_contracts(self.registry)
-        self.assertIn('triples_correction', contracts)
-        self.assertIn('ccsd_t', contracts['triples_correction']['source_capabilities'])
-
-    def test_model_fci_aliases_are_registry_supported(self):
-        self.assertTrue(self.registry.capability_is_allowed(
-            'full ci', namespace='model_hamiltonian.solver', action='backend'
-        ))
-        self.assertTrue(self.registry.capability_is_allowed(
-            'exact diagonalization', namespace='model_hamiltonian.solver', action='planner'
-        ))
-        self.assertEqual(self.registry.canonical_capability_id(
-            'ED', namespace='model_hamiltonian.solver'
-        ), 'fci')
-
-    def test_ambiguous_method_and_solver_words_are_not_registry_aliases(self):
-        for value in ('rhf', 'uhf', 'cc', 'coupled cluster', 'coupled-cluster'):
-            with self.subTest(value=value):
-                self.assertIsNone(self.registry.canonical_capability_id(
-                    value, namespace='molecular.method'
-                ))
-        for value in ('band', 'bands'):
-            with self.subTest(value=value):
-                self.assertIsNone(self.registry.canonical_capability_id(
-                    value, namespace='model_hamiltonian.solver'
-                ))
+    def test_method_and_solver_aliases_are_unambiguous(self):
+        for namespace, alias, action, expected in (
+            ('molecular.method', 'CCSD(T)', 'backend', 'ccsd_t'),
+            ('molecular.method', 'ccsd-t', 'planner', 'ccsd_t'),
+            ('model_hamiltonian.solver', 'CCSD(T)', 'backend', 'ccsd_t'),
+            ('model_hamiltonian.solver', 'ccsd-t', 'planner', 'ccsd_t'),
+            ('model_hamiltonian.solver', 'full ci', 'backend', 'fci'),
+            ('model_hamiltonian.solver', 'exact diagonalization', 'planner', 'fci'),
+        ):
+            with self.subTest(namespace=namespace, alias=alias):
+                self.assertTrue(self.registry.capability_is_allowed(alias, namespace=namespace, action=action))
+                self.assertEqual(self.registry.canonical_capability_id(alias, namespace=namespace), expected)
+        self.assertEqual(self.registry.canonical_capability_id('ED', namespace='model_hamiltonian.solver'), 'fci')
+        for namespace, values in (
+            ('molecular.method', ('rhf', 'uhf', 'cc', 'coupled cluster', 'coupled-cluster', 'CCSDT', 'ccsd triples')),
+            ('model_hamiltonian.solver', ('band', 'bands', 'CCSDT', 'ccsd triples')),
+        ):
+            for value in values:
+                with self.subTest(namespace=namespace, value=value):
+                    self.assertIsNone(self.registry.canonical_capability_id(value, namespace=namespace))
 
     def test_orbital_processing_outputs_are_registry_declared(self):
         boys = self.registry.capability(
@@ -539,6 +515,15 @@ class PlatformRegistryAuditTests(unittest.TestCase):
         block2 = self.registry.capability(
             'block2_dmrg', namespace='molecular.active_space_solver'
         )
+        self.assertEqual(automatic_cas_solver(large=True), block2.id)
+        self.assertEqual(automatic_cas_solver(large=False), 'fci')
+        self.assertTrue(solver_policy('full ci').supports_sc_nevpt2)
+        self.assertIsNone(solver_policy('ED'))
+        for domain in ('molecular', 'model_hamiltonian', 'impurity'):
+            route = solver_policy('dmrg', domain)
+            self.assertEqual(route.name, block2.id)
+            self.assertTrue(route.uses_block2)
+            self.assertFalse(route.supports_sc_nevpt2)
         self.assertEqual(block2.metadata['orbital_ordering'], ['canonical', 'fiedler', 'manual'])
         self.assertEqual(block2.metadata['active_orbital_localization'], ['boys', 'pipek_mezey'])
         block2_module = self.registry.module('solver.block2.dmrg')
@@ -554,7 +539,7 @@ class PlatformRegistryAuditTests(unittest.TestCase):
         self.assertIn('orbital_summary_table', contracts['orbital_processing']['artifact_kinds'])
         self.assertIn('localized_orbital_shape', contracts['orbital_processing']['summary_fields'])
 
-    def test_molecular_observable_outputs_are_registry_declared(self):
+    def test_molecular_observable_and_workflow_outputs_are_registry_declared(self):
         energy = self.registry.observable('energy', namespace='molecular.observable')
         dipole = self.registry.observable('dipole', namespace='molecular.observable')
         homo_lumo = self.registry.observable('homo_lumo', namespace='molecular.observable')
@@ -575,8 +560,7 @@ class PlatformRegistryAuditTests(unittest.TestCase):
         self.assertIn('Debye', contracts['dipole']['units'])
         self.assertIn('Hartree', contracts['energy']['units'])
 
-    def test_molecular_workflow_outputs_are_registry_declared(self):
-        contracts = result_analysis_output_contracts(self.registry)
+        self.assertIn('ccsd_t', contracts['triples_correction']['source_capabilities'])
 
         self.assertIn('active_space', contracts)
         self.assertIn('active_space', contracts['active_space']['source_capabilities'])
@@ -780,30 +764,23 @@ class PlatformRegistryAuditTests(unittest.TestCase):
         )
 
     def test_backend_constants_are_registry_derived(self):
-        self.assertEqual(
-            tuple(_capability_ids(self.registry, 'task_type', backend_allowed=True)),
-            registry_platform.SUPPORTED_TASK_TYPES,
-        )
-        self.assertEqual(
-            tuple(_capability_ids(self.registry, 'molecular.method', backend_allowed=True)),
-            registry_platform.SUPPORTED_METHODS,
-        )
-        self.assertEqual(
-            tuple(_capability_ids(self.registry, 'molecular.job', backend_allowed=True)),
-            registry_platform.SUPPORTED_JOBS,
-        )
-        self.assertEqual(
-            tuple(_capability_ids(
-                self.registry, 'model_hamiltonian.model', backend_allowed=True
-            )),
-            registry_platform.SUPPORTED_MODEL_HAMILTONIANS,
-        )
-        self.assertEqual(
-            tuple(_capability_ids(
-                self.registry, 'model_hamiltonian.solver', backend_allowed=True
-            )),
-            registry_platform.SUPPORTED_MODEL_SOLVERS,
-        )
+        for namespace, expected in (
+            ('task_type', registry_platform.SUPPORTED_TASK_TYPES),
+            ('molecular.method', registry_platform.SUPPORTED_METHODS),
+            ('molecular.job', registry_platform.SUPPORTED_JOBS),
+            ('model_hamiltonian.model', registry_platform.SUPPORTED_MODEL_HAMILTONIANS),
+            ('model_hamiltonian.solver', registry_platform.SUPPORTED_MODEL_SOLVERS),
+        ):
+            with self.subTest(namespace=namespace):
+                self.assertEqual(tuple(_capability_ids(self.registry, namespace, backend_allowed=True)), expected)
+        model_status = {
+            item['local_id']: item['contract']['status']
+            for item in public_registry_payload(self.registry)['entries']
+            if item['namespace'] == 'model_hamiltonian.model'
+        }
+        self.assertEqual(model_status['hubbard'], 'executable')
+        self.assertEqual(model_status['holstein_hubbard'], 'design_only')
+        self.assertNotIn('holstein_hubbard', registry_platform.SUPPORTED_MODEL_HAMILTONIANS)
 
     def test_bloch_tight_binding_capabilities_are_backend_only_for_now(self):
         solver = self.registry.capability(
@@ -1108,7 +1085,7 @@ class PlatformRegistryAuditTests(unittest.TestCase):
         )
         self.assertEqual(unregistered, [])
 
-    def test_planner_operation_names_match_registry(self):
+    def test_planner_operations_and_parameter_scopes_match_registry(self):
         self.assertEqual(
             set(_capability_ids(
                 self.registry, 'model_hamiltonian.operation', backend_allowed=True
@@ -1116,7 +1093,6 @@ class PlatformRegistryAuditTests(unittest.TestCase):
             model_operations.MODEL_OPERATION_NAMES,
         )
 
-    def test_model_parameter_scopes_match_operation_contract(self):
         def scoped(scope):
             return {item.id for item in self.registry.parameters(scope=scope)}
 

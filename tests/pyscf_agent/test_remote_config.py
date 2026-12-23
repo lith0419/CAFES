@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from pyscf_agent.executors.remote_config import (
     RemoteConfigurationError,
@@ -39,11 +40,27 @@ control_persist_seconds = 300
 
 
 class RemoteConfigurationTests(unittest.TestCase):
-    def test_loads_named_remote_profile(self):
+    def test_named_remote_profiles_and_missing_selection(self):
+        text = _remote_config_text() + '''
+
+[remote:secondary]
+host = secondary.example.edu
+username = scientist
+private_key = ~/.ssh/id_ed25519
+remote_python = /secondary/env/bin/python
+remote_slurm_config = /secondary/config/server-slurm.ini
+remote_slurm_profile = secondary
+expected_cluster_id = secondary
+'''
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'remote.ini'
-            path.write_text(_remote_config_text(), encoding='utf-8')
+            path.write_text(text, encoding='utf-8')
             profile = load_remote_profile('amarel', str(path))
+            secondary = load_remote_profile('secondary', str(path))
+            with self.assertRaisesRegex(RemoteConfigurationError, 'remote:other'):
+                load_remote_profile('other', str(path))
+            with patch.dict(os.environ, PYSCF_AGENT_REMOTE_CONFIG=str(path)):
+                self.assertEqual(resolve_remote_config_path(), path.resolve())
 
         self.assertEqual(profile.profile_id, 'amarel')
         self.assertEqual(profile.host, 'amarel.example.edu')
@@ -65,56 +82,14 @@ class RemoteConfigurationTests(unittest.TestCase):
         self.assertIsNone(profile.wait_timeout_seconds)
         self.assertEqual(profile.report_propagation_timeout_seconds, 75)
         self.assertEqual(profile.control_persist_seconds, 300)
-
-    def test_each_remote_profile_selects_a_named_server_section(self):
-        text = _remote_config_text() + '''
-
-[remote:secondary]
-host = secondary.example.edu
-username = scientist
-private_key = ~/.ssh/id_ed25519
-remote_python = /secondary/env/bin/python
-remote_slurm_config = /secondary/config/server-slurm.ini
-remote_slurm_profile = secondary
-expected_cluster_id = secondary
-'''
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'remote.ini'
-            path.write_text(text, encoding='utf-8')
-            amarel = load_remote_profile('amarel', str(path))
-            secondary = load_remote_profile('secondary', str(path))
-
-        self.assertEqual(amarel.remote_slurm_profile, 'amarel')
         self.assertEqual(secondary.remote_slurm_profile, 'secondary')
         self.assertEqual(secondary.expected_cluster_id, 'secondary')
-
-    def test_rejects_missing_profile(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'remote.ini'
-            path.write_text(_remote_config_text(), encoding='utf-8')
-            with self.assertRaisesRegex(RemoteConfigurationError, 'remote:other'):
-                load_remote_profile('other', str(path))
-
-    def test_resolves_environment_override(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'remote.ini'
-            path.write_text(_remote_config_text(), encoding='utf-8')
-            previous = os.environ.get('PYSCF_AGENT_REMOTE_CONFIG')
-            os.environ['PYSCF_AGENT_REMOTE_CONFIG'] = str(path)
-            try:
-                self.assertEqual(resolve_remote_config_path(), path.resolve())
-            finally:
-                if previous is None:
-                    os.environ.pop('PYSCF_AGENT_REMOTE_CONFIG', None)
-                else:
-                    os.environ['PYSCF_AGENT_REMOTE_CONFIG'] = previous
 
 
 class DefaultConfigurationLocationTests(unittest.TestCase):
     """init-config writes under the home directory; the readers must find it."""
 
     def _isolated(self, home, cwd):
-        from unittest.mock import patch
         environment = {key: value for key, value in os.environ.items()
                        if key not in ('PYSCF_AGENT_REMOTE_CONFIG', 'PYSCF_AGENT_SLURM_CONFIG')}
         environment['HOME'] = str(home)
@@ -138,14 +113,10 @@ class DefaultConfigurationLocationTests(unittest.TestCase):
             self.assertEqual(resolve_remote_config_path(), home / '.pyscf-agent' / 'remote.ini')
             self.assertEqual(resolve_slurm_config_path(), home / '.pyscf-agent' / 'server-slurm.ini')
 
-    def test_configuration_in_the_current_directory_comes_first(self):
-        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as work:
-            home, work = Path(home).resolve(), Path(work).resolve()
-            self._isolated(home, work)
-            for root in (home, work):
-                (root / '.pyscf-agent').mkdir()
-                (root / '.pyscf-agent' / 'remote.ini').write_text(_remote_config_text(), encoding='utf-8')
-            self.assertEqual(resolve_remote_config_path(), work / '.pyscf-agent' / 'remote.ini')
+            (work / '.pyscf-agent').mkdir()
+            local = work / '.pyscf-agent' / 'remote.ini'
+            local.write_text(_remote_config_text(), encoding='utf-8')
+            self.assertEqual(resolve_remote_config_path(), local)
             self.assertEqual(load_remote_profile('amarel').host, 'amarel.example.edu')
 
 

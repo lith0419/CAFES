@@ -18,7 +18,6 @@ from typing import Any, Callable, Dict, Optional, Sequence
 from ..executors.remote_config import load_remote_profile, resolve_remote_config_path
 from ..executors.ssh_slurm import SshSlurmExecutor
 from ..runtime_identity import (
-    assert_source_matches_identity,
     build_runtime_identity,
     source_files,
 )
@@ -205,14 +204,13 @@ def deploy_worktree_remote(
         root,
         environment_id=normalized_environment,
         release_id='pending',
-        files=files,
     )
     selected_release_id = _safe_id(
         release_id
         or '{0}-{1}-{2}'.format(
             normalized_environment,
             _timestamp_id(),
-            provisional.source_fingerprint.rsplit(':', 1)[-1][:10],
+            provisional.source_revision[:10],
         ),
         'release_id',
     )
@@ -220,11 +218,9 @@ def deploy_worktree_remote(
         root,
         environment_id=normalized_environment,
         release_id=selected_release_id,
-        files=files,
         created_at=provisional.created_at,
     )
     archive = _source_archive(root, files)
-    assert_source_matches_identity(identity, root)
 
     executor = SshSlurmExecutor(source)
     ssh_base = executor._ssh_command('capabilities')[:-1]

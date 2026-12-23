@@ -5,16 +5,18 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from pyscf_agent.lifecycle import ensure_lifecycle, transition_lifecycle
 from pyscf_agent.input_validation import boolean, integer
+from pyscf_agent.registry.solvers import solver_policy
 from pyscf_agent.providers.libdmet.recovery import dmet_task_recovery
 
 from ..adaptive.active_space_contracts import (
     CAS_METHODS,
     active_space_solver_contract_from_request,
-    apply_strong_post_cas_correction,
     request_method_name,
+    routed_request,
 )
+from ..normalization import canonical_task_input, project_task_input
 from ..adaptive.policies import adaptive_routing_policy
-from ..adaptive.refinement import _runtime_recovery_request
+from ..adaptive.refinement import _configure_molecular_method_request, _runtime_recovery_request
 from .actions import gate_action
 from .evaluators import total_spin_recovery_action
 from .plan_utils import case_ids_from_plan
@@ -29,19 +31,15 @@ class StudyReviewActionError(ValueError):
 
 def _total_spin_retry_request(request: Dict[str, Any], case_id: str) -> Dict[str, Any]:
     """Set S = |M_s| once, preserving the solver and any explicit scientific choices."""
-    request = copy.deepcopy(request)
-    method = request.get('method')
     solver_name, options = active_space_solver_contract_from_request(request)
-    raw = request.get('solver')
-    name = raw.get('name') if isinstance(raw, dict) else raw
-    restricted = request.get('restricted', method.get('restricted') if isinstance(method, dict) else None)
+    name = request.get('solver', {}).get('name')
+    restricted = request.get('method', {}).get('restricted')
     if (request_method_name(request) not in CAS_METHODS or (restricted is not None and not boolean(restricted))
             or str(name or solver_name or 'fci').strip().lower() != 'fci'):
         raise StudyReviewActionError(
             '{0}: a total-spin retry needs a restricted CASCI/CASSCF case with the FCI active-space solver.'.format(case_id)
         )
-    system = request.get('system') if isinstance(request.get('system'), dict) else {}
-    spin_2s = request.get('spin', system.get('spin', 0))
+    spin_2s = request.get('system', {}).get('spin', 0)
     try:
         spin_2s = integer(spin_2s)
     except (TypeError, ValueError) as exc:
@@ -149,9 +147,9 @@ def _active_space(plan: Mapping[str, Any], selected: Sequence[str]) -> bool:
     for item in plan.get('cases') or []:
         if not isinstance(item, dict) or str(item.get('case_id')) not in selected_set:
             continue
-        request = item.get('request') if isinstance(item.get('request'), dict) else {}
+        request = canonical_task_input(item.get('request') or {})
         method = request_method_name(request)
-        active_space = request.get('active_space') if isinstance(request.get('active_space'), dict) else {}
+        active_space = request.get('active_space', {})
         if method in ('casci', 'casscf') and active_space.get('enabled') is not False and not active_space.get('approved'):
             return True
     return False
@@ -224,24 +222,23 @@ def _merge_plan_cases(base: Optional[Mapping[str, Any]], update: Mapping[str, An
     return result
 
 
-def _refresh_cost_estimate(plan: Dict[str, Any]) -> None:
-    from ..costing import ensure_plan_cost_estimate
-    from ..schema import StudyPlan
-
-    typed_plan = StudyPlan.from_dict(plan)
-    plan['cost_estimate'] = ensure_plan_cost_estimate(typed_plan)
-    plan['resource_policy'] = typed_plan.resource_policy
-
-
-def _sync_plan(adaptive: Dict[str, Any], kind: str, plan: Dict[str, Any]) -> None:
+def _sync_plan(adaptive: Dict[str, Any], kind: str, plan: Dict[str, Any], *, approve_cost: bool = False) -> None:
     from ..adaptive.cas_continuation import chain_casscf_orbital_continuation_in_plan
+    from ..costing import ensure_plan_cost_estimate, same_cost
 
-    _refresh_cost_estimate(plan)
+    if approve_cost:
+        _mark_cost_approved(plan, kind)
+    else:
+        ensure_plan_cost_estimate(plan)
     key = _PLAN_KEY_BY_KIND.get(kind, 'refined_plan')
     merged = _merge_plan_cases(adaptive.get(key), plan)
     # Chain on the whole plan: segment boundaries depend on the cases that were
     # not part of this review action.
     chain_casscf_orbital_continuation_in_plan(merged)
+    if approve_cost and same_cost(plan['cost_estimate'], ensure_plan_cost_estimate(copy.deepcopy(merged))):
+        # Never transfer a subset approval to additional cases or a different budget.
+        merged['resource_policy'] = copy.deepcopy(plan['resource_policy'])
+        merged['cost_estimate'] = copy.deepcopy(plan['cost_estimate'])
     adaptive[key] = merged
 
 
@@ -349,23 +346,18 @@ def _review_workflow(
     }
 
 
-def _mark_cost_approved(plan: Dict[str, Any]) -> None:
-    _refresh_cost_estimate(plan)
-    if plan['cost_estimate'].get('resource_limit_exceeded') or plan['cost_estimate'].get('approval_allowed') is False:
-        raise StudyReviewActionError(
-            'The estimate exceeds the selected Slurm memory allocation and cannot be approved. '
-            'Choose a larger resource profile or reduce the calculation size.'
-        )
-    policy = plan.get('resource_policy') if isinstance(plan.get('resource_policy'), dict) else {}
-    policy['approved'] = True
-    plan['resource_policy'] = policy
-    estimate = plan.get('cost_estimate') if isinstance(plan.get('cost_estimate'), dict) else None
-    if estimate is not None:
-        estimate['approved'] = True
-        estimate['can_execute'] = True
-        estimate['status'] = 'ready'
-        if isinstance(estimate.get('policy'), dict):
-            estimate['policy']['approved'] = True
+def _cost_review_error(estimate: Dict[str, Any]) -> StudyReviewActionError:
+    reason = estimate.get('review_reason') or 'The plan exceeds the selected resource limits.'
+    return StudyReviewActionError(f'This plan cannot be approved. {reason}')
+
+
+def _mark_cost_approved(plan: Dict[str, Any], kind: str) -> None:
+    from ..costing import CostApprovalRequired, approve_plan_cost
+
+    try:
+        approve_plan_cost(plan, stage=kind)
+    except CostApprovalRequired as exc:
+        raise _cost_review_error(exc.estimate) from exc
 
 
 def _integer_list(values: Any) -> List[int]:
@@ -464,8 +456,8 @@ def _active_space_for_case(
     request: Mapping[str, Any],
     decision: Optional[Mapping[str, Any]],
 ) -> Optional[Dict[str, Any]]:
-    value = request.get('active_space')
-    if isinstance(value, dict) and value.get('ncas') is not None:
+    value = request.get('active_space', {})
+    if value.get('ncas') is not None:
         return copy.deepcopy(value)
     candidate = decision.get('active_space_contract') if isinstance(decision, Mapping) else None
     return copy.deepcopy(candidate) if isinstance(candidate, dict) else None
@@ -475,25 +467,24 @@ def _configure_casscf(request: Dict[str, Any], active_space: Mapping[str, Any], 
     # A request that was already routed to CAS keeps the post-CAS correction its
     # plan chose; a request promoted here from another method takes the routing
     # policy's strong-route correction.
-    method = request_method_name(request)
-    was_cas = method in CAS_METHODS
-    request['method'] = method if was_cas else 'casscf'
-    solver, solver_options = active_space_solver_contract_from_request(request)
-    request['restricted'] = True
-    request['xc'] = None
-    request['active_space'] = copy.deepcopy(dict(active_space))
-    request['active_space']['enabled'] = True
-    request['active_space']['selection_method'] = request['active_space'].get('selection_method') or 'manual'
-    request['active_space']['approved'] = approved
-    if solver == 'block2_dmrg':
-        options = copy.deepcopy(solver_options)
-        options.setdefault('preset', 'balanced')
-        options.setdefault('save_mps', True)
-        request['solver'] = {'name': solver, 'options': options}
-    elif solver == 'fci':
-        request['solver'] = {'name': solver, 'options': copy.deepcopy(solver_options)}
+    inputs = canonical_task_input(request)
+    method = request_method_name(inputs)
     policy = adaptive_routing_policy()['molecular_method_policy']
-    apply_strong_post_cas_correction(request, None if was_cas else policy.get('strong_post_cas'))
+    _configure_molecular_method_request(
+        inputs, method if method in CAS_METHODS else 'casscf',
+        strong_post_cas=None if method in CAS_METHODS else policy.get('strong_post_cas'),
+    )
+    inputs['active_space'] = {
+        **active_space, 'enabled': True, 'approved': approved,
+        'selection_method': active_space.get('selection_method') or 'manual',
+    }
+    solver = inputs.get('solver', {})
+    routing = solver_policy(solver.get('name'))
+    if routing and routing.adaptive_defaults:
+        solver['options'] = routing.routed_options(solver.get('options') or {}, {})
+    rendered = routed_request(inputs, request)
+    request.clear()
+    request.update(rendered)
 
 
 def _result(
@@ -528,7 +519,6 @@ def apply_study_review_action(
     study_state: Optional[Mapping[str, Any]] = None,
     plan: Optional[Mapping[str, Any]] = None,
     case_ids: Optional[Sequence[Any]] = None,
-    approval_token: Optional[str] = None,
     plan_kind: Optional[str] = None,
 ) -> Dict[str, Any]:
     action = str(action_id or '').strip().lower()
@@ -554,25 +544,14 @@ def apply_study_review_action(
         if kind != 'initial':
             target['study_id'] = state.get('study_id') or target['study_id']
             target['_review_kind'] = kind
-        estimate = target.get('cost_estimate') if isinstance(target.get('cost_estimate'), dict) else {}
-        if estimate.get('resource_limit_exceeded') or estimate.get('approval_allowed') is False:
-            raise StudyReviewActionError(
-                'The estimate exceeds the selected Slurm memory allocation and cannot be approved. '
-                'Choose a larger resource profile or reduce the calculation size.'
-            )
-        _mark_cost_approved(target)
-        if kind == 'initial':
-            estimate = adaptive.get('initial_scan_cost_estimate')
-            if isinstance(estimate, dict):
-                estimate['approved'] = True
-                estimate['can_execute'] = True
-                estimate['status'] = 'ready'
-                if isinstance(estimate.get('policy'), dict):
-                    estimate['policy']['approved'] = True
         lifecycle = _approve(lifecycle, details, refining=kind not in ('initial', 'static'))
         _set_lifecycle(state, target, lifecycle)
         if kind in _PLAN_KEY_BY_KIND:
-            _sync_plan(adaptive, kind, target)
+            _sync_plan(adaptive, kind, target, approve_cost=True)
+        else:
+            _mark_cost_approved(target, kind)
+        if kind == 'initial':
+            adaptive['initial_scan_cost_estimate'] = copy.deepcopy(target['cost_estimate'])
         message = 'Estimated cost approved. The selected plan is ready to run.'
         workflow = _ready_workflow(
             stage='refinement_ready' if lifecycle['stage'] == 'refining' else 'plan_ready',
@@ -583,7 +562,10 @@ def apply_study_review_action(
         adaptive['workflow'] = copy.deepcopy(workflow)
         result = _result(action_id=action, status='prepared', message=message, state=state, plan=target, workflow=workflow, lifecycle=lifecycle, case_ids=selected, can_run=True)
         if kind == 'initial':
-            result['study_spec_patch'] = {'resource_policy': {'approved': True}}
+            result['study_spec_patch'] = {'resource_policy': {
+                'approved': True,
+                'approval_scope': copy.deepcopy(target['resource_policy']['approval_scope']),
+            }}
         return result
 
     def recovery_source():
@@ -618,7 +600,9 @@ def apply_study_review_action(
             and case['task_report'].get('execution_status')
         })
         for item in target.get('cases') or []:
-            request = item.get('request') if isinstance(item.get('request'), dict) else {}
+            original = item.get('request') or {}
+            request = canonical_task_input(original)
+            layout = {}
             if action in ('increase_recovery_max_cycle', 'increase_dmet_iterations') and statuses.get(str(item.get('case_id'))) == 'failed':
                 raise StudyReviewActionError(
                     '{0}: execution failed with an error, not an iteration-limit result. '
@@ -638,8 +622,7 @@ def apply_study_review_action(
                     request['solver'] = {'name': 'dmet', 'options': {}}
                 request['solver'].setdefault('options', {}).update(recommendation['solver_options_patch'])
             elif action == 'increase_recovery_max_cycle':
-                solver = request.get('solver')
-                solver_name = solver.get('name') if isinstance(solver, dict) else solver
+                solver_name = request.get('solver', {}).get('name')
                 if str(solver_name or '').strip().lower() == 'dmet':
                     raise StudyReviewActionError(
                         'runtime.max_cycle does not control DMET iterations or its impurity solver. '
@@ -647,6 +630,7 @@ def apply_study_review_action(
                         'inspect impurity solver failures separately.'
                     )
                 request = _runtime_recovery_request(request, minimum_max_cycle=400)
+                layout['runtime'] = request['runtime']
             elif action == 'increase_dmet_iterations':
                 solver = request.get('solver') if isinstance(request.get('solver'), dict) else {}
                 if str(solver.get('name') or '').strip().lower() != 'dmet':
@@ -670,17 +654,16 @@ def apply_study_review_action(
                         f'{case_id}: the current result does not support a total-spin retry. Review the case details.'
                     )
             elif request.get('task_type') == 'model_hamiltonian' or request.get('model_hamiltonian'):
-                request['solver'] = 'fci'
+                request['solver'] = {'name': 'fci'}
+                layout['solver'] = 'fci'
             else:
                 if active_space_solver_contract_from_request(request)[1].get('total_spin') is not None:
                     raise StudyReviewActionError('Standalone FCI cannot preserve the requested CAS total spin.')
-                request['method'] = 'fci'
-                request['xc'] = None
+                _configure_molecular_method_request(request, 'fci')
                 request['active_space'] = {'enabled': False}
-                post_cas = request.get('post_cas') if isinstance(request.get('post_cas'), dict) else {}
-                post_cas['sc_nevpt2'] = {'enabled': False}
-                request['post_cas'] = post_cas
-            item['request'] = request
+                item['request'] = routed_request(request, original)
+                continue
+            item['request'] = project_task_input(request, original, layout)
         lifecycle = _approve(lifecycle, details, refining=True)
         _set_lifecycle(state, target, lifecycle)
         _sync_plan(adaptive, kind, target)
@@ -714,7 +697,7 @@ def apply_study_review_action(
         changed = 0
         for item in target.get('cases') or []:
             request = item.get('request') if isinstance(item.get('request'), dict) else {}
-            active_space = _active_space_for_case(request, decisions.get(str(item.get('case_id'))))
+            active_space = _active_space_for_case(canonical_task_input(request), decisions.get(str(item.get('case_id'))))
             if not isinstance(active_space, dict):
                 continue
             if action == 'expand_active_space':
@@ -741,12 +724,26 @@ def apply_study_review_action(
                 if 'active_space_approved' not in tags:
                     tags.append('active_space_approved')
                 decision['tags'] = tags
-            if isinstance(target.get('cost_estimate'), dict) and target['cost_estimate'].get('approval_required'):
-                target.setdefault('resource_policy', {})['approved'] = True
-                target.pop('cost_estimate', None)
+            estimate = target.get('cost_estimate')
+            review_cost = isinstance(estimate, dict) and boolean(estimate.get('approval_required', False))
             lifecycle = _approve(lifecycle, details, refining=True)
             _set_lifecycle(state, target, lifecycle)
-            _sync_plan(adaptive, kind, target)
+            _sync_plan(adaptive, kind, target, approve_cost=review_cost)
+            # Older plans may have shown a cheaper solver or no cost at all.
+            # Grant only the approval that was actually presented for review.
+            refreshed = target['cost_estimate']
+            if refreshed.get('resource_limit_exceeded'):
+                raise _cost_review_error(refreshed)
+            if not refreshed['can_execute']:
+                from .presentation import build_plan_review_workflow
+
+                lifecycle = _request_review(lifecycle, details)
+                _set_lifecycle(state, target, lifecycle)
+                workflow = build_plan_review_workflow(target, kind)
+                adaptive['workflow'] = copy.deepcopy(workflow)
+                return _result(action_id=action, status='review_required', message=workflow['message'],
+                               state=state, plan=target, workflow=workflow, lifecycle=lifecycle,
+                               case_ids=selected, can_run=False)
             message = 'Approved ActiveSpaceAudit for {0} selected case(s).'.format(changed)
             workflow = _ready_workflow(stage='refinement_ready', plan_kind=kind, case_ids=selected, message=message)
             adaptive['workflow'] = copy.deepcopy(workflow)
@@ -771,9 +768,6 @@ def apply_study_review_action(
         approval = adaptive.get('mps_continuation_approval')
         if not isinstance(approval, dict):
             raise StudyReviewActionError('The MPS continuation approval contract is unavailable.')
-        expected = str(approval.get('approval_token') or '')
-        if not approval_token or str(approval_token) != expected:
-            raise StudyReviewActionError('The MPS continuation approval token is invalid or stale.')
         decision = {
             'approve_mps_continuation': 'approve',
             'skip_mps_continuation': 'skip',
@@ -781,7 +775,6 @@ def apply_study_review_action(
         }[action]
         adaptive['mps_continuation_review'] = {
             'schema': approval.get('schema'),
-            'approval_token': expected,
             'decision': decision,
         }
         approval['status'] = {
@@ -827,19 +820,13 @@ def apply_study_review_action(
             case_ids=selected,
             can_run=can_run,
         )
-        result['analysis_approval'] = {
-            'decision': decision,
-            'approval_token': expected,
-        }
+        result['analysis_approval'] = {'decision': decision}
         return result
 
     if action in ('approve_path_restart', 'skip_path_restart', 'cancel_path_restart_review'):
         approval = adaptive.get('path_window_restart_approval')
         if not isinstance(approval, dict):
             raise StudyReviewActionError('The one-particle-state continuation approval contract is unavailable.')
-        expected = str(approval.get('approval_token') or '')
-        if not approval_token or str(approval_token) != expected:
-            raise StudyReviewActionError('The one-particle-state continuation approval token is invalid or stale.')
         decision = {
             'approve_path_restart': 'approve',
             'skip_path_restart': 'skip',
@@ -847,7 +834,6 @@ def apply_study_review_action(
         }[action]
         adaptive['path_window_restart_review'] = {
             'schema': approval.get('schema'),
-            'approval_token': expected,
             'decision': decision,
         }
         approval['status'] = {
@@ -885,7 +871,7 @@ def apply_study_review_action(
         adaptive['workflow'] = copy.deepcopy(workflow)
         result_status = 'prepared' if can_run else ('skipped' if decision == 'skip' else 'cancelled')
         result = _result(action_id=action, status=result_status, message=message, state=state, plan=current_plan, workflow=workflow, lifecycle=lifecycle, case_ids=selected, can_run=can_run)
-        result['analysis_approval'] = {'decision': decision, 'approval_token': expected}
+        result['analysis_approval'] = {'decision': decision}
         return result
 
     if action == 'cancel_active_space_review':

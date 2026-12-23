@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -425,7 +424,6 @@ def write_result_artifacts(state: Dict[str, Any], task_spec: Any, results: Dict[
                     content, mime_type='application/x-npz',
                     description='Final full-site spin-resolved mean-field 1RDM for DMET warm starts',
                 )
-                reference['sha256'] = hashlib.sha256(content).hexdigest()
                 register_artifact_reference(state, reference)
                 metadata['source_run_id'] = state['run_id']
                 metadata['data_artifact'] = reference

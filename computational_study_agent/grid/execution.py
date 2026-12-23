@@ -7,14 +7,21 @@ from pathlib import Path
 from pyscf_agent.artifacts import default_artifact_repository
 from pyscf_agent.paths import resolve_work_dir
 
+from ..case_runs import is_pending
+from ..case_summary import with_energy_unit
 from computational_study_agent.costing import CostApprovalRequired, ensure_plan_cost_estimate
-from computational_study_agent.grid.refinement import (assess_grid, build_point, fingerprint, groups, key,
+from computational_study_agent.grid.refinement import (assess_grid, build_point, groups, key,
                               normalize_policy, validate_plan_contract, metric_sample)
 from computational_study_agent.schema import StudyCase, StudyPlan, StudySpec, StudyReport
 from computational_study_agent.study_state import read_json
 
 STATE_FILE = 'grid-refinement-state.json'
 STATE_SCHEMA = 'pyscf-agent.grid-refinement-state.v1'
+
+
+def _case_contract(payload):
+    """A refreshed TaskSpec cache must not change the frozen grid definition."""
+    return {field: value for field, value in payload.items() if field != 'prepared_task'}
 
 
 def unconverged_cases(report, plan):
@@ -32,6 +39,31 @@ def unconverged_cases(report, plan):
     return blocked
 
 
+def grid_overrides(plan, directory):
+    path = directory / STATE_FILE
+    if plan.grid_refinement and path.exists():
+        return read_json(path).get('convergence_retry_overrides', {})
+    return {}
+
+
+def validate_retry(before, after):
+    """Keep all samples comparable under the grid's frozen model and solver."""
+    from .retries import NUMERICAL
+    from ..normalization import solver_contract
+
+    name, options = solver_contract(before.get('solver'))
+    updated, new_options = solver_contract(after.get('solver'))
+    allowed = NUMERICAL | {
+        'impurity_scf_diis', 'density_tolerance', 'energy_tolerance',
+        'reference_density_source', 'initial_correlation_potential', 'bath_spin_dimension_policy',
+    }
+    changed = {key for key in options.keys() | new_options.keys()
+               if options.get(key) != new_options.get(key)}
+    if (updated != name or changed - allowed or any(
+            before.get(key) != after.get(key) for key in ('method', 'xc', 'active_space', 'post_cas'))):
+        raise ValueError('A grid retry may change only numerical settings; prepare a new Study for a different contract')
+
+
 def execution_case(case, policy, overrides):
     """Apply a persisted numerical fallback without changing the sampling contract."""
     if case.case_id not in overrides:
@@ -43,10 +75,12 @@ def execution_case(case, policy, overrides):
     if not policy.get('require_converged') or retry != policy.get('convergence_retry'):
         raise ValueError('Saved convergence retry differs from the grid policy')
     resolved = copy.deepcopy(case)
-    solver = resolved.request.get('solver')
+    inputs = resolved.inputs
+    solver = inputs.get('solver')
     if not isinstance(solver, dict) or solver.get('name') != 'dmet':
         raise ValueError('Grid convergence retries require a DMET solver')
     solver.setdefault('options', {}).update(retry)
+    resolved.inputs = inputs
     return resolved
 
 
@@ -55,11 +89,9 @@ def _write(path, payload, kind):
 
 
 def _result_identity(report):
-    return fingerprint([{
-        'case_id': c['case_id'], 'task_report': {
-            k: (c.get('task_report') or {}).get(k)
-            for k in ('run_id', 'execution_status', 'structured_results', 'gate_decisions')},
-    } for c in report.cases])
+    """The Run and status of every case that the last decision was based on."""
+    reports = ((case['case_id'], case.get('task_report') or {}) for case in report.cases)
+    return {case_id: [task.get('run_id'), task.get('execution_status')] for case_id, task in reports}
 
 
 def attach_grid_report(report, plan, state=None):
@@ -68,7 +100,8 @@ def attach_grid_report(report, plan, state=None):
     if not plan.grid_refinement or (state is None and not path.exists()):
         return report
     state = state if state is not None else read_json(path)
-    stale = bool(state.get('result_identity') and state['result_identity'] != _result_identity(report))
+    assessed = state.get('result_identity')
+    stale = isinstance(assessed, dict) and assessed != _result_identity(report)
     status = 'needs_resume' if stale else state['status']
     additions = {item['case']['case_id']: item for item in state['additions']}
     report.grid_refinement = {
@@ -90,7 +123,6 @@ def attach_grid_report(report, plan, state=None):
     if state.get('strategy') == 'local_cells':
         from computational_study_agent.grid.local import plot_cells
         report.grid_refinement['cells'] = plot_cells(plan, state['cells'])
-    from computational_study_agent.executor import _with_energy_unit
     cases = {c.case_id: c for c in plan.cases}
     records = {c['case_id']: c for c in report.cases}
     for row in report.comparison_table:
@@ -98,7 +130,7 @@ def attach_grid_report(report, plan, state=None):
         if case:
             sample = metric_sample(records.get(case.case_id), {'name': 'energy_per_site'}, case, row)
             if sample is not None:
-                row['energy_per_site'] = _with_energy_unit(sample[0], case.model_spec.get('energy_unit', 'a.u.'))
+                row['energy_per_site'] = with_energy_unit(sample[0], case.model_spec.get('energy_unit', 'a.u.'))
         addition = additions.get(row['case_id'])
         row['grid_origin'] = 'refined' if addition else 'seed'
         row['grid_round'] = addition['round'] if addition else 0
@@ -154,25 +186,25 @@ def run_grid_study(plan, *, runner, grid_round_target=None, **kwargs):
     directory.resolve().relative_to(Path(resolve_work_dir(kwargs.get('work_dir'))).resolve())
     directory.mkdir(parents=True, exist_ok=True)
     state_path, plan_path = directory / STATE_FILE, directory / 'study-plan.json'
-    contract = fingerprint({'policy': plan.grid_refinement, 'source': plan.grid_refinement_source})
+    contract = {'policy': plan.grid_refinement, 'source': plan.grid_refinement_source}
     if state_path.exists():
         state = read_json(state_path)
         if (state.get('schema') != STATE_SCHEMA or state.get('study_id') != plan.study_id
-                or state.get('contract') != contract):
+                or any(name in state and key(state[name]) != key(value) for name, value in contract.items())):
             raise ValueError('Saved grid refinement contract differs; prepare a new Study to change it')
         known = {c['case_id']: c for c in state['seed_cases']}
         known.update({a['case']['case_id']: a['case'] for a in state['additions']})
         for case in plan.cases:
             expected = known.get(case.case_id)
-            if not expected or key(case.to_dict()) != key(expected):
+            if not expected or key(_case_contract(case.to_dict())) != key(_case_contract(expected)):
                 raise ValueError('A refined Study case was changed; prepare a new Study for a different contract')
         plan.cases = [StudyCase.from_dict(case) for case in known.values()]
     else:
         source = StudySpec.from_dict(plan.grid_refinement_source)
         seeds = _model_cases(source, default_study_capabilities())
-        if key([c.to_dict() for c in plan.cases]) != key([c.to_dict() for c in seeds]):
+        if key([_case_contract(c.to_dict()) for c in plan.cases]) != key([_case_contract(c.to_dict()) for c in seeds]):
             raise ValueError('Grid seed cases must match the frozen source specification')
-        state = {'schema': STATE_SCHEMA, 'study_id': plan.study_id, 'contract': contract,
+        state = {'schema': STATE_SCHEMA, 'study_id': plan.study_id, **copy.deepcopy(contract),
                  'seed_cases': [c.to_dict() for c in seeds], 'additions': [], 'decisions': [],
                  'axis_rounds': {a: 0 for a in plan.grid_refinement['axes']},
                  'axis_cursor': 0, 'status': 'running'}
@@ -209,7 +241,7 @@ def run_grid_study(plan, *, runner, grid_round_target=None, **kwargs):
             kwargs.pop('study_report', None)
             first_run = False
         checkpoint = read_json(directory / 'study-state.json')
-        if any((c.get('execution') or {}).get('pending') for c in checkpoint['cases'].values()):
+        if any(is_pending(c) for c in checkpoint['cases'].values()):
             state['status'] = 'awaiting_results'
             break
         if policy.get('require_converged'):

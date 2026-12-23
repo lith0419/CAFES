@@ -183,7 +183,7 @@ class StudyApplicationService:
         if isinstance(value, StudySpec):
             return value
         if isinstance(value, dict):
-            return StudySpec.from_dict(value)
+            return StudySpec.from_input(value)
         raise TypeError('StudySpec must be a StudySpec object or dictionary')
 
     @staticmethod
@@ -279,7 +279,6 @@ class StudyApplicationService:
     load_study_preparation = saved_studies.load_study_preparation
 
     start_study = saved_studies.start_study
-    retry_context = retries.retry_context
     prepare_retry = retries.prepare_retry
     start_retry = retries.start_retry
     analyze_dmet_branches = dmet_continuation.analyze_dmet_branches

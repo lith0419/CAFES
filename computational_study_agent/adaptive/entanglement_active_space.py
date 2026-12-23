@@ -3,8 +3,10 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict, List, Optional
 
-from ..costing import ensure_plan_cost_estimate
+from ..costing import ensure_plan_cost_estimate, policy_for_new_stage
 from ..schema import StudyCase, StudyPlan
+from ..normalization import project_task_input
+from .active_space_contracts import request_method_name
 
 
 def _task_report(case_record: Dict[str, Any]) -> Dict[str, Any]:
@@ -73,20 +75,13 @@ def build_entanglement_active_space_review_plan(
         candidate = recommendation.get('candidate_active_space')
         if not isinstance(candidate, dict):
             continue
-        request = copy.deepcopy(source_case.request)
-        raw_method = request.get('method')
-        method = str(
-            raw_method.get('name')
-            if isinstance(raw_method, dict)
-            else raw_method or ''
-        ).strip().lower()
+        request = source_case.inputs
+        method = request_method_name(request)
         if method not in ('casci', 'casscf'):
             continue
         request['active_space'] = copy.deepcopy(candidate)
         request['active_space']['approved'] = False
-        solver = request.get('solver')
-        if not isinstance(solver, dict):
-            solver = {'name': 'block2_dmrg', 'options': {}}
+        solver = request.setdefault('solver', {})
         solver['name'] = 'block2_dmrg'
         options = copy.deepcopy(solver.get('options') or {})
         options.pop('restart_manifest', None)
@@ -99,11 +94,11 @@ def build_entanglement_active_space_review_plan(
             'target_ncas': candidate.get('ncas'),
         }
         solver['options'] = options
-        request['solver'] = solver
-        review_cases.append(StudyCase(
+        review_cases.append(StudyCase.from_inputs(
+            inputs=request,
             case_id=source_case.case_id,
             label=source_case.label,
-            request=request,
+            request=project_task_input(request, source_case.request, {'active_space': request['active_space']}),
             variables=copy.deepcopy(source_case.variables),
             operations=copy.deepcopy(source_case.operations),
             model_spec=copy.deepcopy(source_case.model_spec),
@@ -140,7 +135,7 @@ def build_entanglement_active_space_review_plan(
         observables=copy.deepcopy(study_plan.observables),
         comparison=copy.deepcopy(study_plan.comparison),
         capability_snapshot=copy.deepcopy(study_plan.capability_snapshot),
-        resource_policy=copy.deepcopy(study_plan.resource_policy),
+        resource_policy=policy_for_new_stage(study_plan.resource_policy),
     )
     ensure_plan_cost_estimate(review_plan)
     return {

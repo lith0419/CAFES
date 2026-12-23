@@ -19,6 +19,7 @@ from pyscf_agent.contracts import (
 from pyscf_agent.backend.parsing import task_spec_from_partial
 from pyscf_agent.backend.workflow import execute_request
 from pyscf_agent.backend.periodic.solver import (
+    _periodic_electronic_structure,
     _periodic_kpoints,
     compatible_periodic_basis_sets,
     compatible_periodic_pseudopotentials,
@@ -138,8 +139,18 @@ Direct
 
 
 class PeriodicBackendTests(unittest.TestCase):
-    def test_periodic_default_uses_broad_coverage_molopt_basis(self):
-        self.assertEqual(PeriodicSystemSpec().basis, 'gth-szv-molopt-sr')
+    def test_band_edge_ties_are_independent_of_kpoint_order(self):
+        kpoints = np.array([[0., 0., 0.], [0.5, 0., 0.]])
+        for offset, expected in ((0., 'direct'), (1e-8, 'direct'), (0.1, 'indirect')):
+            bands = np.array([[0., 2.], [-offset, 1.]])
+            for step in (1, -1):
+                with self.subTest(offset=offset, step=step):
+                    reference = SimpleNamespace(mo_energy=bands[::step], mo_occ=np.array([[2., 0.]] * 2))
+                    result = _periodic_electronic_structure(
+                        reference, restricted=True, scaled_kpoints=kpoints[::step], absolute_kpoints=kpoints[::step],
+                    )
+                    self.assertEqual(result['gap_type'], expected)
+                    self.assertAlmostEqual(result['band_gap'], 1.)
 
     def test_periodic_kpoint_schemes_match_pyscf_make_kpts(self):
         from pyscf.pbc import gto
@@ -217,12 +228,6 @@ class PeriodicBackendTests(unittest.TestCase):
                     np.testing.assert_allclose(lattice, expected.cell.array, atol=1e-9)
                     np.testing.assert_allclose([position for _, position in atoms], expected.positions, atol=1e-9)
 
-    def test_poscar_parser_rejects_nonfinite_coordinates(self):
-        invalid_poscar = HE_POSCAR.replace('0.0 0.0 0.0 T T T', 'nan 0.0 0.0 T T T')
-
-        with self.assertRaisesRegex(ValueError, 'finite numeric values'):
-            parse_periodic_structure(invalid_poscar, 'poscar')
-
     def test_cif_parser_accepts_p1_and_expands_symmetry_to_p1(self):
         summary = periodic_structure_summary(HE_CIF, 'cif')
 
@@ -242,21 +247,22 @@ class PeriodicBackendTests(unittest.TestCase):
         self.assertIn('C2 normalized by PySCF Agent', normalized)
         self.assertIn('\n  C\n  2\nDirect\n', normalized)
 
-    def test_cif_parser_rejects_partial_occupancy(self):
         with self.assertRaisesRegex(ValueError, 'partial site occupancies'):
             periodic_structure_summary(PARTIAL_OCCUPANCY_CIF, 'cif')
 
-    def test_periodic_parser_rejects_left_handed_lattice(self):
+    def test_poscar_rejects_invalid_scale_coordinates_and_orientation(self):
         for scale in ('0 1 1', '1 1', '-1 1 1'):
             with self.subTest(scale=scale), self.assertRaises(ValueError):
                 parse_periodic_structure(HE_POSCAR.replace('\n1.0\n', '\n{0}\n'.format(scale), 1), 'poscar')
-        left_handed = HE_POSCAR.replace('0.0 0.0 5.0', '0.0 0.0 -5.0')
-
-        with self.assertRaisesRegex(ValueError, 'right-handed'):
-            parse_periodic_structure(left_handed, 'poscar')
+        for old, new, reason in (
+            ('0.0 0.0 0.0 T T T', 'nan 0.0 0.0 T T T', 'finite numeric values'),
+            ('0.0 0.0 5.0', '0.0 0.0 -5.0', 'right-handed'),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                parse_periodic_structure(HE_POSCAR.replace(old, new), 'poscar')
 
     def test_periodic_partial_request_preserves_nested_contract(self):
-        task_spec = task_spec_from_partial({
+        request = {
             'task_type': 'periodic',
             'periodic': {
                 'structure_format': 'poscar',
@@ -289,8 +295,25 @@ class PeriodicBackendTests(unittest.TestCase):
             'xc': 'pbe',
             'charge': 0,
             'spin': 0,
-        })
-
+        }
+        task_spec = task_spec_from_partial(request)
+        self.assertFalse(task_spec.solver.name)
+        explicit = task_spec_from_partial({**request, 'solver': 'fci'})
+        self.assertTrue(any('Unsupported periodic solver' in text for text in validate_periodic_task(explicit)))
+        with self.assertRaisesRegex(ValueError, 'Unsupported periodic solver'):
+            run_periodic_task(explicit)
+        flat = {'method': {'name': 'DFT', 'xc': 'pbe'}, 'system': {'spin': 0, 'charge': 0}}
+        for key, value in request['periodic'].items():
+            alias = key if key in ('dimension', 'kmesh', 'kpoint_scheme', 'kpoint_shift') else 'periodic_' + key
+            flat[alias] = value
+        self.assertEqual(task_spec_from_partial(flat), task_spec)
+        dmft = task_spec_from_partial({**flat, 'method': 'Hartree-Fock', 'solver': 'HF-DMFT'})
+        self.assertEqual((dmft.method.name, dmft.solver.name), ('hf', 'hf_dmft'))
+        for solver, expected in (('GW', 'gdf'), ('GW-DMFT', 'gdf'), ('HF-DMFT', 'fft'), ('fci', 'fft')):
+            raw = {'task_type': 'periodic', 'solver': solver}
+            self.assertEqual(task_spec_from_partial(raw).periodic.density_fitting_method, expected)
+            raw['periodic_density_fitting_method'] = 'fft'
+            self.assertEqual(task_spec_from_partial(raw).periodic.density_fitting_method, 'fft')
         self.assertEqual(task_spec.task_type, 'periodic')
         self.assertEqual(task_spec.periodic.kmesh, (2, 1, 1))
         self.assertEqual(task_spec.periodic.kpoint_scheme, 'monkhorst_pack')
@@ -313,19 +336,6 @@ class PeriodicBackendTests(unittest.TestCase):
         self.assertEqual(task_spec.method.xc, 'pbe')
         self.assertEqual(task_spec.analysis.outputs, ['energy', 'band_gap', 'fermi_energy'])
 
-    def test_periodic_validation_blocks_missing_structure_and_invalid_kmesh(self):
-        task_spec = TaskSpec(
-            task_type='periodic',
-            periodic=PeriodicSystemSpec(kmesh=(0, 1, 1)),
-            method=MethodSpec(name='hf', restricted=True),
-            analysis=AnalysisSpec(outputs=['energy']),
-        )
-
-        errors = validate_periodic_task(task_spec)
-
-        self.assertTrue(any('structure text is required' in error.lower() for error in errors))
-        self.assertTrue(any('three positive integers' in error for error in errors))
-
     def test_malformed_structured_numerics_are_not_silently_defaulted(self):
         for field, value in {'kmesh': ['bad'], 'kpoint_shift': [0.0, 'bad', 0.0],
                              'precision': 'bad', 'ke_cutoff': 'bad', 'fft_mesh': [20, 20]}.items():
@@ -346,29 +356,23 @@ class PeriodicBackendTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertIsNone(task_spec.method.xc)
 
-    def test_periodic_validation_checks_numerical_control_contract(self):
-        task_spec = TaskSpec(
-            task_type='periodic',
-            periodic=PeriodicSystemSpec(
-                structure_text=HE_POSCAR,
-                ke_cutoff=80.0,
-                fft_mesh=(20, 20, 20),
-                density_fitting_method='fft',
-                density_fitting_auxbasis='weigend',
-                smearing_method='fermi',
-                smearing_sigma=None,
-                band_path_npoints=1,
-            ),
-            method=MethodSpec(name='dft', restricted=True, xc='pbe'),
-            analysis=AnalysisSpec(outputs=['energy', 'band_structure']),
-        )
-
-        errors = validate_periodic_task(task_spec)
-
-        self.assertTrue(any('either periodic ke_cutoff or fft_mesh' in error for error in errors))
-        self.assertTrue(any('only valid with GDF or MDF' in error for error in errors))
-        self.assertTrue(any('smearing requires' in error for error in errors))
-        self.assertTrue(any('band-path sampling requires' in error for error in errors))
+    def test_periodic_validation_reports_each_invalid_control(self):
+        for periodic, method, outputs, reasons in (
+            (PeriodicSystemSpec(kmesh=(0, 1, 1)), MethodSpec(name='hf', restricted=True), ['energy'],
+             ('structure text is required', 'three positive integers')),
+            (PeriodicSystemSpec(
+                structure_text=HE_POSCAR, ke_cutoff=80.0, fft_mesh=(20, 20, 20),
+                density_fitting_method='fft', density_fitting_auxbasis='weigend',
+                smearing_method='fermi', smearing_sigma=None, band_path_npoints=1,
+             ), MethodSpec(name='dft', restricted=True, xc='pbe'), ['energy', 'band_structure'],
+             ('either periodic ke_cutoff or fft_mesh', 'only valid with GDF or MDF',
+              'smearing requires', 'band-path sampling requires')),
+        ):
+            task = TaskSpec(task_type='periodic', periodic=periodic, method=method, analysis=AnalysisSpec(outputs=outputs))
+            errors = validate_periodic_task(task)
+            for reason in reasons:
+                with self.subTest(reason=reason):
+                    self.assertTrue(any(reason.lower() in error.lower() for error in errors), errors)
 
     def test_custom_and_explicit_band_paths_are_validated_against_the_cell(self):
         custom_task = TaskSpec(
@@ -516,55 +520,32 @@ class PeriodicBackendTests(unittest.TestCase):
                     missing.append(symbol)
             self.assertEqual(missing, [], msg='{0} lacks: {1}'.format(pseudo_name, ', '.join(missing)))
 
-    def test_periodic_pseudopotential_recommendations_are_verified_for_every_element(self):
+    def test_periodic_recommendations_are_verified_for_every_element(self):
+        self.assertEqual(PeriodicSystemSpec().basis, 'gth-szv-molopt-sr')
         self.assertEqual(
             compatible_periodic_pseudopotentials(['Zn', 'Se']),
             ['gth-pade', 'gth-lda', 'gth-pbe', 'gth-blyp', 'gth-bp', 'gth-hf-rev'],
         )
-
-    def test_periodic_validation_checks_element_basis_pseudo_coverage(self):
-        task_spec = TaskSpec(
-            task_type='periodic',
-            periodic=PeriodicSystemSpec(
-                structure_text=SI_POSCAR,
-                basis='gth-szv',
-                pseudo='gth-pbesol',
-            ),
-            method=MethodSpec(name='dft', restricted=True, xc='pbe'),
-            analysis=AnalysisSpec(outputs=['energy']),
-        )
-
-        errors = validate_periodic_task(task_spec)
-
-        pseudo_error = next(error for error in errors if error.startswith('Periodic pseudopotential'))
-        self.assertIn('Periodic pseudopotential gth-pbesol is unavailable for element(s): Si.', pseudo_error)
-        self.assertIn('Verified compatible registered pseudopotential replacements', pseudo_error)
-
-    def test_periodic_basis_recommendations_are_verified_for_every_element(self):
-        self.assertEqual(
-            compatible_periodic_basis_sets(['Zn', 'Se']),
-            ['gth-szv-molopt-sr', 'gth-dzvp-molopt-sr'],
-        )
-        task_spec = TaskSpec(
-            task_type='periodic',
-            periodic=PeriodicSystemSpec(
-                structure_text=ZNSE_POSCAR,
-                basis='gth-szv',
-                pseudo='gth-pbe',
-            ),
-            method=MethodSpec(name='dft', restricted=True, xc='pbe'),
-            analysis=AnalysisSpec(outputs=['energy']),
-        )
-
-        errors = validate_periodic_task(task_spec)
-
-        self.assertEqual(len(errors), 1)
-        self.assertEqual(
-            errors[0],
-            'Periodic basis gth-szv is unavailable for element(s): Zn, Se. '
-            'Verified compatible registered basis replacements for all structure elements: '
-            'gth-szv-molopt-sr, gth-dzvp-molopt-sr.',
-        )
+        self.assertEqual(compatible_periodic_basis_sets(['Zn', 'Se']), ['gth-szv-molopt-sr', 'gth-dzvp-molopt-sr'])
+        for structure, pseudo in ((SI_POSCAR, 'gth-pbesol'), (ZNSE_POSCAR, 'gth-pbe')):
+            with self.subTest(pseudo=pseudo):
+                task = TaskSpec(
+                    task_type='periodic',
+                    periodic=PeriodicSystemSpec(structure_text=structure, basis='gth-szv', pseudo=pseudo),
+                    method=MethodSpec(name='dft', restricted=True, xc='pbe'),
+                    analysis=AnalysisSpec(outputs=['energy']),
+                )
+                errors = validate_periodic_task(task)
+                if pseudo == 'gth-pbesol':
+                    error = next(e for e in errors if e.startswith('Periodic pseudopotential'))
+                    self.assertIn('Periodic pseudopotential gth-pbesol is unavailable for element(s): Si.', error)
+                    self.assertIn('Verified compatible registered pseudopotential replacements', error)
+                else:
+                    self.assertEqual(errors, [
+                        'Periodic basis gth-szv is unavailable for element(s): Zn, Se. '
+                        'Verified compatible registered basis replacements for all structure elements: '
+                        'gth-szv-molopt-sr, gth-dzvp-molopt-sr.',
+                    ])
 
     def test_non_gamma_hf_selects_kpoint_aware_reference(self):
         task_spec = TaskSpec(

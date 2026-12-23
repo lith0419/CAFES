@@ -44,11 +44,16 @@ class DmetDampingTests(unittest.TestCase):
             np.testing.assert_allclose(abs(x-1), expected_error, atol=1e-14)
             diis.update.assert_not_called()
 
-    def test_damping_is_applied_after_diis_and_reports_raw_step(self):
+    def test_damping_uses_the_fitted_step_until_diis_starts(self):
         options = normalize_dmet_options({'correlation_potential_mixing': 0.2})
         previous = np.array([1., -1.])
         fitted = np.array([5., 3.])
         diis = mock.Mock()
+        result, history = _mix_correlation_potential(previous, fitted, options, 0, diis, np)
+        np.testing.assert_allclose(result, [1.8, -0.2])
+        self.assertFalse(history['correlation_potential_diis_applied'])
+        diis.update.assert_not_called()
+
         diis.update.return_value = np.array([11., 9.])
         result, history = _mix_correlation_potential(previous, fitted, options, 20, diis, np)
         np.testing.assert_allclose(result, [3., 1.])
@@ -58,14 +63,6 @@ class DmetDampingTests(unittest.TestCase):
         self.assertAlmostEqual(history['correlation_potential_fit_change_per_parameter'], np.sqrt(8))
         self.assertAlmostEqual(history['correlation_potential_change_per_parameter'],
                                0.2 * history['correlation_potential_proposal_change_per_parameter'])
-
-    def test_before_diis_start_uses_damped_fitted_potential(self):
-        options = normalize_dmet_options({'correlation_potential_mixing': 0.2})
-        diis = mock.Mock()
-        result, history = _mix_correlation_potential([1., -1.], [5., 3.], options, 0, diis, np)
-        np.testing.assert_allclose(result, [1.8, -0.2])
-        self.assertFalse(history['correlation_potential_diis_applied'])
-        diis.update.assert_not_called()
 
     def test_impurity_diis_remains_independent(self):
         options = normalize_dmet_options({'diis_enabled': False, 'impurity_scf_diis': True})

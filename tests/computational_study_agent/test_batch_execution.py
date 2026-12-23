@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from computational_study_agent.executor import run_study
+from computational_study_agent.executor import collect_study, run_study
 from computational_study_agent.execution_receipts import StudyExecutionInterrupted
 from computational_study_agent.schema import StudyCase, StudyPlan
 from pyscf_agent.executors import (
@@ -25,7 +25,7 @@ def _model_request(value):
             {'id': 0, 'x': 0, 'y': 0, 'U': value},
             {'id': 1, 'x': 1, 'y': 0, 'U': value},
         ],
-        'bonds': [{'i': 0, 'j': 1, 't': -1}],
+        'bonds': [{'source': 0, 'target': 1, 't': -1}],
     }
     return {
         'task_type': 'model_hamiltonian',
@@ -272,6 +272,18 @@ class BatchStudyExecutionTests(unittest.TestCase):
                 task_executor=executor,
                 resource_profile='cpu_intensive',
             )
+            # A rebuilt plan may use nested input where the stored plan used shorthand.
+            plan_path = receipt.parent / 'study-plan.json'
+            saved = plan_path.read_bytes()
+            rebuilt = _plan(2)
+            rebuilt.cases[0].request['solver'] = {'name': 'fci'}
+            collected = collect_study(rebuilt, work_dir=tmpdir, task_executor=executor)
+            self.assertEqual(plan_path.read_bytes(), saved)
+            self.assertEqual(collected.cases[0]['request']['solver'], 'fci')
+            self.assertEqual(rebuilt.cases[0].request['solver'], {'name': 'fci'})
+            self.assertEqual(report.execution['requested_resource_profile'], 'memory_intensive')
+            for key in ('requested_resource_profile', 'resource_profiles', 'strategy', 'batching'):
+                self.assertEqual(collected.execution[key], report.execution[key])
 
         self.assertEqual(executor.submit_count, 1)
         self.assertEqual(executor.submitted_profiles, ['memory_intensive'])

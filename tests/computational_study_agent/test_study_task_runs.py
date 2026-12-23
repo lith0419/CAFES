@@ -66,17 +66,38 @@ class StudyTaskRunTests(unittest.TestCase):
         self.assertEqual(old_bytes, old_path.read_bytes())
         state = self.persisted('study-state.json')
         self.assertNotIn('parent_study', state)
+        changed, kept = (state['cases'][key] for key in ('case-0001', 'case-0002'))
+        self.assertEqual((changed['current_result'], kept['current_result']), (1, 0))
+        before, after = changed['runs']
+        self.assertEqual(before['run_id'], old['run_id'])
+        self.assertNotEqual(before['task_report_ref'], after['task_report_ref'])
+        self.assertEqual(changed['task_report_ref'], after['task_report_ref'])
+        for index, run in enumerate(changed['runs']):
+            self.assertEqual(run['status'], 'succeeded')
+            result_path = Path(run['task_report_ref']['path'])
+            self.assertFalse(result_path.is_absolute())
+            self.assertTrue((self.study_dir / result_path).is_file())
+            self.assertEqual(run['job_id'], 'batch-test:case-0001')
+            self.assertEqual(run['submitted_request'], json.loads(self.executor.submissions[index][0].request))
+            self.assertTrue(Path(run['receipt_path']).is_file())
+            self.assertNotIn('task_report', run)
+        self.assertNotIn('runs', second.cases[0])
         self.assertTrue(all('task_reference' not in case for case in second.cases))
         self.assertEqual(len(self.persisted('study-plan.json')['cases']), 2)
         self.assertEqual(len(second.comparison_table), 2)
 
-    def test_two_subsets_share_task_counters_and_keep_each_others_results(self):
-        self.initial()
-        first = self.retry(0)
-        second = self.retry(1)
-        self.assertEqual(second.cases[0], first.cases[0])
-        self.assertEqual([case['attempt_count'] for case in second.cases], [2, 2])
-        self.assertEqual(second.status, 'succeeded')
+        report_time = (self.study_dir / 'study-report.json').stat().st_mtime_ns
+        for case in second.cases:
+            task = case['task_report']
+            path = Path(task['work_dir']) / task['run_id'] / 'task-report.json'
+            self.assertGreaterEqual(report_time, path.stat().st_mtime_ns)
+
+        # A stale browser snapshot must not overwrite the first retry.
+        third = self.retry(1, study_report=first.to_dict())
+        self.assertEqual(third.cases[0]['task_report']['structured_results']['final_energy'], -2.0)
+        self.assertEqual(third.cases[0], second.cases[0])
+        self.assertEqual([case['attempt_count'] for case in third.cases], [2, 2])
+        self.assertEqual(third.status, 'succeeded')
         self.assertEqual(self.executor.submit_count, 3)
 
     def test_review_action_uses_study_identity_for_repeated_preparations(self):
@@ -100,23 +121,113 @@ class StudyTaskRunTests(unittest.TestCase):
         saved = self.persisted('study-plan.json')
         self.assertEqual(len(saved['cases']), 2)
         self.assertEqual(saved['cases'][0]['request']['runtime']['max_cycle'], 400)
+        state = self.persisted('study-state.json')
+        case = state['cases']['case-0001']
+        pending = case['runs'][-1]
+        self.assertIn('runtime.max_cycle', pending['changed_parameters'])
+        self.assertEqual(pending['request']['runtime']['max_cycle'], 400)
+        # Simulate interruption after the receipt write but before indexing job IDs.
+        job_id = pending.pop('job_id')
+        pending.pop('backend_job_id')
+        pending['status'] = 'prepared'
+        case['attempt_count'] = 1
+        (self.study_dir / 'study-state.json').write_text(json.dumps(state))
         report = self.collect()
+        recovered = self.persisted('study-state.json')['cases']['case-0001']['runs'][-1]
+        self.assertEqual(recovered['job_id'], job_id)
         self.assertEqual(report.status, 'succeeded')
         self.assertEqual([case['attempt_count'] for case in report.cases], [2, 1])
         self.assertEqual(self.executor.submit_count, 2)
 
-    def test_pending_retry_never_leaves_a_successful_study_report(self):
+    def test_pending_retry_updates_status_until_web_collect_by_id(self):
+        from computational_study_agent.web_api import handle_study_execution_collect_request
+
         first = self.initial()
         self.executor.wait_count = 0
         with self.assertRaises(StudyExecutionInterrupted):
             self.retry()
         self.assertEqual(self.persisted()['status'], 'completed_with_issues')
-        pending = self.persisted('study-state.json')['cases']['case-0001']['execution']
-        self.assertTrue(pending['pending'])
-        current = self.collect()
-        self.assertNotEqual(current.cases[0]['task_report']['run_id'], first.cases[0]['task_report']['run_id'])
-        self.assertEqual(current.status, 'succeeded')
+        case = self.persisted('study-state.json')['cases']['case-0001']
+        self.assertTrue(case['execution']['pending'])
+        self.assertEqual((case['current_run'], case['current_result']), (1, 0))
+        self.assertEqual([run['status'] for run in case['runs']], ['succeeded', 'pending'])
+        self.assertNotIn('previous', case['execution'])
+        self.assertNotIn('pending_request', case['execution'])
+        with patch('computational_study_agent.web_api.get_study_application_service', return_value=self.service):
+            status, _, body = handle_study_execution_collect_request(json.dumps({
+                'study_id': self.plan.study_id, 'work_dir': str(self.root),
+            }).encode())
+        self.assertEqual(status.value, 200, body)
+        report = json.loads(body)['report']
+        self.assertEqual(report['study_id'], self.plan.study_id)
+        self.assertEqual(len(report['cases']), 2)
+        self.assertNotEqual(report['cases'][0]['task_report']['run_id'], first.cases[0]['task_report']['run_id'])
+        self.assertEqual(report['status'], 'succeeded')
         self.assertEqual(self.executor.submit_count, 2)
+        collected = self.persisted('study-state.json')['cases']['case-0001']
+        self.assertEqual((collected['current_run'], collected['current_result']), (1, 1))
+        self.assertEqual(collected['runs'][0], case['runs'][0])
+        self.assertEqual(collected['runs'][1]['run_id'], case['runs'][1]['run_id'])
+
+    def test_automatic_resume_preserves_the_reviewed_method_and_runtime(self):
+        from tests.computational_study_agent.test_study_background import H2_STUDY, inline_launcher
+
+        root = str(self.root)
+        service = StudyApplicationService(
+            task_executor=self.executor, execution_config={'execution_target': 'remote'},
+        )
+        service._study_launcher = inline_launcher(service)
+        task = dict(H2_STUDY['base_task'], method='dft', xc='pbe', restricted=True)
+        study_id = service.prepare_study(dict(H2_STUDY, base_task=task, sweep={}), work_dir=root)['study_id']
+        service.start_study(study_id, work_dir=root)
+        method = {'name': 'dft', 'xc': 'b3lyp', 'restricted': False}
+        action = {
+            'study_id': study_id,
+            'case_ids': ['case-0001'],
+            'case_overrides': {'case-0001': {'method': method, 'runtime.max_cycle': 1600}},
+        }
+        preview = service.prepare_retry(action, work_dir=root)
+        # A historical flat restriction must survive an edit to the functional alone.
+        from computational_study_agent.retry import RetryAction, compile_retry
+        from computational_study_agent.schema import StudyPlan
+        from pyscf_agent.backend.parsing import task_spec_from_partial
+
+        legacy = StudyPlan.from_dict(service.load_plan(study_id, work_dir=root))
+        legacy.cases[0].request['method'] = {'name': 'dft', 'restricted': False}
+        partial = dict(action, case_overrides={'case-0001': {'method.xc': 'b3lyp'}})
+        updated, edits, _ = compile_retry(legacy, RetryAction.from_dict(partial))
+        self.assertEqual(edits[0]['before'], 'pbe')
+        self.assertTrue(task_spec_from_partial(updated.cases[0].request).method.restricted)
+        effective = preview['plan']['cases'][0]['prepared_task']['task_spec']
+        change = next(item for item in preview['changes'] if item['path'] == 'method')
+        self.assertEqual(change['before'], {'name': 'dft', 'xc': 'pbe', 'restricted': True})
+        self.assertEqual(change['after'], effective['method'])
+        self.assertEqual(effective['method'], method)
+        self.assertEqual(effective['runtime']['max_cycle'], 1600)
+        collect = self.executor.collect_independent_tasks
+
+        def fail_once(batches):
+            result = collect(batches)
+            result.reports['case-0001']['execution_status'] = 'failed'
+            return result
+
+        with patch.object(self.executor, 'collect_independent_tasks', side_effect=fail_once):
+            service.start_retry(study_id, preview['action_id'], work_dir=root)
+        saved = service.load_plan(study_id, work_dir=root)
+        self.assertEqual(saved['cases'][0]['request']['xc'], 'pbe')
+        service.run_study(saved, work_dir=root, max_case_attempts=3)
+        report = self.service.collect_study(study_id, work_dir=root)
+        self.assertEqual(report.status, 'succeeded')
+        self.assertEqual(report.cases[0]['attempt_count'], 3)
+        self.assertEqual(self.executor.submit_count, 3)
+        history = json.loads(Path(report.execution['checkpoint']).read_text())['cases']['case-0001']['runs']
+        self.assertEqual([run['status'] for run in history], ['succeeded', 'failed', 'succeeded'])
+        self.assertEqual(history[1]['overrides'], history[2]['overrides'])
+        self.assertTrue(history[2]['overrides'])
+        for tasks in self.executor.submissions[1:]:
+            submitted = json.loads(tasks[0].request)
+            self.assertEqual(submitted['method'], method)
+            self.assertEqual(submitted['runtime']['max_cycle'], 1600)
 
     def test_run_recovers_other_pending_tasks_before_starting_another_retry(self):
         self.initial()
@@ -150,12 +261,25 @@ class StudyTaskRunTests(unittest.TestCase):
     def test_failed_task_and_missing_rows_are_reflected_in_full_report(self):
         self.initial()
         state = self.persisted('study-state.json')
-        report_path = Path(state['cases']['case-0001']['task_report_ref']['path'])
+        case = state['cases']['case-0001']
+        state_path = self.study_dir / 'study-state.json'
+        for index in (False, 0.0, 1):
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, 'Result does not match'):
+                case['current_result'] = index
+                state_path.write_text(json.dumps(state))
+                self.collect()
+        case['current_result'] = 0
+        state_path.write_text(json.dumps(state))
+        report_path = self.study_dir / case['task_report_ref']['path']
         task = json.loads(report_path.read_text())
         task['execution_status'] = 'failed'
         report_path.write_text(json.dumps(task))
-        state['cases']['case-0001']['task_summary']['execution_status'] = 'failed'
-        (self.study_dir / 'study-state.json').write_text(json.dumps(state))
+        with self.assertRaisesRegex(ValueError, 'TaskReport does not match'):
+            self.collect()
+        run = case['runs'][case['current_result']]
+        run['status'] = run['task_summary']['execution_status'] = 'failed'
+        case['task_summary'] = run['task_summary']
+        state_path.write_text(json.dumps(state))
         saved = self.persisted()
         saved['comparison_table'] = []
         (self.study_dir / 'study-report.json').write_text(json.dumps(saved))
@@ -195,6 +319,10 @@ class StudyTaskRunTests(unittest.TestCase):
         self.assertEqual(report['adaptive']['recovery_report']['study_id'], self.plan.study_id)
         self.assertEqual(report['adaptive']['decision_log'], first['adaptive']['decision_log'])
         self.assertEqual(json.loads(path.read_text())['cases'], report['cases'])
+        # This legacy layout has both reports but no resumable adaptive request.
+        reopened = self.service.open_study(self.plan.study_id, work_dir=str(self.root))
+        self.assertEqual(reopened['mode'], 'static')
+        self.assertEqual(reopened['report']['cases'], report['cases'])
         self.assertEqual(len(report['cases']), 2)
 
     def test_direct_review_scaffold_starts_tasks_without_a_child_study(self):
@@ -223,13 +351,6 @@ class StudyTaskRunTests(unittest.TestCase):
         self.assertEqual(self.executor.submit_count, 1)
         self.assertEqual(self.persisted()['status'], 'succeeded')
 
-    def test_stale_browser_report_cannot_restore_old_results(self):
-        stale = self.initial().to_dict()
-        self.retry(0)
-        result = self.retry(1, study_report=stale)
-        self.assertEqual(result.cases[0]['task_report']['structured_results']['final_energy'], -2.0)
-        self.assertEqual([case['attempt_count'] for case in result.cases], [2, 2])
-
     def test_explicit_subset_does_not_restore_an_old_unselected_request(self):
         self.initial()
         subset = self.subset()
@@ -240,31 +361,6 @@ class StudyTaskRunTests(unittest.TestCase):
         self.assertEqual(saved['cases'][0]['request']['runtime']['max_cycle'], 400)
         self.assertEqual(report.cases[0]['task_report'], changed.cases[0]['task_report'])
         self.assertEqual(self.collect().status, 'succeeded')
-
-    def test_study_report_is_written_after_all_current_task_reports(self):
-        self.initial()
-        report = self.retry()
-        report_time = (self.study_dir / 'study-report.json').stat().st_mtime_ns
-        for case in report.cases:
-            task = case['task_report']
-            path = Path(task['work_dir']) / task['run_id'] / 'task-report.json'
-            self.assertGreaterEqual(report_time, path.stat().st_mtime_ns)
-
-    def test_web_collect_needs_only_study_id_after_interruption(self):
-        from computational_study_agent.web_api import handle_study_execution_collect_request
-        self.initial()
-        self.executor.wait_count = 0
-        with self.assertRaises(StudyExecutionInterrupted):
-            self.retry()
-        with patch('computational_study_agent.web_api.get_study_application_service', return_value=self.service):
-            status, _, body = handle_study_execution_collect_request(json.dumps({
-                'study_id': self.plan.study_id, 'work_dir': str(self.root),
-            }).encode())
-        self.assertEqual(status.value, 200, body)
-        report = json.loads(body)['report']
-        self.assertEqual(report['study_id'], self.plan.study_id)
-        self.assertEqual(len(report['cases']), 2)
-        self.assertEqual(self.executor.submit_count, 2)
 
     def test_web_run_returns_full_report_without_a_second_merge(self):
         from computational_study_agent.web_api import handle_study_run_request
@@ -301,10 +397,11 @@ class StudyTaskRunTests(unittest.TestCase):
         self.assertTrue(old_path.exists())
 
     def test_adaptive_report_can_start_same_study_tasks_from_its_completed_stage(self):
-        completed = self.initial().to_dict()
         study_id = 'adaptive-scan'
         study_dir = self.root / study_id
         study_dir.mkdir()
+        self.plan.study_id = 'refined'
+        completed = self.service.run_study(self.plan, work_dir=str(study_dir)).to_dict()
         completed.update(study_id=study_id, work_dir=str(study_dir), schema=ADAPTIVE_STUDY_REPORT_SCHEMA,
                          adaptive={'mode': 'adaptive_scan', 'decision_log': [{'stage': 'initial'}]})
         (study_dir / 'adaptive-study-report.json').write_text(json.dumps(completed))
@@ -317,15 +414,13 @@ class StudyTaskRunTests(unittest.TestCase):
         collected = self.service.collect_study(study_id, work_dir=str(self.root))
         self.assertEqual(collected.status, 'succeeded')
         self.assertEqual(self.executor.submit_count, 2)
-
-    def test_partial_sequential_collection_preserves_unstarted_tasks(self):
-        self.executor.wait_count = 0
-        with self.assertRaises(StudyExecutionInterrupted):
-            self.service.run_study(self.plan, work_dir=str(self.root), batch_independent=False)
-        report = self.collect()
-        self.assertEqual([row['status'] for row in report.comparison_table], ['succeeded', 'not_executed'])
-        self.assertEqual(self.executor.submit_count, 1)
-        self.assertEqual(self.initial().status, 'succeeded')
+        # A nested receipt still requires the original stage's run identity.
+        stage = study_dir / 'refined' / 'study-state.json'
+        source = json.loads(stage.read_text())
+        source['cases']['case-0002']['request']['basis'] = 'changed'
+        stage.write_text(json.dumps(source))
+        with self.assertRaisesRegex(ValueError, 'does not match its run'):
+            self.service.collect_study(study_id, work_dir=str(self.root))
         self.assertEqual(self.executor.submit_count, 2)
 
 

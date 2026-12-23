@@ -340,40 +340,6 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
         })
         return spec
 
-    def test_llm_planner_uses_mock_response(self):
-        def fake_post(_url, body, _headers, _timeout):
-            content = body['messages'][1]['content']
-            self.assertNotIn('capability_registry', content)
-            self.assertIn('wiki_evidence', content)
-            self.assertIn('Local PySCF Agent Wiki Rules', content)
-            return {
-                'choices': [{
-                    'message': {
-                        'content': json_dumps_text({
-                            'name': 'mock-study',
-                            'objective': 'compare_methods',
-                            'system_type': 'molecular',
-                            'base_task': {
-                                'atom': 'H 0 0 0; H 0 0 0.74',
-                                'basis': 'sto-3g',
-                                'outputs': ['energy'],
-                            },
-                            'sweep': {'method': ['hf']},
-                            'observables': ['energy'],
-                        }).decode('utf-8'),
-                    }
-                }]
-            }
-
-        with unittest.mock.patch.dict('os.environ', {
-            'PYSCF_AGENT_LLM_BASE_URL': 'http://localhost:11434/v1',
-            'PYSCF_AGENT_LLM_MODEL': 'test-model',
-        }):
-            study_spec = build_study_spec_from_goal('compare H2 methods', http_post=fake_post)
-
-        self.assertEqual(study_spec['name'], 'mock-study')
-        self.assertEqual(study_spec['sweep']['method'], ['hf'])
-
     def test_planner_retrieves_wiki_from_the_study_without_exporting_registry(self):
         goal = 'Scan the Hubbard model with DMET in finite_graph mode.'
         seed = {
@@ -418,6 +384,8 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
         self.assertNotIn('capability_registry', captured)
         self.assertNotIn('platform_catalog', captured)
         self.assertIn('base_task', captured['study_spec_schema']['required'])
+        self.assertIn('Local PySCF Agent Wiki Rules', captured['wiki_evidence'])
+        self.assertEqual(result['name'], seed['name'])
         self.assertEqual(result['sweep'], seed['sweep'])
 
     def test_wiki_based_draft_still_rejects_an_unregistered_solver(self):
@@ -425,7 +393,7 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
             'name': 'unsupported-solver', 'objective': 'Scan the model',
             'system_type': 'model_hamiltonian',
             'base_model_spec': hubbard_dimer_spec(),
-            'base_task': {'solver': 'made-up-solver'},
+            'base_task': {'solver': 'MadeUp-Solver'},
             'sweep': {'U': [2, 4]}, 'observables': ['energy'],
         }
         with unittest.mock.patch.dict('os.environ', {
@@ -436,120 +404,92 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
             return_value={'choices': [{'message': {'parsed': candidate}}]},
         ):
             status, _headers, body = handle_study_llm_draft_request(json_dumps({
-                'goal': 'Draft this scan.', 'study_spec': candidate,
+                'goal': 'Draft this scan.', 'study_spec': dict(candidate, base_task={'solver': 'fci'}),
             }))
         result = json_loads(body)
         self.assertEqual(status.value, 200, result)
         self.assertEqual(result['status'], 'needs_input')
-        self.assertTrue(any(issue['code'] == 'unsupported_model_solver'
-                            for issue in result['validation_issues']))
+        issue = next(item for item in result['validation_issues'] if item['code'] == 'unsupported_model_solver')
+        self.assertIn('MadeUp-Solver', issue['message'])
+        self.assertIn('fci', issue['message'])
         self.assertNotIn('plan', result)
 
-    def test_llm_planner_repairs_an_incomplete_study_contract_once(self):
-        calls = []
-
-        def fake_post(_url, body, _headers, _timeout):
-            calls.append(body)
-            if len(calls) == 1:
-                response_payload = {
-                    'schema': 'pyscf-agent.study-spec.v1',
-                    'system_type': 'molecular',
-                }
-            else:
-                repair_request = json_loads(
-                    body['messages'][-1]['content'].encode('utf-8')
-                )
-                self.assertIn('missing required field', repair_request['validation_error'])
-                response_payload = {
-                    'schema': 'pyscf-agent.study-spec.v1',
-                    'name': 'repaired-study',
-                    'objective': 'scan a molecular coordinate',
-                    'system_type': 'molecular',
-                    'base_task': {
-                        'atom': 'H 0 0 0; H 0 0 0.74',
-                        'basis': 'sto-3g',
-                        'method': 'hf',
-                    },
-                    'observables': ['energy'],
-                }
-            return {
-                'choices': [{
-                    'message': {
-                        'content': json_dumps_text(response_payload).decode('utf-8'),
-                    },
-                }],
-            }
-
-        with unittest.mock.patch.dict('os.environ', {
-            'PYSCF_AGENT_LLM_BASE_URL': 'http://localhost:11434/v1',
-            'PYSCF_AGENT_LLM_MODEL': 'test-model',
-        }):
-            study_spec = build_study_spec_from_goal(
-                'scan H2',
-                http_post=fake_post,
+    def test_planner_does_not_substitute_unregistered_scientific_choices(self):
+        env = {'PYSCF_AGENT_LLM_BASE_URL': 'https://choices.test/v1', 'PYSCF_AGENT_LLM_MODEL': 'test'}
+        candidate = {
+            'name': 'coupled-cluster', 'objective': 'Compare coupled-cluster methods',
+            'system_type': 'molecular', 'observables': ['energy'],
+            'base_task': {'method': 'ccsd_t', 'basis': 'sto-3g', 'atom': 'H 0 0 0; H 0 0 0.74'},
+        }
+        with unittest.mock.patch.dict('os.environ', env):
+            post = unittest.mock.Mock(return_value={'choices': [{'message': {'parsed': candidate}}]})
+            with self.assertRaisesRegex(ValueError, 'CCSDT.*ccsd_t'):
+                build_study_spec_from_goal('Compare CCSD(T) and CCSDT', http_post=post)
+            post.assert_not_called()
+            for seed in (
+                dict(candidate, base_task={'method': 'CCSDT'}),
+                dict(candidate, base_task={'method': '$level'}, sweep={'level': ['CCSDT']}),
+                dict(candidate, case_design={'variables': {'level': ['CCSDT']}, 'mode': 'grid',
+                     'template': {'request_updates': {'method': {'name': '$level'}}}}),
+            ):
+                with self.assertRaisesRegex(ValueError, 'CCSDT.*ccsd_t'):
+                    build_study_spec_from_goal('Increase the number of cycles', seed_spec=seed, http_post=post)
+            post.assert_not_called()
+            revised = build_study_spec_from_goal(
+                'Switch from CCSDT to CCSD(T)', seed_spec=dict(candidate, base_task={'method': 'CCSDT'}),
+                http_post=post,
             )
+            self.assertEqual(revised['base_task']['method'], 'ccsd_t')
+            result = build_study_spec_from_goal('Use CCSD(T), not CCSDT', http_post=post)
+            self.assertEqual(result['base_task']['method'], 'ccsd_t')
+            for draft, expected in (
+                ({'base_task': {'method': {'name': 'CCSDT'}}}, 'CCSDT.*ccsd_t'),
+                ({'system_type': 'model_hamiltonian', 'sweep': {'solver': ['fci', 'Solver-X']}}, 'Solver-X.*fci'),
+                (dict(candidate, case_design={'template': {'request_updates': {
+                    'method': 'CustomMethod', 'max_cyle': 10,
+                }}}), 'CustomMethod.*ccsd_t'),
+            ):
+                with self.subTest(draft=draft):
+                    post = unittest.mock.Mock(return_value={'choices': [{'message': {'parsed': draft}}]})
+                    with self.assertRaisesRegex(ValueError, expected):
+                        build_study_spec_from_goal('Draft this scan.', http_post=post)
+                    self.assertEqual(post.call_count, 1)
 
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(study_spec['name'], 'repaired-study')
+    def test_planner_repairs_an_incomplete_contract_once_and_keeps_the_selected_format(self):
+        from pyscf_agent.request_builder.constants import _STRUCTURED_OUTPUT_SUPPORT
 
-    def test_llm_planner_contract_repair_keeps_unstructured_fallback(self):
-        calls = []
+        def response(spec):
+            return {'choices': [{'message': {'content': json_dumps_text(spec).decode()}}]}
 
-        def fake_post(_url, body, _headers, _timeout):
-            calls.append(body)
-            if len(calls) == 1:
-                raise RuntimeError(
-                    'LLM HTTP error 400: unsupported response_format json_schema'
-                )
-            response_payload = (
-                {
-                    'schema': 'pyscf-agent.study-spec.v1',
-                    'system_type': 'molecular',
-                }
-                if len(calls) == 2
-                else {
-                    'schema': 'pyscf-agent.study-spec.v1',
-                    'name': 'fallback-repaired-study',
-                    'objective': 'scan a molecular coordinate',
-                    'system_type': 'molecular',
-                    'base_task': {
-                        'atom': 'H 0 0 0; H 0 0 0.74',
-                        'basis': 'sto-3g',
-                        'method': 'hf',
-                    },
-                    'observables': ['energy'],
-                }
-            )
-            return {
-                'choices': [{
-                    'message': {
-                        'content': json_dumps_text(response_payload).decode('utf-8'),
-                    },
-                }],
-            }
-
-        with unittest.mock.patch.dict('os.environ', {
-            'PYSCF_AGENT_LLM_BASE_URL': 'https://fallback-repair.test/v1',
-            'PYSCF_AGENT_LLM_MODEL': 'fallback-repair-model',
-        }):
-            study_spec = build_study_spec_from_goal(
-                'scan H2',
-                http_post=fake_post,
-            )
-
-        self.assertEqual(len(calls), 3)
-        self.assertIn('response_format', calls[0])
-        self.assertNotIn('response_format', calls[1])
-        self.assertNotIn('response_format', calls[2])
-        initial_context = json_loads(calls[0]['messages'][1]['content'].encode())
-        for call in calls:
-            context = json_loads(call['messages'][1]['content'].encode())
-            self.assertEqual(context, initial_context)
-            self.assertNotIn('capability_registry', context)
-            self.assertNotIn('platform_catalog', context)
-            self.assertIn('name', context['study_spec_schema']['required'])
-            self.assertIn('[Wiki Page:', context['wiki_evidence'])
-        self.assertEqual(study_spec['name'], 'fallback-repaired-study')
+        incomplete = {'schema': 'pyscf-agent.study-spec.v1', 'system_type': 'molecular'}
+        complete = dict(incomplete, name='repaired-study', objective='scan a molecular coordinate',
+                        base_task={'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g', 'method': 'hf'},
+                        observables=['energy'])
+        env = {'PYSCF_AGENT_LLM_BASE_URL': 'https://repair.test/v1',
+               'PYSCF_AGENT_LLM_MODEL': 'repair-model', 'PYSCF_AGENT_LLM_STRUCTURED_OUTPUT': 'auto'}
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback), unittest.mock.patch.dict('os.environ', env), \
+                    unittest.mock.patch.dict(_STRUCTURED_OUTPUT_SUPPORT, clear=True):
+                invalid = dict(complete, base_task={'runtime': {'max_cyle': 30}}) if fallback else incomplete
+                replies = [response(invalid), response(complete)]
+                if fallback:
+                    replies.insert(0, RuntimeError('LLM HTTP error 400: unsupported response_format json_schema'))
+                post = unittest.mock.Mock(side_effect=replies)
+                result = build_study_spec_from_goal('scan H2', http_post=post)
+                self.assertEqual(result['name'], complete['name'])
+                calls = [call.args[1] for call in post.call_args_list]
+                self.assertEqual(['response_format' in call for call in calls],
+                                 [True, False, False] if fallback else [True, True])
+                repair = json_loads(calls[-1]['messages'][-1]['content'].encode())
+                self.assertIn('max_cyle' if fallback else 'missing required field', repair['validation_error'])
+                self.assertIn('max_cycle', repair['preferred_task_input_fields'])
+                self.assertNotIn('runtime', repair['preferred_task_input_fields'])
+                contexts = [json_loads(call['messages'][1]['content'].encode()) for call in calls]
+                self.assertTrue(all(context == contexts[0] for context in contexts))
+                self.assertNotIn('capability_registry', contexts[0])
+                self.assertNotIn('platform_catalog', contexts[0])
+                self.assertIn('name', contexts[0]['study_spec_schema']['required'])
+                self.assertIn('[Wiki Page:', contexts[0]['wiki_evidence'])
 
     def test_llm_planner_receives_builder_declared_site_groups(self):
         captured = {}
@@ -649,7 +589,7 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
         self.assertEqual([site['U'] for site in last_sites], [4, 16, 4, 16])
 
 
-    def test_draft_without_a_study_mode_keeps_the_mode_selected_on_the_page(self):
+    def test_draft_uses_page_mode_only_for_supported_systems_without_an_explicit_mode(self):
         draft = {
             'name': 'n2', 'objective': 'Stretch N2', 'system_type': 'molecular',
             'base_task': {'atom': 'N 0 0 0; N 0 0 $bond', 'basis': 'sto-3g', 'method': 'hf'},
@@ -668,6 +608,14 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
         }))
         self.assertEqual(status.value, 400)
         self.assertIn('conflicts', json_loads(body)['error'])
+
+        model = self._draft_from_answer({
+            'name': 'hubbard', 'objective': 'Scan U', 'system_type': 'model_hamiltonian',
+            'base_model_spec': hubbard_dimer_spec(), 'base_task': {'solver': 'fci'},
+            'sweep': {'U': [2, 4]}, 'observables': ['energy'],
+        }, study_mode='adaptive')
+        self.assertEqual(model['study_spec']['study_mode'], 'static')
+        self.assertEqual(len(model['plan']['cases']), 2)
 
     def _draft_from_answer(self, spec, *, study_mode, seed_mode=True):
         page = {'name': 'molecular-study', 'objective': '', 'system_type': 'molecular', 'base_task': {},
@@ -703,15 +651,6 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
             {**draft, 'study_mode': 'adaptive', 'sweep': {'other': [1.1, 2.0]}}, study_mode='adaptive')
         self.assertEqual(broken['status'], 'needs_input')
         self.assertEqual(broken['study_spec']['name'], 'n2')
-
-    def test_page_mode_is_not_applied_to_a_system_that_does_not_support_it(self):
-        payload = self._draft_from_answer({
-            'name': 'hubbard', 'objective': 'Scan U', 'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(), 'base_task': {'solver': 'fci'},
-            'sweep': {'U': [2, 4]}, 'observables': ['energy'],
-        }, study_mode='adaptive')
-        self.assertEqual(payload['study_spec']['study_mode'], 'static')
-        self.assertEqual(len(payload['plan']['cases']), 2)
 
     def test_invalid_resolved_site_group_preserves_the_draft_for_review(self):
         # A reference may look scalar in the template but resolve to a group.
@@ -759,226 +698,66 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
         self.assertEqual(len(cases), 2)
         self.assertEqual([s['U'] for s in cases[1]['model_spec']['sites']], [4, 8, 4, 8])
 
-    def test_study_llm_draft_api_returns_plan_with_mocked_planner(self):
+    def _draft_api(self, spec, goal, *, pages=None, **context):
         with unittest.mock.patch(
             'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
-            return_value={
-                'study_spec': {
-                    'name': 'mock-study',
-                    'objective': 'compare_methods',
-                    'system_type': 'molecular',
-                    'base_task': {
-                        'atom': 'H 0 0 0; H 0 0 0.74',
-                        'basis': 'sto-3g',
-                        'outputs': ['energy'],
-                    },
-                    'sweep': {'method': ['hf']},
-                    'observables': ['energy'],
-                },
-                'wiki_evidence': {
-                    'pages': [{'title': 'Molecular Method Selection Rules', 'slug': 'molecular-method-selection-rules'}],
-                },
-            },
+            return_value={'study_spec': spec, 'wiki_evidence': {'pages': pages or []}},
         ):
-            status, _headers, body = handle_study_llm_draft_request(json_dumps({
-                'goal': 'compare H2 methods',
-                'locale': 'en',
+            status, _, body = handle_study_llm_draft_request(json_dumps({
+                'goal': goal, 'locale': 'en', **context,
             }))
+        self.assertEqual(status.value, 200, body)
+        return json_loads(body)
 
-        payload = json_loads(body)
-        self.assertEqual(status.value, 200)
-        self.assertEqual(payload['study_spec']['name'], 'mock-study')
-        self.assertEqual(len(payload['plan']['cases']), 1)
-        self.assertEqual(payload['wiki_evidence']['pages'][0]['title'], 'Molecular Method Selection Rules')
-
-    def test_study_llm_draft_api_expands_numeric_grid_ranges(self):
-        with unittest.mock.patch(
-            'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
-            return_value={
-                'study_spec': {
-                    'name': 'n2-factor-scan',
-                    'objective': 'scan N2 from 0.2x to 3.0x of its reference bond length',
-                    'system_type': 'molecular',
-                    'base_task': {
-                        'atom': 'N 0 0 0; N 0 0 1.09768',
-                        'basis': 'sto-3g',
-                        'method': 'mp2',
-                    },
+    def test_draft_api_expands_n2_scans_and_preserves_wiki_evidence(self):
+        expression = '$(bond_factor * 1.09768)'
+        template = f'N 0 0 0; N 0 0 {expression}'
+        atom = 'N 0 0 0; N 0 0 1.09768'
+        page = {'title': 'Molecular Method Selection Rules', 'slug': 'molecular-method-selection-rules'}
+        for source, updates, factors, expected_atom, count, first, last in (
+            ({'atom': atom, 'method': 'mp2'}, {'atom': template},
+             {'start': 0.2, 'stop': 3.0, 'step': 0.2}, atom, 15, '0.219536', '3.29304'),
+            ({'geometry': template, 'method': 'hf', 'restricted': True, 'charge': 0, 'spin': 0},
+             {}, {'start': 0.8, 'stop': 4.0, 'step': 0.1}, template, 33, '0.878144', '4.39072'),
+            ({'atom': [['N', [0, 0, 0]], ['N', [0, 0, 1.09768]]], 'method': 'mp2'},
+             {'atom': [['N', [0, 0, 0]], ['N', [0, 0, expression]]]},
+             [0.8, 4.0], atom, 2, '0.878144', '4.39072'),
+        ):
+            with self.subTest(source=source):
+                payload = self._draft_api({
+                    'name': 'n2-scan', 'objective': 'scan N2 bond length', 'system_type': 'molecular',
+                    'base_task': dict(source, basis='sto-3g'),
                     'case_design': {
-                        'mode': 'grid',
-                        'variables': {
-                            'bond_factor': {'start': 0.2, 'stop': 3.0, 'step': 0.2},
-                        },
-                        'template': {
-                            'request_updates': {
-                                'atom': 'N 0 0 0; N 0 0 $(bond_factor * 1.09768)',
-                            },
-                        },
+                        'mode': 'grid', 'variables': {'bond_factor': factors},
+                        'template': {'request_updates': updates},
                     },
-                    'observables': ['energy'],
-                },
-                'wiki_evidence': {'pages': []},
-            },
-        ):
-            status, _headers, body = handle_study_llm_draft_request(json_dumps({
-                'goal': 'scan N2 from 0.2x to 3.0x in 0.2x steps',
-                'locale': 'en',
-            }))
+                    'observables': ['energy', 'homo_lumo', 'dipole'] if 'geometry' in source else ['energy'],
+                }, 'Scan N2 bond stretching.', pages=[page])
+                spec = payload['study_spec']
+                self.assertEqual(spec['name'], 'n2-scan')
+                self.assertEqual(payload['wiki_evidence']['pages'][0]['title'], page['title'])
+                self.assertNotIn('geometry', spec['base_task'])
+                self.assertEqual(spec['base_task']['atom'], expected_atom)
+                cases = payload['plan']['cases']
+                self.assertEqual(len(cases), count)
+                self.assertEqual(cases[0]['request']['atom'], f'N 0 0 0; N 0 0 {first}')
+                self.assertEqual(cases[-1]['request']['atom'], f'N 0 0 0; N 0 0 {last}')
+                if count == 15:
+                    self.assertEqual(spec['case_design']['variables']['bond_factor'],
+                                     [i / 5 for i in range(1, 16)])
 
-        payload = json_loads(body)
-        self.assertEqual(status.value, 200)
-        self.assertEqual(payload['study_spec']['case_design']['variables']['bond_factor'], [
-            0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4, 2.6, 2.8, 3.0,
-        ])
-        self.assertEqual(len(payload['plan']['cases']), 15)
-        self.assertEqual(payload['plan']['cases'][-1]['request']['atom'], 'N 0 0 0; N 0 0 3.29304')
-
-    def test_regression_planner_molecular_geometry_aliases_expand_n2_scan(self):
-        with unittest.mock.patch(
-            'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
-            return_value={
-                'study_spec': {
-                    'name': 'n2-bond-scan',
-                    'objective': 'scan N2 from 0.8x to 4.0x of its reference bond length',
-                    'system_type': 'molecular',
-                    'base_task': {
-                        'geometry': 'N 0 0 0; N 0 0 $(bond_factor * 1.09768)',
-                        'basis': 'sto-3g',
-                        'method': 'hf',
-                        'restricted': True,
-                        'charge': 0,
-                        'spin': 0,
-                    },
-                    'case_design': {
-                        'mode': 'grid',
-                        'variables': {
-                            'bond_factor': {'start': 0.8, 'stop': 4.0, 'step': 0.1},
-                        },
-                        'template': {'request_updates': {}},
-                    },
-                    'observables': ['energy', 'homo_lumo', 'dipole'],
-                },
-                'wiki_evidence': {'pages': []},
-            },
-        ):
-            status, _headers, body = handle_study_llm_draft_request(json_dumps({
-                'goal': 'calculate N2 bond stretching from 0.8x to 4.0x standard bond length, with a step of 0.1x',
-                'locale': 'en',
-            }))
-
-        payload = json_loads(body)
-        self.assertEqual(status.value, 200)
-        self.assertEqual(payload['study_spec']['base_task']['atom'], 'N 0 0 0; N 0 0 $(bond_factor * 1.09768)')
-        self.assertNotIn('geometry', payload['study_spec']['base_task'])
-        self.assertEqual(len(payload['plan']['cases']), 33)
-        self.assertEqual(payload['plan']['cases'][0]['request']['atom'], 'N 0 0 0; N 0 0 0.878144')
-        self.assertEqual(payload['plan']['cases'][-1]['request']['atom'], 'N 0 0 0; N 0 0 4.39072')
-
-    def test_regression_planner_flattens_structured_n2_atom_rows(self):
-        with unittest.mock.patch(
-            'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
-            return_value={
-                'study_spec': {
-                    'name': 'n2-structured-atom-scan',
-                    'objective': 'scan N2 with structured atom rows',
-                    'system_type': 'molecular',
-                    'base_task': {
-                        'atom': [['N', [0, 0, 0]], ['N', [0, 0, 1.09768]]],
-                        'basis': 'sto-3g',
-                        'method': 'mp2',
-                    },
-                    'case_design': {
-                        'mode': 'grid',
-                        'variables': {'bond_factor': [0.8, 4.0]},
-                        'template': {
-                            'request_updates': {
-                                'atom': [
-                                    ['N', [0, 0, 0]],
-                                    ['N', [0, 0, '$(bond_factor * 1.09768)']],
-                                ],
-                            },
-                        },
-                    },
-                    'observables': ['energy'],
-                },
-                'wiki_evidence': {'pages': []},
-            },
-        ):
-            status, _headers, body = handle_study_llm_draft_request(json_dumps({
-                'goal': 'scan N2 from 0.8x to 4.0x',
-                'locale': 'en',
-            }))
-
-        payload = json_loads(body)
-        self.assertEqual(status.value, 200)
-        self.assertEqual(payload['study_spec']['base_task']['atom'], 'N 0 0 0; N 0 0 1.09768')
-        self.assertEqual([case['request']['atom'] for case in payload['plan']['cases']], [
-            'N 0 0 0; N 0 0 0.878144',
-            'N 0 0 0; N 0 0 4.39072',
-        ])
-
-    def test_study_llm_draft_api_inherits_seed_model_context(self):
-        with unittest.mock.patch(
-            'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
-            return_value={
-                'study_spec': {
-                    'name': 'model-parameter-sweep',
-                    'objective': 'sweep U and t',
-                    'system_type': 'model_hamiltonian',
-                    'base_task': {'solver': 'fci'},
-                    'sweep': {
-                        'U': [1, 2, 3, 4],
-                        't': [-2, -1, 0, 1, 2],
-                    },
-                    'observables': ['energy'],
-                },
-                'wiki_evidence': {'pages': []},
-            },
-        ):
-            status, _headers, body = handle_study_llm_draft_request(json_dumps({
-                'goal': 'sweep U from 1 to 4, sweep t from -2 to 2, steps are 1',
-                'locale': 'en',
-                'study_spec': {
-                    'name': 'seed-model',
-                    'objective': 'current model',
-                    'system_type': 'model_hamiltonian',
-                    'base_model_spec': hubbard_dimer_spec(),
-                    'base_task': {'solver': 'fci'},
-                    'observables': ['energy'],
-                },
-            }))
-
-        payload = json_loads(body)
-        self.assertEqual(status.value, 200)
-        self.assertNotEqual(payload.get('status'), 'needs_input')
-        self.assertIn('base_model_spec', payload['study_spec'])
-        self.assertEqual(len(payload['plan']['cases']), 20)
-        self.assertEqual(payload['plan']['cases'][0]['variables']['U'], 1)
-        self.assertEqual(payload['plan']['cases'][0]['variables']['t'], -2)
-
-    def test_study_llm_draft_api_asks_for_model_solver_when_missing(self):
-        draft = {
-            'name': 'model-parameter-sweep', 'objective': 'sweep U', 'system_type': 'model_hamiltonian',
-            'sweep': {'U': [0, 4]}, 'observables': ['energy'],
-        }
+    def test_model_draft_inherits_the_model_but_requires_a_solver(self):
         seed = {
             'name': 'seed-model', 'objective': 'current model', 'system_type': 'model_hamiltonian',
             'base_model_spec': hubbard_dimer_spec(), 'base_task': {}, 'observables': ['energy'],
         }
-        # Adaptive settings never stand in for the missing solver of a model.
-        for context in (
-            {}, {'adaptive': {'initial_scan_strategy': 'mp2'}}, {'study_mode': 'adaptive'},
-            {'study_mode': 'adaptive', 'adaptive': {}},
-        ):
-            with self.subTest(context=context), unittest.mock.patch(
-                'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
-                return_value={'study_spec': dict(draft), 'wiki_evidence': {'pages': []}},
-            ):
-                status, _headers, body = handle_study_llm_draft_request(json_dumps({
-                    'goal': 'sweep U', 'locale': 'en', 'study_spec': seed, **context,
-                }))
-                payload = json_loads(body)
-                self.assertEqual(status.value, 200)
+        draft = {'name': 'model-parameter-sweep', 'objective': 'sweep U',
+                 'sweep': {'U': [0, 4]}, 'observables': ['energy']}
+        for context in ({}, {'adaptive': {'initial_scan_strategy': 'mp2'}},
+                        {'study_mode': 'adaptive'}, {'study_mode': 'adaptive', 'adaptive': {}}):
+            with self.subTest(context=context):
+                payload = self._draft_api(dict(draft, system_type='model_hamiltonian'),
+                                          'sweep U', study_spec=seed, **context)
                 self.assertEqual(payload['status'], 'needs_input')
                 self.assertIn('base_model_spec', payload['study_spec'])
                 self.assertEqual(payload['study_spec'].get('study_mode', 'static'), 'static')
@@ -986,45 +765,27 @@ class PlannerLlmAndWikiTests(StudyAgentTestCase):
                 self.assertIn('fci', payload['message'])
                 self.assertIn('mp2', payload['message'])
 
-    def test_study_llm_draft_api_preserves_structured_solver_confirmation(self):
-        seed_spec = {
-            'name': 'seed-model',
-            'objective': 'current model',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
-            'base_task': {},
-            'observables': ['energy'],
-        }
-        for instruction, include_system_type in (
-            ('use FCI', True),
-            ('exact diagonalization', False),
-        ):
-            with self.subTest(instruction=instruction), unittest.mock.patch(
-                'computational_study_agent.web_api.build_study_spec_from_goal_with_evidence',
-                return_value={
-                    'study_spec': {
-                        'name': 'model-parameter-sweep',
-                        'objective': 'sweep U',
-                        'base_task': {'solver': 'fci'},
-                        **({'system_type': 'model_hamiltonian'} if include_system_type else {}),
-                        'sweep': {'U': [4, 8]},
-                        'observables': ['energy'],
-                    },
-                    'wiki_evidence': {'pages': []},
-                },
-            ):
-                status, _headers, body = handle_study_llm_draft_request(json_dumps({
-                    'goal': instruction,
-                    'locale': 'en',
-                    'study_spec': seed_spec,
-                }))
+        for goal, fields in (('use FCI', {'system_type': 'model_hamiltonian'}), ('exact diagonalization', {})):
+            with self.subTest(goal=goal):
+                payload = self._draft_api(dict(draft, base_task={'solver': 'fci'}, **fields),
+                                          goal, study_spec=seed)
+                self.assertNotEqual(payload.get('status'), 'needs_input')
+                self.assertEqual(payload['study_spec']['base_task']['solver'], 'fci')
+                self.assertEqual(payload['plan']['cases'][0]['request']['solver'], 'fci')
 
-            payload = json_loads(body)
-            self.assertEqual(status.value, 200)
-            self.assertNotEqual(payload.get('status'), 'needs_input')
-            self.assertEqual(payload['study_spec']['base_task']['solver'], 'fci')
-            self.assertEqual(payload['plan']['cases'][0]['request']['solver'], 'fci')
-
+    def test_model_draft_preserves_the_seed_model_across_two_axes(self):
+        base = {'system_type': 'model_hamiltonian', 'base_task': {'solver': 'fci'}, 'observables': ['energy']}
+        payload = self._draft_api(
+            dict(base, name='model-parameter-sweep', objective='sweep U and t',
+                 sweep={'U': [1, 2, 3, 4], 't': [-2, -1, 0, 1, 2]}),
+            'sweep U from 1 to 4, sweep t from -2 to 2, steps are 1',
+            study_spec=dict(base, name='seed-model', objective='current model', base_model_spec=hubbard_dimer_spec()),
+        )
+        self.assertNotEqual(payload.get('status'), 'needs_input')
+        self.assertIn('base_model_spec', payload['study_spec'])
+        self.assertEqual(len(payload['plan']['cases']), 20)
+        self.assertEqual(payload['plan']['cases'][0]['variables']['U'], 1)
+        self.assertEqual(payload['plan']['cases'][0]['variables']['t'], -2)
 
     def test_study_llm_draft_rejects_operations_without_parameter_identity(self):
         with unittest.mock.patch(
@@ -1377,15 +1138,13 @@ class PlannerWikiRetrievalSwitchTests(StudyAgentTestCase):
         prompt = json.dumps(post.call_args.args[1])
         return result, prompt
 
-    def test_default_retrieves_wiki_pages(self):
-        result, prompt = self._plan(None)
-        self.assertTrue(result['wiki_evidence']['pages'])
-        self.assertNotIn('No local wiki rules were retrieved.', prompt)
-
-    def test_zero_disables_retrieval_and_says_so_in_prompt(self):
-        result, prompt = self._plan('0')
-        self.assertEqual(result['wiki_evidence']['pages'], [])
-        self.assertIn('No local wiki rules were retrieved.', prompt)
+    def test_planner_evidence_and_prompt_follow_the_retrieval_limit(self):
+        for limit, enabled in ((None, True), ('0', False)):
+            with self.subTest(limit=limit):
+                result, prompt = self._plan(limit)
+                self.assertEqual(bool(result['wiki_evidence']['pages']), enabled)
+                self.assertEqual('No local wiki rules were retrieved.' in prompt, not enabled)
+        self.assertEqual(build_wiki_evidence_pack('DMET honeycomb', top_k=0)['pages'], [])
 
     def test_invalid_value_is_rejected(self):
         from computational_study_agent.llm_planner import planner_wiki_top_k
@@ -1394,6 +1153,3 @@ class PlannerWikiRetrievalSwitchTests(StudyAgentTestCase):
                     'os.environ', {'PYSCF_AGENT_PLANNER_WIKI_TOP_K': value}):
                 with self.assertRaises(ValueError):
                     planner_wiki_top_k()
-
-    def test_evidence_pack_with_zero_pages_is_empty(self):
-        self.assertEqual(build_wiki_evidence_pack('DMET honeycomb', top_k=0)['pages'], [])

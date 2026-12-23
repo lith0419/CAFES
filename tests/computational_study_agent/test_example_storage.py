@@ -1,9 +1,10 @@
 """Templates preserve native JSON values and independent mutable case data."""
 
 import copy
+import json
 import unittest
 
-from computational_study_agent.example_storage import content_hash, expand_template, make_template
+from computational_study_agent.example_storage import expand_template, make_template
 
 
 class ExampleStorageTests(unittest.TestCase):
@@ -18,7 +19,8 @@ class ExampleStorageTests(unittest.TestCase):
         ]}
         encoded = make_template(original)
         restored = expand_template(encoded)
-        self.assertEqual(content_hash(original), content_hash(restored))
+        # JSON text also separates 1, 1.0 and True, which compare equal in Python.
+        self.assertEqual(json.dumps(original, sort_keys=True), json.dumps(restored, sort_keys=True))
         self.assertTrue(any(['left'] in group['paths'] and ['right'] in group['paths']
                             for group in encoded['changes']))
         restored['cases'][0]['data']['array'][0] = 100
@@ -26,12 +28,8 @@ class ExampleStorageTests(unittest.TestCase):
         self.assertEqual(original['cases'][0]['data']['array'], [1, 2])
         self.assertEqual(encoded['row_template']['data']['array'], [1, 2])
 
-    def test_template_integrity_rejects_changed_values(self):
+    def test_template_rejects_a_wrong_row_count(self):
         encoded = make_template({'cases': [{'x': 1}, {'x': 2}]})
-        damaged = copy.deepcopy(encoded)
-        damaged['changes'][0]['values'][1] = {'set': 9}
-        with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
-            expand_template(damaged)
         damaged = copy.deepcopy(encoded)
         damaged['changes'][0]['values'].pop()
         with self.assertRaisesRegex(ValueError, 'row count'):

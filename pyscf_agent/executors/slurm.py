@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from pyscf_agent.identifiers import make_run_id
 from pyscf_agent.paths import resolve_work_dir
 from ..contracts import TaskReport
+from ..registry.solvers import solver_policy
 from ..runtime_identity import RuntimeIdentity, load_runtime_identity
 from .base import (
     ExecutorContractError,
@@ -229,7 +230,7 @@ def _request_payload(request: Any) -> Dict[str, Any]:
 
 def _request_uses_block2(request: Any) -> bool:
     payload = _request_payload(request)
-    values: List[Any] = [payload.get('solver'), payload.get('method')]
+    values: List[Any] = [payload.get('solver'), payload.get('method'), payload.get('active_space_solver')]
     model = payload.get('model_hamiltonian')
     if isinstance(model, dict):
         values.append(model.get('solver'))
@@ -239,9 +240,10 @@ def _request_uses_block2(request: Any) -> bool:
     for value in values:
         if isinstance(value, dict):
             value = value.get('name') or value.get('id') or value.get('solver')
-        normalized = str(value or '').strip().lower().replace('-', '_')
-        if normalized in ('block2', 'dmrg', 'block2_dmrg'):
-            return True
+        if value:
+            policy = solver_policy(value, 'model_hamiltonian' if model else 'molecular')
+            if policy and policy.uses_block2:
+                return True
     return False
 
 

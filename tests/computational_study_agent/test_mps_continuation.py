@@ -5,10 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from computational_study_agent.adaptive.mps_continuation import (
-    build_mps_continuation_plan,
-    merge_mps_continuation_report,
-)
+from computational_study_agent.adaptive.mps_continuation import build_mps_continuation_plan
 from computational_study_agent.application import StudyApplicationService
 from computational_study_agent.schema import StudyCase, StudyPlan, StudyReport
 
@@ -114,7 +111,14 @@ def _report(work_dir):
 
 class MpsContinuationTests(unittest.TestCase):
     def test_builder_selects_nearest_compatible_anchor(self):
-        payload = build_mps_continuation_plan(_plan(), _report('/tmp/mps-study'))
+        plan = _plan()
+        report = _report('/tmp/mps-study')
+        for target in (plan.cases[1].request, report['cases'][1]['request']):
+            target['solver']['options'].update(
+                orbital_restart_manifest='/shared/previous.json',
+                orbital_restart_provenance={'source_case_id': 'case-0001'},
+            )
+        payload = build_mps_continuation_plan(plan, report)
 
         self.assertIsNotNone(payload)
         decision = payload['mps_continuation_decisions'][0]
@@ -125,38 +129,32 @@ class MpsContinuationTests(unittest.TestCase):
         self.assertTrue(decision['compatibility']['compatible'])
         self.assertEqual(options['restart_manifest']['scratch_directory'], '/remote/shared/case-0001')
         self.assertTrue(options['restart_required'])
+        self.assertNotIn('orbital_restart_manifest', options)
+        self.assertNotIn('orbital_restart_provenance', options)
         self.assertEqual(retry['request']['solver']['name'], 'block2_dmrg')
 
-    def test_builder_rejects_incompatible_quantum_sector(self):
         report = _report('/tmp/mps-study')
-        report['cases'][0] = _case_record(
-            'case-0001',
-            1,
-            'succeeded',
-            manifest=_manifest(spin=2, n_electrons=(2, 0)),
-            nelec=(2, 0),
-        )
-        report['cases'][2] = _case_record(
-            'case-0003',
-            5,
-            'succeeded',
-            manifest=_manifest(spin=2, n_electrons=(2, 0), scratch='/remote/shared/case-0003'),
-            nelec=(2, 0),
-        )
+        report['cases'][1]['request']['solver']['options']['bond_dimensions'] = [911]
+        with self.assertRaisesRegex(ValueError, 'current Study plan'):
+            build_mps_continuation_plan(_plan(), report)
 
-        self.assertIsNone(build_mps_continuation_plan(_plan(), report))
-
-    def test_builder_does_not_use_state_ambiguous_cases_as_anchors(self):
-        report = _report('/tmp/mps-study')
-        report['adaptive'] = {
-            'dmrg_state_tracking': {
-                'schema': 'pyscf-agent.dmrg-state-tracking.v1',
-                'status': 'review_required',
-                'ambiguous_case_ids': ['case-0001', 'case-0003'],
-            },
-        }
-
-        self.assertIsNone(build_mps_continuation_plan(_plan(), report))
+    def test_builder_rejects_incompatible_and_state_ambiguous_anchors(self):
+        for reason in ('quantum sector', 'ambiguous state'):
+            with self.subTest(reason=reason):
+                report = _report('/tmp/mps-study')
+                if reason == 'quantum sector':
+                    for index, interaction in ((0, 1), (2, 5)):
+                        case_id = report['cases'][index]['case_id']
+                        manifest = _manifest(spin=2, n_electrons=(2, 0), scratch=f'/remote/shared/{case_id}')
+                        report['cases'][index] = _case_record(
+                            case_id, interaction, 'succeeded', manifest=manifest, nelec=(2, 0),
+                        )
+                else:
+                    report['adaptive'] = {'dmrg_state_tracking': {
+                        'schema': 'pyscf-agent.dmrg-state-tracking.v1', 'status': 'review_required',
+                        'ambiguous_case_ids': ['case-0001', 'case-0003'],
+                    }}
+                self.assertIsNone(build_mps_continuation_plan(_plan(), report))
 
     def test_molecular_casscf_builder_requires_and_uses_joint_checkpoint(self):
         def request(distance):
@@ -247,12 +245,7 @@ class MpsContinuationTests(unittest.TestCase):
             self.assertEqual(pending['status'], 'approval_required')
             self.assertEqual(runner.call_count, 0)
             skipped = service.run_result_mps_continuation(
-                _report(tmpdir),
-                _plan().to_dict(),
-                approval={
-                    'decision': 'skip',
-                    'approval_token': pending['approval']['approval_token'],
-                },
+                pending['report'], _plan().to_dict(), approval={'decision': 'skip'},
             )
             self.assertEqual(skipped['status'], 'skipped')
             self.assertEqual(runner.call_count, 0)
@@ -284,7 +277,15 @@ class MpsContinuationTests(unittest.TestCase):
         self.assertEqual(result['status'], 'unavailable')
         self.assertIn('same execution target', result['summary'])
 
+        source = report['execution']['executor']
+        source['expected_cluster_id'] = 'original'
+        local_executor.describe.return_value = dict(source, expected_cluster_id='changed')
+        result = service.run_result_mps_continuation(report, _plan().to_dict())
+        self.assertEqual(result['status'], 'unavailable')
+
     def test_approved_retry_runs_subset_and_merges_into_full_report(self):
+        from computational_study_agent.costing import approve_plan_cost
+
         with tempfile.TemporaryDirectory() as tmpdir:
             continuation_report = StudyReport(
                 study_id='mps-study-mps-continuation',
@@ -301,19 +302,26 @@ class MpsContinuationTests(unittest.TestCase):
             )
             runner = mock.Mock(return_value=continuation_report)
             service = StudyApplicationService(study_runner=runner)
-            pending = service.run_result_mps_continuation(_report(tmpdir), _plan().to_dict())
+            parent = _plan()
+            parent.resource_policy = {'resource_profile': 'highmem'}
+            approve_plan_cost(parent, stage='refined')
+            pending = service.run_result_mps_continuation(_report(tmpdir), parent.to_dict())
+            self.assertFalse(pending['plan']['cost_estimate']['approved'])
+            stale = service.run_result_mps_continuation(
+                pending['report'], parent.to_dict(), resource_profile='other',
+                approval={'decision': 'approve'},
+            )
+            self.assertEqual(stale['status'], 'approval_required')
+            runner.assert_not_called()
             completed = service.run_result_mps_continuation(
-                _report(tmpdir),
-                _plan().to_dict(),
-                approval={
-                    'decision': 'approve',
-                    'approval_token': pending['approval']['approval_token'],
-                },
+                pending['report'], parent.to_dict(), approval={'decision': 'approve'},
             )
 
             self.assertEqual(completed['status'], 'validated')
             self.assertEqual(runner.call_count, 1)
             retry_plan = runner.call_args.args[0]
+            self.assertEqual(retry_plan.cost_estimate['approval']['stage'], 'mps_continuation')
+            self.assertEqual(runner.call_args.kwargs['resource_profile'], 'highmem')
             self.assertEqual([case.case_id for case in retry_plan.cases], ['case-0002'])
             self.assertFalse(runner.call_args.kwargs['batch_independent'])
             rows = {row['case_id']: row for row in completed['report']['comparison_table']}
@@ -321,24 +329,8 @@ class MpsContinuationTests(unittest.TestCase):
             self.assertEqual(rows['case-0002']['status'], 'succeeded')
             self.assertEqual(rows['case-0002']['mps_restart_source_case'], 'case-0001')
             self.assertEqual(completed['report']['status'], 'succeeded')
-
-    def test_merger_preserves_original_successful_cases(self):
-        report = _report('/tmp/mps-study')
-        continuation = {
-            'cases': [_case_record('case-0002', 2, 'succeeded')],
-            'comparison_table': [{'case_id': 'case-0002', 'status': 'succeeded'}],
-            'artifacts': [],
-        }
-        merged = merge_mps_continuation_report(
-            report,
-            continuation,
-            [{'case_id': 'case-0002', 'source_case_id': 'case-0001'}],
-        )
-
-        self.assertEqual([case['case_id'] for case in merged['cases']], [
-            'case-0001', 'case-0002', 'case-0003',
-        ])
-        self.assertEqual(merged['status'], 'succeeded')
+            self.assertEqual([case['case_id'] for case in completed['report']['cases']],
+                             ['case-0001', 'case-0002', 'case-0003'])
 
 
 if __name__ == '__main__':

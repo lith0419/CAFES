@@ -183,8 +183,7 @@ def _assemble_result(raw, arrays, log, files, spec, configuration, initializatio
     quality = evaluate_quality_checks(checks)
     converged = bool(raw.get('converged') and quality['publication_eligible'])
     state = state_metadata(spec, configuration, converged=converged)
-    state.update(provider='libdmet2', quality_passed=converged,
-                 provider_source_sha256=availability.get('source_sha256'))
+    state.update(provider='libdmet2', quality_passed=converged)
     reference_initialization = copy.deepcopy(initialization or raw.get('reference_density_initialization') or {})
     result = {
         'schema': 'pyscf-agent.dmet-result.v1', 'provider': 'libdmet2', 'method': 'dmet',

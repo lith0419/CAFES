@@ -10,6 +10,7 @@ from unittest import mock
 from computational_study_agent.executor import run_study
 from computational_study_agent.capabilities import default_study_capabilities
 from computational_study_agent.planner import build_study_plan
+from computational_study_agent.schema import StudyCase, StudyPlan
 from computational_study_agent.postprocessing import suggest_plot_specs
 from tests.computational_study_agent.support import (
     StudyAgentTestCase,
@@ -57,6 +58,30 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
             build_study_plan(spec)
         design['overrides'][0]['selector'] = {'distance': 1}
         self.assertEqual(build_study_plan(spec).cases[1].request['atom'], 'H 0 0 0; H 0 0 2')
+        design.pop('overrides')
+        design['template'] = {'request_updates': {'system': {'atom': 'H 0 0 0; H 0 0 1.0'}}}
+        with self.assertRaisesRegex(ValueError, 'Unbound grid variables: distance'):
+            build_study_plan(spec)
+        design['variables']['level'] = ['hf', 'CCSDT']
+        design['template']['request_updates'] = {'method': 'hf'}
+        for method in ('$level', {'name': '$level'}):
+            spec['base_task']['method'] = method
+            with self.assertRaisesRegex(ValueError, 'Unbound grid variables: level'):
+                build_study_plan(spec)
+        for field, values, override in (
+            ('method', [{'name': 'hf'}, {'name': 'CCSDT'}], {'method': 'hf'}),
+            ('density_fitting', [False, True], {'df': False}),
+        ):
+            with self.subTest(section=field):
+                spec['base_task'] = {'atom': 'H 0 0 0; H 0 0 $distance', 'basis': 'sto-3g', field: '$level'}
+                design['variables']['level'] = values
+                design['template']['request_updates'] = override
+                with self.assertRaisesRegex(ValueError, 'Unbound grid variables: level'):
+                    build_study_plan(spec)
+        design['template']['request_updates'] = {}
+        design['overrides'] = [{'selector': {'distance': 1.0}, 'request_updates': {'df': False}}]
+        self.assertEqual([case.inputs['density_fitting']['enabled'] for case in build_study_plan(spec).cases],
+                         [False, True, False, False])
 
     def test_grid_inputs_that_would_change_nothing_are_rejected(self):
         operation = {'op': 'set_global_parameter', 'parameter': 'U', 'value': '$U'}
@@ -108,7 +133,7 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
                     build_study_plan({**spec, 'sweep': {'r': [value]}})
         evaluated.assert_not_called()
 
-    def test_model_studies_reject_adaptive_mode(self):
+    def test_model_grid_only_accepts_static_mode_and_preserves_solver(self):
         spec = {
             'name': 'adaptive-model-grid',
             'objective': 'Scan a model grid',
@@ -127,23 +152,135 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
         with self.assertRaisesRegex(ValueError, 'static scans only'):
             build_study_plan(spec)
 
-    def test_model_static_scan_keeps_explicit_solver(self):
-        spec = {
-            'name': 'static-model-grid',
-            'objective': 'Scan a model grid',
-            'system_type': 'model_hamiltonian',
-            'study_mode': 'static',
-            'base_model_spec': hubbard_dimer_spec(),
-            'base_task': {'solver': 'fci'},
-            'sweep': {'U': [2, 4]},
-            'observables': ['energy'],
-        }
-
+        spec['study_mode'] = 'static'
         self.assertFalse(has_errors(validate_study_spec(spec)))
         plan = build_study_plan(spec)
 
         self.assertEqual(len(plan.cases), 2)
         self.assertTrue(all(case.request['solver'] == 'fci' for case in plan.cases))
+        self.assertEqual(plan.observables, ['energy', 'strong_correlation_diagnostics'])
+        for case in plan.cases:
+            self.assertEqual(case.request['analysis']['outputs'], plan.observables)
+
+    def test_model_inputs_reach_task_validation_from_every_request_layer(self):
+        for location in ('base_task', 'template', 'case', 'override'):
+            base_task = {'solver': 'fci'}
+            template, case, override = {}, {}, {}
+            layers = {'base_task': base_task, 'template': template, 'case': case, 'override': override}
+            layers[location]['conv_toll'] = 1e-7
+            spec = {
+                'system_type': 'model_hamiltonian', 'base_model_spec': hubbard_dimer_spec(),
+                'base_task': base_task, 'case_design': {
+                    'mode': 'cases', 'template': {
+                        'operations': [{'op': 'set_global_parameter', 'parameter': 'U', 'value': '$point'}],
+                        'request_updates': template,
+                    },
+                    'cases': [{'variables': {'point': 1}, 'request_updates': case}],
+                    'overrides': [{'selector': {'point': 1}, 'request_updates': override}],
+                },
+            }
+            with self.subTest(location=location):
+                issues = validate_study_workflow(spec)
+                self.assertTrue(any(issue.severity == 'error' and 'conv_toll' in issue.message
+                                    for issue in issues), issues)
+
+    def test_molecular_grid_preserves_sibling_fields_and_uses_the_last_spelling(self):
+        spec = {
+            'system_type': 'molecular',
+            'base_task': {'method': 'hf', 'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g',
+                          'max_cycle': 50, 'runtime': {'conv_tol': 1e-9, 'verbose': 3}},
+            'case_design': {
+                'variables': {'cycles': [30, 60]},
+                'template': {'request_updates': {'runtime': {'max_cycle': '$cycles'}}},
+                'overrides': [{'selector': {'cycles': 60}, 'request_updates': {'verbose': 1}}],
+            },
+        }
+        plan = build_study_plan(spec)
+        self.assertFalse(validate_study_plan(plan))
+        for case, cycles, verbose in zip(plan.cases, (30, 60), (3, 1)):
+            runtime = case.prepared_task['task_spec']['runtime']
+            self.assertEqual((runtime['max_cycle'], runtime['conv_tol'], runtime['verbose']),
+                             (cycles, 1e-9, verbose))
+            self.assertNotIn('max_cycle', case.request)
+            self.assertEqual(case.inputs['runtime'], {'max_cycle': cycles, 'conv_tol': 1e-9, 'verbose': verbose})
+            self.assertEqual(StudyCase.from_dict(case.to_dict()).inputs, case.inputs)
+        self.assertNotIn('verbose', plan.cases[1].request['runtime'])
+        spec['base_task']['runtime']['max_cycle'] = 80
+        with self.assertRaisesRegex(ValueError, 'runtime.max_cycle'):
+            build_study_plan(spec)
+
+    def test_molecular_scan_overrides_flat_method_and_density_fitting_options(self):
+        task = {
+            'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g', 'method': 'dft',
+            'xc': 'pbe', 'restricted': True, 'df': True, 'auxbasis': 'def2-svp-jkfit',
+        }
+        plan = build_study_plan({
+            'system_type': 'molecular', 'base_task': task,
+            'sweep': {'density_fitting': [False, True],
+                      'method': [{'name': 'dft', 'xc': 'b3lyp', 'restricted': False}]},
+        })
+        issues = validate_study_plan(plan)
+        self.assertFalse(has_errors(issues), issues)
+        tasks = [case.prepared_task['task_spec'] for case in plan.cases]
+        self.assertEqual([spec['density_fitting']['enabled'] for spec in tasks], [False, True])
+        for case, spec, enabled in zip(plan.cases, tasks, (False, True)):
+            self.assertEqual(case.inputs['density_fitting'], {'enabled': enabled, 'auxbasis': 'def2-svp-jkfit'})
+            self.assertEqual(StudyCase.from_dict(case.to_dict()).inputs, case.inputs)
+            self.assertEqual(spec['method']['xc'].lower(), 'b3lyp')
+            self.assertFalse(spec['method']['restricted'])
+        disabled = build_study_plan({
+            'system_type': 'molecular', 'base_task': {**task, 'df': False},
+        }).cases[0]
+        self.assertFalse(disabled.inputs['density_fitting']['enabled'])
+        from pyscf_agent.backend.parsing import task_spec_from_partial
+        self.assertFalse(task_spec_from_partial({**task, 'df': False}).density_fitting.enabled)
+        with self.assertRaisesRegex(ValueError, 'density_fitting.enabled'):
+            task_spec_from_partial({**task, 'density_fitting': False})
+        self.assertEqual(StudyCase.from_dict(disabled.to_dict()).inputs, disabled.inputs)
+
+    def test_model_runtime_updates_preserve_other_options_and_override_shorthand(self):
+        plan = build_study_plan({
+            'system_type': 'model_hamiltonian', 'base_model_spec': hubbard_dimer_spec(),
+            'base_task': {'solver': 'fci', 'conv_tol': 1e-5, 'verbose': 2, 'runtime': {'diis_space': 5}},
+            'case_design': {
+                'variables': {'cycles': [30, 60]},
+                'template': {
+                    'operations': [{'op': 'set_global_parameter', 'parameter': 'U', 'value': 1}],
+                    'request_updates': {'runtime': {'max_cycle': '$cycles'}},
+                },
+                'overrides': [{'selector': {'cycles': 60}, 'request_updates': {'runtime': {'conv_tol': 1e-8}}}],
+            },
+        })
+        issues = validate_study_plan(plan)
+        self.assertFalse(has_errors(issues), issues)
+        for case, cycles, tolerance in zip(plan.cases, (30, 60), (1e-5, 1e-8)):
+            runtime = case.prepared_task['task_spec']['runtime']
+            self.assertEqual(runtime['max_cycle'], cycles)
+            self.assertEqual(runtime['conv_tol'], tolerance)
+            self.assertEqual(runtime['verbose'], 2)
+            self.assertEqual(runtime['diis_space'], 5)
+            self.assertEqual(case.request['analysis']['outputs'], plan.observables)
+
+    def test_model_request_cannot_replace_scanned_model_or_drop_solver_fields(self):
+        spec = {'system_type': 'model_hamiltonian', 'base_model_spec': hubbard_dimer_spec(),
+                'base_task': {'solver': 'fci'}}
+        inherited = {**spec, 'base_task': {'method': 'mp2', 'solver': {'options': {}}, 'restricted': True}}
+        self.assertFalse(has_errors(validate_study_spec(inherited)))
+        plan = build_study_plan(inherited)
+        self.assertFalse(has_errors(validate_study_plan(plan)))
+        self.assertEqual(plan.cases[0].prepared_task['task_spec']['solver']['name'], 'mp2')
+        sweep = build_study_plan({**inherited, 'sweep': {'solver': ['mp2', 'ccsd']}})
+        self.assertFalse(has_errors(validate_study_plan(sweep)))
+        self.assertTrue(all(case.prepared_task['task_spec']['method']['restricted'] for case in sweep.cases))
+        for updates, field in (
+            ({'model_hamiltonian': {'spec': hubbard_dimer_spec()}}, 'model_hamiltonian'),
+            ({'model_hamiltonian_input_file': 'another.py'}, 'model_hamiltonian_input_file'),
+            ({'task_type': 'molecular'}, 'task_type'),
+            ({'solver': {'name': 'fci', 'optinos': {'nroots': 2}}}, 'optinos'),
+            ({'solver': {'name': 'fci', 'options': []}}, 'options'),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                build_study_plan({**spec, 'base_task': {**spec['base_task'], **updates}})
 
     def test_model_dmet_solver_options_are_preserved_in_every_case(self):
         solver = {
@@ -217,34 +354,35 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
         self.assertFalse(has_errors(validate_study_workflow(valid_spec)))
 
     def test_builds_molecular_method_comparison_plan(self):
-        plan = build_study_plan({
-            'name': 'h2-methods',
-            'objective': 'compare_methods',
-            'system_type': 'molecular',
-            'base_task': {
-                'atom': 'H 0 0 0; H 0 0 0.74',
-                'basis': 'sto-3g',
-                'outputs': ['energy'],
-            },
-            'sweep': {
-                'method': ['hf', 'mp2'],
-            },
-            'observables': ['energy'],
-        })
+        task = {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g', 'outputs': ['energy'],
+                'method': 'hf', 'xc': 'pbe', 'restricted': True}
+        spec = {'name': 'h2-methods', 'objective': 'compare_methods', 'system_type': 'molecular',
+                'base_task': task, 'observables': ['energy']}
+        methods = ['hf', 'mp2', 'DFT']
+        for key, scan in (
+            ('sweep', {'method': list(methods)}),
+            ('case_design', {'mode': 'grid', 'variables': {'method_name': list(methods)},
+                             'template': {'request_updates': {'method': '$method_name'}}}),
+        ):
+            with self.subTest(scan=key):
+                plan = build_study_plan({**spec, key: scan})
+                self.assertEqual(plan.system_type, 'molecular')
+                self.assertEqual([case.request['method'] for case in plan.cases], ['hf', 'mp2', 'dft'])
+                issues = validate_study_plan(plan)
+                self.assertFalse(has_errors(issues), issues)
+                dft = plan.cases[-1].prepared_task['task_spec']['method']
+                self.assertEqual(dft, {'name': 'dft', 'xc': 'pbe', 'restricted': True})
 
-        self.assertEqual(plan.system_type, 'molecular')
-        self.assertEqual(len(plan.cases), 2)
-        self.assertEqual(plan.cases[0].request['method'], 'hf')
-        self.assertEqual(plan.cases[1].request['method'], 'mp2')
-        self.assertIn('molecular_methods', plan.capability_snapshot)
-        self.assertIn('platform_catalog', plan.capability_snapshot)
-        model_capabilities = {
-            item['local_id']: item['contract']
-            for item in plan.capability_snapshot['platform_catalog']['registry']['entries']
-            if item['namespace'] == 'model_hamiltonian.model'
-        }
-        self.assertEqual(model_capabilities['holstein_hubbard']['status'], 'design_only')
-        self.assertNotIn('holstein_hubbard', plan.capability_snapshot['model_hamiltonian_models'])
+                snapshot = plan.capability_snapshot
+                self.assertIn('molecular_methods', snapshot)
+                self.assertIn('platform_catalog', snapshot)
+                model_capabilities = {
+                    item['local_id']: item['contract']
+                    for item in snapshot['platform_catalog']['registry']['entries']
+                    if item['namespace'] == 'model_hamiltonian.model'
+                }
+                self.assertEqual(model_capabilities['holstein_hubbard']['status'], 'design_only')
+                self.assertNotIn('holstein_hubbard', snapshot['model_hamiltonian_models'])
 
     def test_rejects_unsupported_model_parameter(self):
         with self.assertRaisesRegex(ValueError, 'Unsupported model Hamiltonian sweep parameter'):
@@ -257,7 +395,7 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
             })
 
     def test_model_case_design_can_place_site_defects(self):
-        plan = build_study_plan({
+        spec = {
             'name': 'dimer-site-defects',
             'objective': 'Compare local site defects',
             'system_type': 'model_hamiltonian',
@@ -280,7 +418,9 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
                 },
             },
             'observables': ['energy'],
-        })
+        }
+        self.assertFalse(has_errors(validate_study_workflow(spec)))
+        plan = build_study_plan(spec)
 
         self.assertEqual(len(plan.cases), 4)
         first_case = plan.cases[0]
@@ -382,39 +522,53 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
         self.assertEqual(first_case.model_spec['bonds'][0]['t'], -2)
         self.assertEqual(first_case.request['solver'], 'mp2')
 
-    def test_model_total_electron_sweep_normalizes_to_spin_resolved_nelec(self):
-        plan = build_study_plan({
-            'name': 'dimer-electron-scan',
-            'objective': 'Scan total electron count',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
-            'base_task': {'solver': 'fci'},
-            'sweep': {'nelec': [1, 2, 3, 4]},
-            'observables': ['energy'],
-        })
+    def test_electron_count_scans_normalize_spin_sectors(self):
+        counts = [1, 2, 3, 4]
+        for key, scan in (
+            ('sweep', {'nelec': counts}),
+            ('case_design', {'mode': 'grid', 'variables': {'N': counts},
+                             'template': {'operations': [{'op': 'change_nelec', 'nelec': '$N'}]}}),
+        ):
+            with self.subTest(scan=key):
+                plan = build_study_plan({
+                    'system_type': 'model_hamiltonian', 'base_model_spec': hubbard_dimer_spec(),
+                    'base_task': {'solver': 'fci'}, 'observables': ['energy'], key: scan,
+                })
+                self.assertEqual([c.model_spec['nelec'] for c in plan.cases], [[1, 0], [1, 1], [2, 1], [2, 2]])
+                self.assertEqual([c.model_spec['spin_multiplicity'] for c in plan.cases], [2, 1, 2, 1])
 
-        self.assertEqual([case.model_spec['nelec'] for case in plan.cases], [
-            [1, 0],
-            [1, 1],
-            [2, 1],
-            [2, 2],
-        ])
+    def test_molecular_observable_groups_reach_tasks_and_results(self):
+        task = {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g', 'method': 'fci'}
+        spec = {'system_type': 'molecular', 'base_task': task,
+                'observables': ['energy', 'homo_lumo', 'excited_states', 'reference_energy']}
+        for extra in ({}, {'outputs': ['dipole']}, {'analysis': {'outputs': ['energy', 'dipole']}}):
+            plan = build_study_plan({**spec, 'base_task': {**task, **extra}})
+            self.assertFalse(validate_study_plan(plan))
+            outputs = plan.cases[0].prepared_task['task_spec']['analysis']['outputs']
+            self.assertCountEqual(outputs, ['energy', 'dipole', 'homo_lumo', 'excited_states'])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            report = run_study({**spec, 'observables': [*spec['observables'], 'dipole']}, work_dir=tmpdir)
+        row = report.comparison_table[0]
+        self.assertEqual(row['computed_root_count'], 2)
+        self.assertEqual(len(row['excited_states']['excitation_energies']), 2)
+        self.assertEqual(row['first_excitation_energy'], str(row['excited_states']['excitation_energies'][1]) + ' Ha')
+        self.assertEqual(row['dipole_source'], 'scf_reference_1rdm')
+        self.assertEqual(row['frontier_orbitals']['selected_channel'], 'restricted')
+        self.assertEqual(row['gap'], str(row['homo_lumo']['gap']) + ' Ha')
+        self.assertNotIn('missing_observables', row)
 
-    def test_model_cases_pass_requested_observables_to_backend(self):
-        plan = build_study_plan({
-            'name': 'dimer-observable-routing',
-            'objective': 'Route requested model observables',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
-            'base_task': {'solver': 'fci'},
-            'sweep': {'U': [4]},
-            'observables': ['energy', 'strong_correlation_diagnostics'],
-        })
+        # A case reports what its solver supports. An observable no case supports stays an error.
+        mixed = {**spec, 'observables': ['energy', 'excited_states'], 'sweep': {'method': ['hf', 'fci']}}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            report = run_study(mixed, work_dir=tmpdir)
+        self.assertEqual([row['status'] for row in report.comparison_table], ['succeeded'] * 2)
+        self.assertEqual([list(row.get('missing_observables', {})) for row in report.comparison_table],
+                         [['excited_states'], []])
+        self.assertTrue(has_errors(validate_study_plan(build_study_plan({**mixed, 'sweep': {'method': ['hf', 'mp2']}}))))
 
-        self.assertEqual(plan.cases[0].request['analysis']['outputs'], ['energy', 'strong_correlation_diagnostics'])
-
-    def test_mean_double_occupancy_request_routes_to_diagnostics(self):
+    def test_explicit_and_derived_diagnostics_reach_the_backend(self):
         for observables in (
+            ['energy', 'strong_correlation_diagnostics'],
             ['energy', 'mean_double_occupancy'],
             ['energy', 'mean_double_occupancy', 'strong_correlation_diagnostics', 'mean_double_occupancy'],
         ):
@@ -424,7 +578,7 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
                     'objective': 'Request the derived double-occupancy metric',
                     'system_type': 'model_hamiltonian',
                     'base_model_spec': hubbard_dimer_spec(),
-                    'base_task': {'solver': 'fci'},
+                    'base_task': {'solver': 'fci', 'outputs': ['energy']},
                     'observables': observables,
                 }
                 issues = validate_study_workflow(spec)
@@ -432,6 +586,7 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
                 plan = build_study_plan(spec)
                 expected = ['energy', 'strong_correlation_diagnostics']
                 self.assertEqual(plan.observables, expected)
+                self.assertTrue(plan.cost_estimate['cases'][0]['full_diagonalization'])
                 self.assertEqual(plan.cases[0].request['analysis']['outputs'], expected)
                 self.assertEqual(spec['observables'], observables)
         capabilities = default_study_capabilities()
@@ -440,7 +595,7 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
         self.assertFalse(capabilities.supports_model_observable('double_occupancy'))
         self.assertFalse(capabilities.supports_molecular_observable('mean_double_occupancy'))
 
-    def test_mean_double_occupancy_request_returns_analytic_dimer_value(self):
+    def test_dimer_diagnostics_and_analytic_double_occupancy(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             report = run_study({
                 'name': 'double-occupancy-dimer',
@@ -451,93 +606,60 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
                 'observables': ['energy', 'mean_double_occupancy'],
             }, work_dir=tmpdir, locale='en')
             self.assertEqual(report.status, 'succeeded')
+            self.assertEqual(len(report.comparison_table), 1)
             row = report.comparison_table[0]
             # Half-filled Hubbard dimer, U=4 and |t|=1: (dE/dU)/2.
             expected = (1.0 - 4.0 / math.sqrt(4.0 ** 2 + 16.0)) / 4.0
             self.assertAlmostEqual(row['mean_double_occupancy'], expected, places=8)
-            self.assertIn('strong_correlation_diagnostics', row)
+            self.assertTrue(str(row['energy']).endswith(' a.u.'))
+            diagnostics = row['strong_correlation_diagnostics']
+            self.assertEqual(diagnostics['kind'], 'strong_correlation_diagnostics')
+            self.assertIn(diagnostics['level'], ('weak', 'moderate', 'strong'))
+            for key in ('gap', 'density', 'double_occupancy', 'spin_correlation', 'charge_correlation', 'natural_occupations'):
+                self.assertTrue(diagnostics['internal_quantities'][key])
+            self.assertFalse(diagnostics['internal_quantities']['mean_field_gap'])
+            self.assertFalse(diagnostics['internal_quantities']['max_double_excitation_amplitude'])
+            diagnostic_names = {item['name'] for item in diagnostics['diagnostics']}
+            self.assertIn('natural_orbital_occupations', diagnostic_names)
+            self.assertIn('many_body_gap', diagnostic_names)
+            self.assertIn('double_occupancy_suppression', diagnostic_names)
+            self.assertIn('nearest_neighbor_spin_correlation', diagnostic_names)
+            self.assertIn('nearest_neighbor_charge_correlation', diagnostic_names)
+            self.assertTrue(str(row['gap']).endswith(' a.u.'))
+            self.assertNotIn('correlation_energy', row)
+            self.assertIn('natural_occupation_fractionality', row)
+            for metric in ('mean_double_occupancy', 'nearest_neighbor_spin_correlation',
+                           'nearest_neighbor_charge_correlation'):
+                self.assertIsInstance(row[metric], (int, float))
+            artifact_kinds = {item['kind'] for item in report.artifacts}
+            for quantity in ('density', 'double_occupancy', 'spin_correlation', 'charge_correlation'):
+                self.assertNotIn(quantity, row)
+                self.assertNotIn('observable-' + quantity, artifact_kinds)
 
-    def test_model_bond_operation_accepts_site_pair_selector(self):
-        plan = build_study_plan({
-            'name': 'site-pair-bond-selector',
-            'objective': 'Set V only on the bond connecting site 2 and site 4',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': disconnected_bond_spec(),
-            'base_task': {'solver': 'fci'},
-            'case_design': {
-                'mode': 'grid',
-                'variables': {'v_value': [1, 3]},
-                'template': {
-                    'operations': [{
-                        'op': 'set_bond_parameter',
-                        'selector': {'kind': 'site_pair', 'sites': [2, 4]},
-                        'parameter': 'V',
-                        'value': '$v_value',
-                    }],
-                },
-            },
-            'observables': ['energy'],
-        })
-
-        self.assertEqual(len(plan.cases), 2)
-        self.assertEqual(plan.cases[0].model_spec['bonds'][0]['V'], 0)
-        self.assertEqual(plan.cases[0].model_spec['bonds'][1]['V'], 1)
-        self.assertEqual(plan.cases[1].model_spec['bonds'][1]['effective_V'], 3)
-
-    def test_model_bond_operation_accepts_source_target_pair(self):
-        plan = build_study_plan({
-            'name': 'source-target-bond-selector',
-            'objective': 'Set V only on the bond connecting site 2 and site 4',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': disconnected_bond_spec(),
-            'base_task': {'solver': 'fci'},
-            'case_design': {
-                'mode': 'cases',
-                'cases': [{
-                    'operations': [{
-                        'op': 'set_bond_parameter',
-                        'source': 2,
-                        'target': 4,
-                        'parameter': 'V',
-                        'value': 2,
-                    }],
-                }],
-            },
-            'observables': ['energy'],
-        })
-
-        self.assertEqual(plan.cases[0].model_spec['bonds'][0]['V'], 0)
-        self.assertEqual(plan.cases[0].model_spec['bonds'][1]['V'], 2)
-
-    def test_change_nelec_operation_accepts_total_electron_scalar(self):
-        plan = build_study_plan({
-            'name': 'dimer-electron-cases',
-            'objective': 'Scan total electron count',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
-            'base_task': {'solver': 'fci'},
-            'case_design': {
-                'mode': 'grid',
-                'variables': {'N': [1, 2, 3]},
-                'template': {
-                    'operations': [
-                        {'op': 'change_nelec', 'nelec': '$N'},
-                    ],
-                },
-            },
-            'observables': ['energy'],
-        })
-
-        self.assertEqual([case.model_spec['nelec'] for case in plan.cases], [
-            [1, 0],
-            [1, 1],
-            [2, 1],
-        ])
-        self.assertEqual([case.model_spec['spin_multiplicity'] for case in plan.cases], [
-            2,
-            1,
-            2,
-        ])
+    def test_model_bond_operation_targets_only_the_selected_site_pair(self):
+        operation = {'op': 'set_bond_parameter', 'parameter': 'V'}
+        grid = {
+            'mode': 'grid', 'variables': {'v_value': [1, 3]},
+            'template': {'operations': [{
+                **operation, 'selector': {'kind': 'site_pair', 'sites': [2, 4]}, 'value': '$v_value',
+            }]},
+        }
+        explicit = {
+            'mode': 'cases',
+            'cases': [{'operations': [{**operation, 'source': 2, 'target': 4, 'value': 2}]}],
+        }
+        for design, expected in ((grid, [1, 3]), (explicit, [2])):
+            with self.subTest(mode=design['mode']):
+                plan = build_study_plan({
+                    'system_type': 'model_hamiltonian', 'base_model_spec': disconnected_bond_spec(),
+                    'base_task': {'solver': 'fci'}, 'case_design': design, 'observables': ['energy'],
+                })
+                self.assertEqual(len(plan.cases), len(expected))
+                for case, value in zip(plan.cases, expected):
+                    untouched, selected = case.model_spec['bonds'][:2]
+                    self.assertEqual(untouched['V'], 0)
+                    self.assertEqual(selected['V'], value)
+                    self.assertEqual(selected['effective_V'], value)
 
     def test_model_case_design_explicit_cases_can_define_operations(self):
         plan = build_study_plan({
@@ -595,31 +717,6 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
         self.assertEqual(plan.cases[1].model_spec['bonds'][0]['t'], -0.5)
         self.assertEqual(plan.cases[1].model_spec['bonds'][0]['effective_t'], -0.5)
 
-    def test_validation_accepts_valid_case_design_workflow(self):
-        issues = validate_study_workflow({
-            'name': 'valid-defect-workflow',
-            'objective': 'Validate a local defect workflow',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
-            'base_task': {'solver': 'fci'},
-            'case_design': {
-                'mode': 'grid',
-                'variables': {'site_id': [0, 1]},
-                'template': {
-                    'operations': [
-                        {
-                            'op': 'add_site_defect',
-                            'site': '$site_id',
-                            'epsilon_shift': -0.5,
-                        }
-                    ],
-                },
-            },
-            'observables': ['energy'],
-        })
-
-        self.assertFalse(has_errors(issues))
-
     def test_planner_canonicalizes_method_aliases_before_costing(self):
         plan = build_study_plan({
             'name': 'h2-ccsd-t-alias',
@@ -646,6 +743,26 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
         })
         self.assertEqual(model_plan.cases[0].request['solver'], 'ccsd_t')
         self.assertEqual(model_plan.cost_estimate['cases'][0]['method'], 'ccsd_t')
+        for planned, field in ((plan, 'method.name'), (model_plan, 'solver.name')):
+            self.assertEqual(StudyPlan.from_dict(planned.to_dict()).input_resolutions, [{
+                'field': field, 'supplied': 'CCSD(T)', 'resolved': 'ccsd_t', 'case_ids': ['case-0001'],
+            }])
+
+        scan = build_study_plan({
+            'system_type': 'molecular',
+            'base_task': {'atom': 'He 0 0 0', 'basis': 'sto-3g', 'method': 'Hartree-Fock', 'xc': 'pbe'},
+            'case_design': {
+                'mode': 'grid', 'variables': {'level': ['hf', 'Kohn-Sham'], 'cycles': [10, 20]},
+                'template': {'request_updates': {'method': {'name': '$level'}, 'max_cycle': '$cycles'}},
+            },
+        })
+        self.assertEqual(scan.input_resolutions, [{
+            'field': 'method.name', 'supplied': 'Kohn-Sham', 'resolved': 'dft',
+            'case_ids': [c.case_id for c in scan.cases if c.inputs['method']['name'] == 'dft'],
+        }])
+        self.assertEqual(scan.to_dict()['input_resolutions'], scan.input_resolutions)
+        scan.cases = [c for c in scan.cases if c.inputs['method']['name'] == 'hf']
+        self.assertNotIn('input_resolutions', scan.to_dict())
 
     def test_static_cas_contract_is_preflight_validated(self):
         base_spec = {
@@ -675,6 +792,62 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
             'approved': True,
         }
         self.assertFalse(has_errors(validate_study_workflow(valid_spec)))
+
+        # A new orbital selection must not inherit approval or parts of the old one.
+        reviewed = {'ncas': 2, 'nelecas': 2, 'approved': True}
+        old = dict(reviewed, orbital_indices=[3, 8], avas_targets=['N 2p'], avas_threshold=0.3)
+        nitrogen = {'method': 'casci', 'atom': 'N 0 0 0; N 0 0 1.1', 'basis': 'sto-3g', 'active_space': old}
+        unreviewed = {'ncas': 6, 'nelecas': 6}
+        scan = build_study_plan({
+            'system_type': 'molecular', 'base_task': nitrogen,
+            'sweep': {'active_space': [unreviewed, reviewed, {'approved': False}]},
+        })
+        self.assertIn('active_space_not_approved', {issue.code for issue in validate_study_plan(scan)})
+        for case, expected in zip(scan.cases, (unreviewed, reviewed, dict(old, approved=False))):
+            self.assertEqual(case.inputs['active_space'], expected)
+            self.assertEqual(StudyCase.from_dict(case.to_dict()).inputs['active_space'], expected)
+        design = {'mode': 'cases', 'cases': [{'request_updates': unreviewed}]}
+        flat_case = build_study_plan({'base_task': nitrogen, 'case_design': design}).cases[0]
+        self.assertEqual(flat_case.inputs['active_space'], dict(unreviewed, enabled=True))
+        from computational_study_agent.retry import RetryAction, compile_retry, retry_edits
+        original = build_study_plan({'base_task': nitrogen})
+        case_id = original.cases[0].case_id
+        edits = {'active_space.' + key: value for key, value in reviewed.items()}
+        for patch in (edits, dict(reversed(edits.items()))):
+            action = RetryAction(original.study_id, [case_id], {case_id: patch}, 'review')
+            retry, _, _ = compile_retry(original, action)
+            self.assertEqual(retry.cases[0].inputs['active_space'], reviewed)
+            self.assertEqual(retry_edits(nitrogen, {**nitrogen, 'active_space': reviewed}), {'active_space': reviewed})
+
+        flat = {**base_spec['base_task'], 'method': 'casci', 'ncas': 2, 'nelecas': 2,
+                'active_space_approved': True, 'orbital_indices': [0, 1]}
+        plan = build_study_plan({**base_spec, 'base_task': flat})
+        self.assertFalse(validate_study_plan(plan))
+        active = plan.cases[0].prepared_task['task_spec']['active_space']
+        self.assertEqual((active['ncas'], active['nelecas'], active['approved']), (2, 2, True))
+        self.assertNotIn('active_space', plan.cases[0].request)
+        inputs = plan.cases[0].inputs
+        self.assertEqual(inputs['active_space'], {
+            'enabled': True, 'ncas': 2, 'nelecas': 2, 'approved': True, 'orbital_indices': [0, 1],
+        })
+        self.assertNotIn('active_space_approved', inputs)
+        self.assertNotIn('ncas', inputs)
+        mixed = build_study_plan({
+            **base_spec, 'base_task': {**flat, 'sc_nevpt2': True, 'sc_nevpt2_root': 0},
+            'sweep': {'active_space': [{'approved': 'false'}],
+                      'post_cas': [{'sc_nevpt2': {'density_fit': False}}]},
+        }).cases[0]
+        self.assertIs(mixed.inputs['active_space']['approved'], False)
+        self.assertEqual(mixed.inputs['post_cas']['sc_nevpt2'], {'enabled': True, 'root': 0, 'density_fit': False})
+        self.assertEqual(StudyCase.from_dict(mixed.to_dict()).inputs, mixed.inputs)
+        dmrg = build_study_plan({**base_spec, 'base_task': dict(flat, active_space_solver='block2')})
+        self.assertEqual(dmrg.input_resolutions, [{
+            'field': 'active_space_solver', 'supplied': 'block2', 'resolved': 'block2_dmrg', 'case_ids': ['case-0001'],
+        }])
+        flat.update(active_space_solver='block2', active_space_solver_options=[])
+        issues = validate_study_workflow({**base_spec, 'base_task': flat})
+        self.assertEqual([issue.code for issue in issues], ['invalid_task_input'])
+        self.assertIn('active_space_solver_options', issues[0].message)
 
     def test_sc_nevpt2_preflight_rejects_unrestricted_cas(self):
         issues = validate_study_workflow({
@@ -710,37 +883,17 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
                 self.assertIn(code, {issue.code for issue in issues})
 
     def test_validation_uses_registry_for_model_observables(self):
-        valid_issues = validate_study_spec({
-            'name': 'valid-model-observables',
-            'objective': 'Request executable model observables',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
+        spec = {
+            'system_type': 'model_hamiltonian', 'base_model_spec': hubbard_dimer_spec(),
             'base_task': {'solver': 'fci'},
-            'observables': ['energy', 'strong_correlation_diagnostics'],
-        })
-        invalid_issues = validate_study_spec({
-            'name': 'planned-model-observable',
-            'objective': 'Reject planned observables until backend support exists',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
-            'base_task': {'solver': 'fci'},
-            'observables': ['energy', 'structure_factor'],
-        })
-
-        self.assertFalse(has_errors(valid_issues))
-        self.assertTrue(has_errors(invalid_issues))
-        self.assertTrue(any(issue.code == 'unsupported_model_observable' for issue in invalid_issues))
-
-        internal_issues = validate_study_spec({
-            'name': 'internal-model-observable',
-            'objective': 'Reject diagnostics internals as standalone observables',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
-            'base_task': {'solver': 'fci'},
-            'observables': ['energy', 'density'],
-        })
-        self.assertTrue(has_errors(internal_issues))
-        self.assertTrue(any(issue.code == 'unsupported_model_observable' for issue in internal_issues))
+        }
+        valid = dict(spec, observables=['energy', 'strong_correlation_diagnostics'])
+        self.assertFalse(has_errors(validate_study_spec(valid)))
+        for observable in ('structure_factor', 'density'):
+            with self.subTest(observable=observable):
+                issues = validate_study_spec(dict(spec, observables=['energy', observable]))
+                self.assertTrue(has_errors(issues))
+                self.assertIn('unsupported_model_observable', {issue.code for issue in issues})
 
     def test_validation_reports_invalid_expanded_plan(self):
         plan = build_study_plan({
@@ -757,30 +910,6 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
 
         self.assertTrue(has_errors(issues))
         self.assertTrue(any(issue.code == 'unsupported_model_solver' for issue in issues))
-
-    def test_molecular_case_design_uses_request_updates(self):
-        plan = build_study_plan({
-            'name': 'h2-case-design-methods',
-            'objective': 'Compare selected molecular methods',
-            'system_type': 'molecular',
-            'base_task': {
-                'atom': 'H 0 0 0; H 0 0 0.74',
-                'basis': 'sto-3g',
-                'outputs': ['energy'],
-            },
-            'case_design': {
-                'mode': 'grid',
-                'variables': {'method_name': ['hf', 'mp2']},
-                'template': {
-                    'request_updates': {'method': '$method_name'},
-                },
-            },
-            'observables': ['energy'],
-        })
-
-        self.assertEqual(len(plan.cases), 2)
-        self.assertEqual(plan.cases[0].request['method'], 'hf')
-        self.assertEqual(plan.cases[1].request['method'], 'mp2')
 
     def test_case_design_override_changes_only_selected_grid_case(self):
         plan = build_study_plan({
@@ -937,69 +1066,3 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
                 self.assertEqual(payload['schema'], schema)
                 if filename in {'study-state.json', 'study-report.json'}:
                     self.assertEqual(payload['lifecycle']['stage'], 'completed')
-
-    def test_static_model_study_adds_default_strong_correlation_diagnostics(self):
-        plan = build_study_plan({
-            'name': 'static-model-default-diagnostics',
-            'objective': 'Compare Hubbard interaction trends',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
-            'base_task': {'solver': 'fci'},
-            'sweep': {'U': [2, 4]},
-            'observables': ['energy'],
-        })
-
-        self.assertEqual(plan.observables, ['energy', 'strong_correlation_diagnostics'])
-        self.assertTrue(all(
-            case.request['analysis']['outputs'] == ['energy', 'strong_correlation_diagnostics']
-            for case in plan.cases
-        ))
-
-    def test_runs_model_hamiltonian_strong_correlation_diagnostics(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            report = run_study({
-                'name': 'dimer-observables',
-                'objective': 'Collect strong-correlation diagnostics',
-                'system_type': 'model_hamiltonian',
-                'base_model_spec': hubbard_dimer_spec(),
-                'base_task': {'solver': 'fci'},
-                'sweep': {'U': [4]},
-                'observables': ['energy', 'strong_correlation_diagnostics'],
-            }, work_dir=tmpdir, locale='en')
-
-            self.assertEqual(report.status, 'succeeded')
-            self.assertEqual(len(report.comparison_table), 1)
-            row = report.comparison_table[0]
-            self.assertTrue(str(row['energy']).endswith(' a.u.'))
-            diagnostics = row['strong_correlation_diagnostics']
-            self.assertEqual(diagnostics['kind'], 'strong_correlation_diagnostics')
-            self.assertIn(diagnostics['level'], ('weak', 'moderate', 'strong'))
-            for key in ('gap', 'density', 'double_occupancy', 'spin_correlation', 'charge_correlation', 'natural_occupations'):
-                self.assertTrue(diagnostics['internal_quantities'][key])
-            self.assertFalse(diagnostics['internal_quantities']['mean_field_gap'])
-            self.assertFalse(diagnostics['internal_quantities']['max_double_excitation_amplitude'])
-            diagnostic_names = {item['name'] for item in diagnostics['diagnostics']}
-            self.assertIn('natural_orbital_occupations', diagnostic_names)
-            self.assertIn('many_body_gap', diagnostic_names)
-            self.assertIn('double_occupancy_suppression', diagnostic_names)
-            self.assertIn('nearest_neighbor_spin_correlation', diagnostic_names)
-            self.assertIn('nearest_neighbor_charge_correlation', diagnostic_names)
-            self.assertIn('gap', row)
-            self.assertTrue(str(row['gap']).endswith(' a.u.'))
-            self.assertNotIn('correlation_energy', row)
-            self.assertIn('natural_occupation_fractionality', row)
-            self.assertIn('mean_double_occupancy', row)
-            self.assertIn('nearest_neighbor_spin_correlation', row)
-            self.assertIn('nearest_neighbor_charge_correlation', row)
-            self.assertIsInstance(row['mean_double_occupancy'], (int, float))
-            self.assertIsInstance(row['nearest_neighbor_spin_correlation'], (int, float))
-            self.assertIsInstance(row['nearest_neighbor_charge_correlation'], (int, float))
-            self.assertNotIn('density', row)
-            self.assertNotIn('double_occupancy', row)
-            self.assertNotIn('spin_correlation', row)
-            self.assertNotIn('charge_correlation', row)
-            artifact_kinds = {item['kind'] for item in report.artifacts}
-            self.assertNotIn('observable-density', artifact_kinds)
-            self.assertNotIn('observable-double_occupancy', artifact_kinds)
-            self.assertNotIn('observable-spin_correlation', artifact_kinds)
-            self.assertNotIn('observable-charge_correlation', artifact_kinds)

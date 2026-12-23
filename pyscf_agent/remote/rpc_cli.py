@@ -6,7 +6,6 @@ import argparse
 import base64
 import binascii
 import json
-import hashlib
 import re
 import sys
 import uuid
@@ -292,17 +291,11 @@ def dispatch_rpc(
         if payload.get('resource_profile'):
             submit_kwargs['resource_profile'] = payload.get('resource_profile')
         # Persist server-owned evidence before submitting and again before the
-        # SSH acknowledgement. Hash the original request, before attachment
+        # SSH acknowledgement. Keep the original request, before attachment
         # paths are rebased.
-        fingerprints = {
-            task.task_id: hashlib.sha256(json.dumps({
-                'request': task.request, 'channel': task.channel,
-                'locale': task.locale, 'run_id': task.run_id,
-            }, ensure_ascii=False, sort_keys=True, separators=(',', ':'), default=json_default, allow_nan=False).encode('utf-8')).hexdigest()
-            for task in sources
-        }
+        submitted = {task.task_id: {'request': task.request, 'run_id': task.run_id} for task in sources}
         evidence_path = submission_root / 'submission.json'
-        _write_json_atomic(evidence_path, {'batches': [], 'task_fingerprints': fingerprints},
+        _write_json_atomic(evidence_path, {'batches': [], 'tasks': submitted},
                            kind='execution-receipt')
         result: Dict[str, Any] = {}
         try:
@@ -312,7 +305,7 @@ def dispatch_rpc(
             result['incomplete'] = {'message': str(exc), 'unknown': exc.unknown,
                                     'unsubmitted': exc.unsubmitted}
         result['batches'] = [batch.to_dict() for batch in batches]
-        _write_json_atomic(evidence_path, {**result, 'task_fingerprints': fingerprints},
+        _write_json_atomic(evidence_path, {**result, 'tasks': submitted},
                            kind='execution-receipt')
         return result
     if operation == 'recover-submission':
@@ -322,6 +315,8 @@ def dispatch_rpc(
         if path.name != 'submission.json':
             raise ValueError('Expected the server submission.json evidence file')
         evidence = json.loads(path.read_text(encoding='utf-8'))
+        # Submissions made before 0.3.1 saved digests under the same case IDs.
+        known = set(evidence.get('tasks') or evidence.get('task_fingerprints') or {})
         if not evidence.get('batches') and 'incomplete' not in evidence:
             # The server stopped between the arrays and the final record. Each
             # accepted array saved its own handle; the other tasks stay unknown.
@@ -331,11 +326,11 @@ def dispatch_rpc(
             ]
             accepted = {job['job_id'].split(':', 1)[1]
                         for batch in evidence['batches'] for job in batch['jobs']}
-            missing = sorted(set(evidence.get('task_fingerprints') or {}) - accepted)
+            missing = sorted(known - accepted)
             if evidence['batches'] and missing:
                 evidence['incomplete'] = {'message': 'The server stopped during submission.',
                                           'unknown': missing, 'unsubmitted': []}
-        if not (evidence.get('batches') or 'incomplete' in evidence) or not evidence.get('task_fingerprints'):
+        if not (evidence.get('batches') or 'incomplete' in evidence) or not known:
             raise ValueError('Submission evidence is incomplete; do not resubmit automatically')
         for raw in evidence['batches']:
             batch = BatchHandle.from_dict(raw)

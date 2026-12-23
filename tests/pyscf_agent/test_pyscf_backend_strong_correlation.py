@@ -297,44 +297,24 @@ class ActiveSpaceAuditTests(unittest.TestCase):
         self.assertTrue(any(item['index'] == 5 for item in excluded))
         self.assertEqual(proposal['audit']['t2_supplement']['status'], 'available')
 
-    def test_small_block2_active_space_defaults_to_screening_preset(self):
-        proposal = propose_active_space(
-            FakeMeanField(),
-            ActiveSpaceSpec(
-                enabled=True,
-                selection_method='occupation_window',
-                occupation_window=(0.02, 1.98),
-                target_method='casscf',
-                target_solver='block2_dmrg',
-                target_solver_options={'nroots': 1},
-            ),
-            post_hf=FakeMP2(),
-        )
-
-        self.assertEqual(proposal['ncas'], 2)
-        self.assertEqual(proposal['nelecas'], 2)
-        self.assertEqual(proposal['target_solver_options']['preset'], 'screening')
-        self.assertEqual(proposal['target_solver_options']['nroots'], 1)
-        self.assertEqual(
-            proposal['audit']['method_recommendation']['target_solver_options']['preset'],
-            'screening',
-        )
-
-    def test_explicit_block2_active_space_preset_is_preserved(self):
-        proposal = propose_active_space(
-            FakeMeanField(),
-            ActiveSpaceSpec(
-                enabled=True,
-                selection_method='occupation_window',
-                occupation_window=(0.02, 1.98),
-                target_method='casscf',
-                target_solver='block2_dmrg',
-                target_solver_options={'preset': 'high_accuracy'},
-            ),
-            post_hf=FakeMP2(),
-        )
-
-        self.assertEqual(proposal['target_solver_options']['preset'], 'high_accuracy')
+    def test_small_block2_space_uses_screening_unless_preset_is_explicit(self):
+        for options, expected in (({'nroots': 1}, 'screening'), ({'preset': 'high_accuracy'}, 'high_accuracy')):
+            with self.subTest(options=options):
+                proposal = propose_active_space(
+                    FakeMeanField(),
+                    ActiveSpaceSpec(
+                        enabled=True, selection_method='occupation_window', occupation_window=(0.02, 1.98),
+                        target_method='casscf', target_solver='block2_dmrg', target_solver_options=options,
+                    ),
+                    post_hf=FakeMP2(),
+                )
+                self.assertEqual(proposal['ncas'], 2)
+                self.assertEqual(proposal['nelecas'], 2)
+                self.assertEqual(proposal['target_solver_options']['preset'], expected)
+                if 'nroots' in options:
+                    self.assertEqual(proposal['target_solver_options']['nroots'], 1)
+                recommended = proposal['audit']['method_recommendation']['target_solver_options']
+                self.assertEqual(recommended['preset'], expected)
 
     def test_run_cas_method_rejects_sc_nevpt2_excited_state_root_directly(self):
         from pyscf import gto, scf  # pylint: disable=import-outside-toplevel
@@ -732,42 +712,27 @@ class ActiveSpaceAuditTests(unittest.TestCase):
             self.assertNotEqual(risk['level_reason'], 'uhf_broken_symmetry_uno')
             self.assertTrue(risk['reference_spin_symmetry']['broken_symmetry'])
 
-    def test_nonphysical_correlated_density_routes_through_ccsd_before_cas(self):
-        diagnostics = build_correlation_diagnostics(
-            FakeMeanField(),
-            FakeMol(),
-            correlated_natural_occupations=[3.1, 1.0, 0.0],
-            current_method='mp2',
-        )
-        risk = diagnostics['molecular_correlation_risk']
-
-        self.assertEqual(risk['physics_level'], 'weak')
-        self.assertEqual(risk['solver_stress_level'], 'strong')
-        self.assertEqual(risk['level'], 'strong')
-        self.assertEqual(risk['level_reason'], 'nonphysical_correlated_density')
-        self.assertEqual(risk['routing_level'], 'moderate')
-        self.assertIn('nonphysical_correlated_density', diagnostics['warnings'])
-        self.assertEqual(diagnostics['method_recommendation']['preferred'], ['ccsd'])
-        self.assertNotIn('review_active_space', diagnostics['recommended_next_steps'])
-        self.assertIn('run_ccsd_diagnostics', diagnostics['recommended_next_steps'])
-
-    def test_intermediate_natural_occupation_fractionality_is_moderate(self):
-        diagnostics = build_correlation_diagnostics(
-            FakeMeanField(),
-            FakeMol(),
-            correlated_natural_occupations=[1.4, 1.4, 0.6, 0.6],
-            current_method='mp2',
-        )
-        risk = diagnostics['molecular_correlation_risk']
-
-        self.assertEqual(risk['physics_level'], 'moderate')
-        self.assertEqual(risk['level'], 'moderate')
-        self.assertEqual(risk['routing_level'], 'moderate')
-        self.assertEqual(
-            risk['level_reason'],
-            'correlated_natural_occupations_moderate',
-        )
-        self.assertEqual(risk['method_recommendation']['preferred'][0], 'ccsd')
+    def test_mp2_recommends_ccsd_for_moderate_fractionality_or_nonphysical_density(self):
+        for spectrum, physics, level, reason in (
+            ([1.4, 1.4, 0.6, 0.6], 'moderate', 'moderate', 'correlated_natural_occupations_moderate'),
+            ([3.1, 1.0, 0.0], 'weak', 'strong', 'nonphysical_correlated_density'),
+        ):
+            with self.subTest(reason=reason):
+                diagnostics = build_correlation_diagnostics(
+                    FakeMeanField(), FakeMol(), correlated_natural_occupations=spectrum, current_method='mp2',
+                )
+                risk = diagnostics['molecular_correlation_risk']
+                self.assertEqual(risk['physics_level'], physics)
+                self.assertEqual(risk['level'], level)
+                self.assertEqual(risk['level_reason'], reason)
+                self.assertEqual(risk['routing_level'], 'moderate')
+                self.assertEqual(risk['method_recommendation']['preferred'][0], 'ccsd')
+                if reason == 'nonphysical_correlated_density':
+                    self.assertEqual(risk['solver_stress_level'], 'strong')
+                    self.assertIn(reason, diagnostics['warnings'])
+                    self.assertEqual(diagnostics['method_recommendation']['preferred'], ['ccsd'])
+                    self.assertNotIn('review_active_space', diagnostics['recommended_next_steps'])
+                    self.assertIn('run_ccsd_diagnostics', diagnostics['recommended_next_steps'])
 
     def test_unstable_scf_has_at_least_moderate_solver_stress(self):
         diagnostics = build_correlation_diagnostics(
@@ -849,6 +814,9 @@ class ActiveSpaceAuditTests(unittest.TestCase):
         self.assertIn('frontier_orbital_degeneracy', component_names)
 
     def test_frontier_orbital_degeneracy_checks_alpha_beta_pairs(self):
+        from pyscf_agent.backend.artifacts import compact_structured_results
+        from pyscf_agent.backend.script_helpers import _collect_result_payload
+
         class OpenShellMol(FakeMol):
             spin = 1
 
@@ -869,7 +837,8 @@ class ActiveSpaceAuditTests(unittest.TestCase):
             def spin_square(self):
                 return 0.75
 
-        diagnostics = build_correlation_diagnostics(OpenShellMeanField(), OpenShellMol())
+        mf = OpenShellMeanField()
+        diagnostics = build_correlation_diagnostics(mf, mf.mol)
 
         frontier = diagnostics['frontier_orbital_degeneracy']
         degenerate_pairs = {
@@ -878,6 +847,23 @@ class ActiveSpaceAuditTests(unittest.TestCase):
         }
         self.assertIn('alpha_homo-beta_lumo', degenerate_pairs)
         self.assertIn('alpha_beta_frontier_degeneracy', diagnostics['warnings'])
+        self.assertEqual(frontier['selected_channel'], 'alpha')
+
+        # Only beta has a small gap, even when alpha has no virtual orbital.
+        mf.mo_energy[1, 0] = -0.315
+        for last_alpha in (0., 1.):
+            with self.subTest(last_alpha=last_alpha):
+                mf.mo_occ[0, -1] = last_alpha
+                diagnostics = build_correlation_diagnostics(mf, mf.mol)
+                self.assertIn('small_homo_lumo_gap', diagnostics['warnings'])
+                result = compact_structured_results(_collect_result_payload(mf, mf.mol, -1., ['homo_lumo'], ''))
+                orbitals = result['frontier_orbitals']
+                self.assertEqual(orbitals['selected_channel'], 'beta')
+                self.assertEqual(orbitals['spin_channels']['alpha']['lumo'], None if last_alpha else 0.1)
+                for key in ('homo', 'lumo', 'gap'):
+                    self.assertEqual(result[key], diagnostics[key])
+                    self.assertEqual(result[key], orbitals['spin_channels']['beta'][key])
+                self.assertAlmostEqual(result['gap'], 0.01)
 
     def test_closed_shell_uhf_does_not_treat_spin_pair_as_fractional_or_degenerate(self):
         class ClosedShellMeanField(FakeMeanField):
@@ -1141,13 +1127,13 @@ class ProbeScfInstabilityTests(unittest.TestCase):
         self.assertEqual(following['status'], 'followed')
         self.assertGreater(recovered.spin_square()[0], 1.0)
 
-    def test_stretched_n2_probe_follows_to_broken_symmetry_uhf(self):
+    def test_broken_symmetry_uno_is_not_hidden_by_a_nonphysical_correlated_density(self):
         from pyscf_agent.backend.correlation.molecular import (
             follow_internal_scf_instability,
             uhf_internal_stability,
         )
 
-        _mol, mf = self._n2_uhf(2.41494)
+        mol, mf = self._n2_uhf(2.41494)
         restricted_like_energy = mf.e_tot
         self.assertAlmostEqual(mf.spin_square()[0], 0.0, places=6)
 
@@ -1168,6 +1154,18 @@ class ProbeScfInstabilityTests(unittest.TestCase):
         self.assertTrue(all(step['accepted'] for step in following['steps']))
         self.assertAlmostEqual(following['energy_lowering'], energy - restricted_like_energy)
         self.assertIs(summary['internal_stable'], True)
+
+        risk = build_correlation_diagnostics(
+            mf,
+            mol,
+            correlated_natural_occupations=[3.1, 1.0, 0.0],
+            current_method='mp2',
+        )['molecular_correlation_risk']
+
+        self.assertEqual(risk['physics_level'], 'strong')
+        self.assertEqual(risk['level'], 'strong')
+        self.assertEqual(risk['routing_level'], 'strong')
+        self.assertIn('casscf', risk['method_recommendation']['preferred'])
 
     def test_failed_instability_newton_recovery_preserves_reference_and_frontier_gap(self):
         from pyscf.scf import chkfile
@@ -1266,24 +1264,6 @@ class ProbeScfInstabilityTests(unittest.TestCase):
         self.assertEqual(build_scf_stability_summary(mf)['instability_following']['status'], 'stable')
         self.assertAlmostEqual(mf.spin_square()[0], 0.0, places=6)
 
-    def test_broken_symmetry_uno_is_not_hidden_by_a_nonphysical_correlated_density(self):
-        from pyscf_agent.backend.correlation.molecular import follow_internal_scf_instability
-
-        mol, mf = self._n2_uhf(2.41494)
-        follow_internal_scf_instability(mf)
-
-        risk = build_correlation_diagnostics(
-            mf,
-            mol,
-            correlated_natural_occupations=[3.1, 1.0, 0.0],
-            current_method='mp2',
-        )['molecular_correlation_risk']
-
-        self.assertEqual(risk['physics_level'], 'strong')
-        self.assertEqual(risk['level'], 'strong')
-        self.assertEqual(risk['routing_level'], 'strong')
-        self.assertIn('casscf', risk['method_recommendation']['preferred'])
-
     def test_chemical_valence_compaction_keeps_degenerate_pi_unos_of_broken_symmetry_uhf(self):
         from pyscf import mcscf, scf  # pylint: disable=import-outside-toplevel
         from pyscf_agent.backend.correlation.active_space import (
@@ -1336,10 +1316,6 @@ class ProbeScfInstabilityTests(unittest.TestCase):
         self.assertIs(request['restricted'], False)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class RoutingRuleRegressionTests(unittest.TestCase):
     """Rule defects found by the routing sensitivity analysis (revision 2026-11)."""
 
@@ -1369,27 +1345,25 @@ class RoutingRuleRegressionTests(unittest.TestCase):
         self.assertEqual(risk['level_reason'], 'uhf_broken_symmetry_uno')
         self.assertEqual(risk['routing_level'], 'strong')
 
-    def test_failed_ccsd_is_not_demoted_back_to_a_ccsd_check(self):
-        ccsd = FakeCCSD(amplitude=0.01)
-        ccsd.converged = False
-        risk = self._risk(
-            {'broken_symmetry': False, 'spin_square': 0.0, 'alpha_beta_relevant': False}, spin_square=0.0,
-            post_hf=ccsd, frontier_degeneracy={'status': 'available', 'score': 0.0},
-            fractional_occupations=[{'occupation': value} for value in (2.0, 2.0, 0.0, 0.0)],
-            correlated_natural_occupations=[2.0, 1.9, 0.1, 0.0],
-        )
-        self.assertEqual(risk['level_reason'], 'solver_nonconvergence')
-        self.assertNotEqual(risk['physics_level'], 'strong')
-        self.assertEqual(risk['routing_level'], 'strong')
+    def test_failed_post_hf_routes_to_ccsd_only_if_not_already_attempted(self):
+        for method, post_hf in (('ccsd', FakeCCSD(amplitude=0.01)), ('mp2', FakeMP2())):
+            with self.subTest(method=method):
+                post_hf.converged = False
+                risk = self._risk(
+                    {'broken_symmetry': False, 'spin_square': 0.0, 'alpha_beta_relevant': False},
+                    spin_square=0.0, post_hf=post_hf,
+                    frontier_degeneracy={'status': 'available', 'score': 0.0},
+                    fractional_occupations=[{'occupation': value} for value in (2.0, 2.0, 0.0, 0.0)],
+                    correlated_natural_occupations=[2.0, 1.9, 0.1, 0.0],
+                )
+                if method == 'ccsd':
+                    self.assertEqual(risk['level_reason'], 'solver_nonconvergence')
+                    self.assertNotEqual(risk['physics_level'], 'strong')
+                    self.assertEqual(risk['routing_level'], 'strong')
+                else:
+                    self.assertEqual(risk['routing_level'], 'moderate')
+                    self.assertEqual(risk['routing_reason'], 'validate_single_reference_with_ccsd_before_multireference_promotion')
 
-    def test_failed_non_cc_post_hf_still_asks_for_a_ccsd_check(self):
-        mp2 = FakeMP2()
-        mp2.converged = False
-        risk = self._risk(
-            {'broken_symmetry': False, 'spin_square': 0.0, 'alpha_beta_relevant': False}, spin_square=0.0,
-            post_hf=mp2, frontier_degeneracy={'status': 'available', 'score': 0.0},
-            fractional_occupations=[{'occupation': value} for value in (2.0, 2.0, 0.0, 0.0)],
-            correlated_natural_occupations=[2.0, 1.9, 0.1, 0.0],
-        )
-        self.assertEqual(risk['routing_level'], 'moderate')
-        self.assertEqual(risk['routing_reason'], 'validate_single_reference_with_ccsd_before_multireference_promotion')
+
+if __name__ == '__main__':
+    unittest.main()

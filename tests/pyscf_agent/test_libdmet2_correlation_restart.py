@@ -1,5 +1,4 @@
 import copy
-import hashlib
 import importlib.util
 import json
 import tempfile
@@ -28,9 +27,9 @@ class CorrelationRestartTests(unittest.TestCase):
         meta.update(provider='libdmet2', quality_passed=True)
         density = self.root / 'density.npz'
         density.write_bytes(serialize_density_state(meta, np.array([np.eye(n)*.5]*2), run_id='donor'))
-        self.cfg['reference_density_source'] = {'path': str(density), 'sha256': hashlib.sha256(density.read_bytes()).hexdigest(), 'source_run_id': 'donor'}
+        self.cfg['reference_density_source'] = {'path': str(density), 'source_run_id': 'donor'}
         self.meta = {'schema': SCHEMA, 'provider': 'libdmet2', 'converged': True, 'quality_passed': True,
-                     'source_run_id': 'donor', 'density_sha256': self.cfg['reference_density_source']['sha256'], 'site_order': list(range(n))}
+                     'source_run_id': 'donor', 'site_order': list(range(n))}
         nimp = self.cfg['fragment_site_counts'][0]
         self.correction = np.array([np.diag(np.linspace(-.13,.17,nimp))]*2)
         self.baseline = np.ones_like(self.correction)*.1
@@ -42,7 +41,7 @@ class CorrelationRestartTests(unittest.TestCase):
                             correlation_potential=self.correction if correction is None else correction,
                             mean_field_baseline_potential=self.baseline,
                             effective_local_potential=self.baseline+self.correction)
-        self.cfg['correlation_potential_source'] = {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'source_run_id': 'donor'}
+        self.cfg['correlation_potential_source'] = {'path': str(path), 'source_run_id': 'donor'}
 
     def load(self):
         return load_correlation_seed(self.spec, self.cfg, site_order=range(self.cfg['site_count']), shape=self.correction.shape, np=np)
@@ -57,18 +56,13 @@ class CorrelationRestartTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exclude the source HF'):
             self.load()
 
-    def test_rejects_checksum_and_mismatched_source_run(self):
-        source = self.cfg['correlation_potential_source']
-        source['sha256'] = '0'*64
-        with self.assertRaisesRegex(ValueError, 'checksum'):
-            self.load()
-        self.write_seed()
+    def test_rejects_mismatched_source_run(self):
         self.cfg['correlation_potential_source']['source_run_id'] = 'other'
         with self.assertRaisesRegex(ValueError, 'same pinned source Run'):
             self.load()
 
-    def test_rejects_wrong_density_pair_order_and_unqualified_source(self):
-        for field, value in [('density_sha256', '0'*64), ('site_order', list(reversed(self.meta['site_order']))), ('quality_passed', False)]:
+    def test_rejects_wrong_run_order_and_unqualified_source(self):
+        for field, value in [('source_run_id', 'other'), ('site_order', list(reversed(self.meta['site_order']))), ('quality_passed', False)]:
             old = self.meta[field]
             self.meta[field] = value
             self.write_seed()

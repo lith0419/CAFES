@@ -7,12 +7,8 @@ from pyscf_agent.providers.libdmet.density_restart import (
 
 
 def density_source(case):
-    solver = case.request.get('solver') or {}
-    return (
-        (solver.get('options') or {}).get('reference_density_source')
-        if isinstance(solver, dict)
-        else None
-    )
+    solver = case.inputs.get('solver') or {}
+    return (solver.get('options') or {}).get('reference_density_source')
 
 
 def resolve_dmet_density(case, study_state):
@@ -20,7 +16,8 @@ def resolve_dmet_density(case, study_state):
     raw = density_source(case)
     if raw is None:
         return None
-    solver = case.request['solver']
+    inputs = case.inputs
+    solver = inputs['solver']
     if solver.get('name') != 'dmet':
         return 'reference_density_source requires a DMET case.'
     try:
@@ -60,14 +57,16 @@ def resolve_dmet_density(case, study_state):
         ),
         None,
     )
-    if not artifact or not artifact.get('path') or not artifact.get('sha256'):
-        return 'Source Run has no verified final DMET mean-field state; an old initial seed cannot substitute for it.'
+    if not artifact or not artifact.get('path'):
+        return 'Source Run has no saved final DMET mean-field state; an old initial seed cannot substitute for it.'
     resolved = {
         'source_case_id': source_id,
         'source_run_id': run_id,
         'path': artifact['path'],
-        'sha256': artifact['sha256'],
     }
+    if artifact.get('sha256'):
+        # Requests saved before 0.3.1 include it. Keep them equal on resume.
+        resolved['sha256'] = artifact['sha256']
     if 'allow_beta_change' in source:
         resolved['allow_beta_change'] = source['allow_beta_change']
     try:
@@ -75,4 +74,5 @@ def resolve_dmet_density(case, study_state):
     except ValueError as exc:
         return str(exc)
     solver['options']['reference_density_source'] = resolved
+    case.inputs = inputs
     return None

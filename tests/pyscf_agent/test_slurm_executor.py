@@ -104,17 +104,10 @@ class SlurmExecutorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             tasks = [
                 BatchTask(
-                    task_id='case-0001',
-                    request='{"task_type":"molecular","method":"mp2"}',
-                    work_dir=str(Path(tmpdir) / 'cases'),
-                    run_id='case-0001',
-                ),
-                BatchTask(
-                    task_id='case-0002',
-                    request='{"task_type":"molecular","method":"mp2"}',
-                    work_dir=str(Path(tmpdir) / 'cases'),
-                    run_id='case-0002',
-                ),
+                    task_id=case_id, request='{"task_type":"molecular","method":"mp2"}',
+                    work_dir=str(Path(tmpdir) / 'cases'), run_id=case_id,
+                )
+                for case_id in ('case-0001', 'case-0002')
             ]
             executor = SlurmExecutor(
                 command_runner=run_command,
@@ -168,47 +161,22 @@ class SlurmExecutorTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tasks = [
-                BatchTask(
-                    task_id='mp2',
-                    request='{"task_type":"molecular","method":"mp2"}',
-                    work_dir=tmpdir,
-                ),
-                BatchTask(
-                    task_id='fci',
-                    request='{"task_type":"molecular","method":"fci"}',
-                    work_dir=tmpdir,
-                ),
+                BatchTask(task_id=method, request=json.dumps({'task_type': 'molecular', 'method': method}),
+                          work_dir=tmpdir)
+                for method in ('mp2', 'fci')
             ]
             executor = SlurmExecutor(
                 command_runner=run_command,
-                profile_sbatch_args={'memory_intensive': ('--mem=64G',)},
+                profile_sbatch_args={'standard': ('--mem=8G',), 'memory_intensive': ('--mem=64G',)},
             )
-
-            handle = executor.submit_batch(
-                tasks,
-                profile_id='memory_intensive',
+            automatic = BatchTask(
+                task_id='case-0001', request={'task_type': 'molecular', 'method': 'mp2'}, work_dir=tmpdir,
             )
+            self.assertEqual(executor._requested_or_automatic_profile(automatic, 'auto'), 'standard')
+            handle = executor.submit_batch(tasks, profile_id='memory_intensive')
 
         self.assertEqual(handle.profile_id, 'memory_intensive')
         self.assertIn('--mem=64G', commands[0])
-
-    def test_automatic_method_profile_resolves_to_configured_standard_profile(self):
-        task = BatchTask(
-            task_id='case-0001',
-            request={'task_type': 'molecular', 'method': 'mp2'},
-            work_dir='runs',
-        )
-        executor = SlurmExecutor(
-            profile_sbatch_args={
-                'standard': ('--mem=8G',),
-                'memory_intensive': ('--mem=64G',),
-            },
-        )
-
-        self.assertEqual(
-            executor._requested_or_automatic_profile(task, 'auto'),
-            'standard',
-        )
 
     def test_independent_tasks_are_grouped_by_profile_and_chunked(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -219,20 +187,11 @@ class SlurmExecutorTests(unittest.TestCase):
             )
             tasks = [
                 BatchTask(
-                    task_id='mp2-{0}'.format(index),
-                    request='{"task_type":"molecular","method":"mp2"}',
-                    work_dir=str(root / 'cases'),
-                    run_id='mp2-{0}'.format(index),
+                    task_id=f'{method}-{index}', request=json.dumps({'task_type': 'molecular', 'method': method}),
+                    work_dir=str(root / 'cases'), run_id=f'{method}-{index}',
                 )
-                for index in range(3)
-            ] + [
-                BatchTask(
-                    task_id='fci-{0}'.format(index),
-                    request='{"task_type":"molecular","method":"fci"}',
-                    work_dir=str(root / 'cases'),
-                    run_id='fci-{0}'.format(index),
-                )
-                for index in range(2)
+                for method, count in (('mp2', 3), ('fci', 2))
+                for index in range(count)
             ]
             submitted = []
 

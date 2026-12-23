@@ -5,18 +5,23 @@ import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from pyscf_agent.registry.solvers import solver_policy
+
 from ..study_state import checkpoint_artifact
 
 
 DMRG_STATE_TRACKING_SCHEMA = 'pyscf-agent.dmrg-state-tracking.v1'
 
 
-def _solver_name(request: Dict[str, Any]) -> str:
-    solver = request.get('solver') if isinstance(request, dict) else None
+def _uses_block2(request: Dict[str, Any]) -> bool:
+    if not isinstance(request, dict):
+        return False
+    solver = request.get('solver')
     if isinstance(solver, dict):
         solver = solver.get('name')
-    value = str(solver or '').strip().lower().replace('-', '_')
-    return 'block2_dmrg' if value in ('block2', 'dmrg') else value
+    domain = 'model_hamiltonian' if request.get('model_hamiltonian') else 'molecular'
+    policy = solver_policy(solver, domain)
+    return bool(policy and policy.uses_block2)
 
 
 def _task_report(case_record: Dict[str, Any]) -> Dict[str, Any]:
@@ -212,7 +217,7 @@ def analyze_dmrg_state_tracking(report: Dict[str, Any]) -> Dict[str, Any]:
         item for item in report.get('cases') or []
         if isinstance(item, dict)
         and _status(item) == 'succeeded'
-        and _solver_name(item.get('request') or {}) == 'block2_dmrg'
+        and _uses_block2(item.get('request') or {})
         and _root_signatures(item)
     ]
     payload: Dict[str, Any] = {

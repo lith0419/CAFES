@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from pyscf_agent.executors.slurm import SlurmExecutor
 from pyscf_agent.executors.slurm_config import (
@@ -56,10 +57,13 @@ class SlurmConfigurationTests(unittest.TestCase):
         path.write_text(text, encoding='utf-8')
         return path
 
-    def test_loads_direct_configuration_and_resource_profiles(self):
+    def test_builds_direct_executor_from_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
             path = self._write(directory, _config_text())
+            with patch.dict(os.environ, PYSCF_AGENT_SLURM_CONFIG=str(path)):
+                self.assertEqual(resolve_slurm_config_path(), path.resolve())
             config = load_slurm_executor_config(str(path))
+            executor = SlurmExecutor.from_config(str(path), command_runner=lambda args: None)
 
         self.assertEqual(config.cluster_id, 'amarel')
         self.assertEqual(config.remote.setup_commands, (
@@ -79,6 +83,24 @@ class SlurmConfigurationTests(unittest.TestCase):
         self.assertEqual(config.profile_labels['molecular.ccsd'], 'Coupled Cluster')
         self.assertEqual(config.task_command_prefix, ('time', 'srun'))
         self.assertEqual(config.job_name_prefix, 'chemistry-agent')
+
+        description = executor.describe()
+        self.assertEqual(description['cluster_id'], 'amarel')
+        self.assertEqual(description['max_array_size'], 250)
+        self.assertEqual(description['max_parallel'], 16)
+        self.assertTrue(description['supports_resource_profiles'])
+        self.assertEqual(description['resource_profiles'], ['molecular.ccsd'])
+        self.assertEqual(description['resource_profile_options'], [{
+            'id': 'molecular.ccsd',
+            'label': 'Coupled Cluster',
+            'memory_mb': 48 * 1024,
+        }])
+        self.assertEqual(description['default_resource_limits'], {
+            'memory_mb': 12 * 1024,
+        })
+        self.assertEqual(description['task_command_prefix'], ['time', 'srun'])
+        self.assertEqual(description['job_name_prefix'], 'chemistry-agent')
+        self.assertEqual(description['configuration_source'], str(path.resolve()))
 
     def test_rejects_legacy_unnamed_server_configuration(self):
         legacy = '''
@@ -128,6 +150,8 @@ memory = 16G
 '''
         with tempfile.TemporaryDirectory() as directory:
             path = self._write(directory, text)
+            with self.assertRaisesRegex(SlurmConfigurationError, '--slurm-profile'):
+                load_slurm_executor_config(str(path))
             amarel = load_slurm_executor_config(str(path), profile_id='amarel')
             secondary = load_slurm_executor_config(str(path), profile_id='secondary')
 
@@ -140,66 +164,6 @@ memory = 16G
             secondary.profile_labels['standard'],
             'Secondary Standard',
         )
-
-    def test_multiple_named_servers_require_an_explicit_profile(self):
-        text = '''
-[server:first]
-work_root = /first/work
-project_root = /first/project
-python_executable = /first/python
-
-[server:second]
-work_root = /second/work
-project_root = /second/project
-python_executable = /second/python
-'''
-        with tempfile.TemporaryDirectory() as directory:
-            path = self._write(directory, text)
-            with self.assertRaisesRegex(
-                SlurmConfigurationError,
-                '--slurm-profile',
-            ):
-                load_slurm_executor_config(str(path))
-
-    def test_resolves_environment_override(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = self._write(directory, _config_text())
-            previous = os.environ.get('PYSCF_AGENT_SLURM_CONFIG')
-            os.environ['PYSCF_AGENT_SLURM_CONFIG'] = str(path)
-            try:
-                self.assertEqual(resolve_slurm_config_path(), path.resolve())
-            finally:
-                if previous is None:
-                    os.environ.pop('PYSCF_AGENT_SLURM_CONFIG', None)
-                else:
-                    os.environ['PYSCF_AGENT_SLURM_CONFIG'] = previous
-
-    def test_builds_direct_executor_from_configuration(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = self._write(directory, _config_text())
-            executor = SlurmExecutor.from_config(
-                str(path),
-                command_runner=lambda args: None,
-            )
-
-        description = executor.describe()
-        self.assertEqual(description['cluster_id'], 'amarel')
-        self.assertEqual(description['max_array_size'], 250)
-        self.assertEqual(description['max_parallel'], 16)
-        self.assertTrue(description['supports_resource_profiles'])
-        self.assertEqual(description['resource_profiles'], ['molecular.ccsd'])
-        self.assertEqual(description['resource_profile_options'], [{
-            'id': 'molecular.ccsd',
-            'label': 'Coupled Cluster',
-            'memory_mb': 48 * 1024,
-        }])
-        self.assertEqual(description['default_resource_limits'], {
-            'memory_mb': 12 * 1024,
-        })
-        self.assertEqual(description['task_command_prefix'], ['time', 'srun'])
-        self.assertEqual(description['job_name_prefix'], 'chemistry-agent')
-        self.assertEqual(description['configuration_source'], str(path.resolve()))
-
 
 if __name__ == '__main__':
     unittest.main()

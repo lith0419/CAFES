@@ -56,24 +56,19 @@ class Block2ContractTests(unittest.TestCase):
         self.assertFalse(recovery['automatic_retry_safe'])
         self.assertEqual(recovery['recommended_action'], 'review_resource_profile')
 
-    def test_excited_state_outputs_keep_rdm_diagnostics_on_ground_state(self):
-        options = block2_options_for_outputs({}, ['excited_states'])
-        config = normalize_block2_options(options)
-
-        self.assertEqual(config.nroots, 2)
-        self.assertEqual(config.rdm1_root_scope, 'ground_state')
-        self.assertEqual(config.rdm2_root_scope, 'ground_state')
-
-    def test_entanglement_outputs_stop_at_ground_state_2rdm(self):
-        options = block2_options_for_outputs({}, ['entanglement_diagnostics'])
-        config = normalize_block2_options(options)
-
-        self.assertTrue(config.compute_1rdm)
-        self.assertTrue(config.compute_2rdm)
-        self.assertTrue(config.compute_entanglement)
-        self.assertFalse(config.compute_mutual_information)
-        self.assertEqual(config.rdm1_root_scope, 'ground_state')
-        self.assertEqual(config.rdm2_root_scope, 'ground_state')
+    def test_excited_and_entanglement_outputs_keep_ground_state_rdms(self):
+        for output in ('excited_states', 'entanglement_diagnostics'):
+            with self.subTest(output=output):
+                config = normalize_block2_options(block2_options_for_outputs({}, [output]))
+                self.assertEqual(config.rdm1_root_scope, 'ground_state')
+                self.assertEqual(config.rdm2_root_scope, 'ground_state')
+                if output == 'excited_states':
+                    self.assertEqual(config.nroots, 2)
+                else:
+                    self.assertTrue(config.compute_1rdm)
+                    self.assertTrue(config.compute_2rdm)
+                    self.assertTrue(config.compute_entanglement)
+                    self.assertFalse(config.compute_mutual_information)
 
     def test_common_result_contract_exposes_targeted_roots_and_convergence(self):
         hamiltonian = ElectronicHamiltonian(

@@ -10,6 +10,7 @@ from computational_study_agent.gates.review_actions import (
     apply_study_review_action,
 )
 from computational_study_agent.gates.presentation import build_report_workflow
+from computational_study_agent.task_input import molecular_execution_request
 from pyscf_agent.backend.parsing import task_spec_from_partial
 from tests.pyscf_agent.test_dmet_recovery import failed_dmet_task
 
@@ -125,7 +126,6 @@ class StudyReviewActionTests(unittest.TestCase):
             apply_study_review_action(proposal['id'], study_state=result['study_state'],
                 plan=result['plan'], case_ids=['case-0002'], plan_kind='static')
 
-    def test_impurity_retry_needs_specific_failure_evidence(self):
         with self.assertRaisesRegex(StudyReviewActionError, 'reported impurity SCF DIIS failure'):
             apply_study_review_action('retry_dmet_without_impurity_diis',
                 plan=static_dmet_plan(), case_ids=['case-0002'], plan_kind='static')
@@ -150,16 +150,6 @@ class StudyReviewActionTests(unittest.TestCase):
                     [action['id'] for action in workflow['allowed_actions']],
                     ['show_case_guidance', 'acknowledge'],
                 )
-
-    def test_unconverged_dmet_offers_only_its_outer_iteration_retry(self):
-        workflow = build_report_workflow({
-            'system_type': 'model_hamiltonian', 'status': 'completed_with_issues',
-            'comparison_table': [{'case_id': 'case-0002', 'status': 'unconverged', 'solver': 'dmet'}],
-        })
-        self.assertEqual(
-            [action['id'] for action in workflow['allowed_actions']],
-            ['increase_dmet_iterations', 'acknowledge'],
-        )
 
     def test_generic_iteration_action_rejects_dmet_even_without_a_report(self):
         for solver in ('dmet', {'name': 'dmet', 'options': {'max_iterations': 50}}):
@@ -194,6 +184,15 @@ class StudyReviewActionTests(unittest.TestCase):
                     self.assertEqual((state, plan), before)
 
     def test_dmet_iteration_retry_prepares_static_selected_subset(self):
+        workflow = build_report_workflow({
+            'system_type': 'model_hamiltonian', 'status': 'completed_with_issues',
+            'comparison_table': [{'case_id': 'case-0002', 'status': 'unconverged', 'solver': 'dmet'}],
+        })
+        self.assertEqual(
+            [action['id'] for action in workflow['allowed_actions']],
+            ['increase_dmet_iterations', 'acknowledge'],
+        )
+
         plan = static_dmet_plan()
         state = {
             'study_id': 'static-dmet-study',
@@ -224,39 +223,30 @@ class StudyReviewActionTests(unittest.TestCase):
         self.assertEqual(result['plan']['study_id'], plan['study_id'])
         self.assertNotIn('_adaptive_parent_study_id', result['plan'])
 
-    def test_max_cycle_retry_prepares_selected_subset(self):
-        plan = recovery_plan()
-        plan['cases'][0]['request']['runtime'] = {'max_cycle': 200}
-        state = {
-            'study_id': 'review-action-study',
-            'lifecycle': review_lifecycle(),
-            'adaptive': {'recovery_plan': plan},
-        }
-
-        result = apply_study_review_action(
-            'increase_recovery_max_cycle',
-            study_state=state,
-            plan=plan,
-            case_ids=['case-0001'],
-            plan_kind='recovery',
-        )
-
-        self.assertTrue(result['can_run'])
-        self.assertEqual(result['lifecycle']['stage'], 'refining')
-        self.assertEqual(result['workflow']['stage'], 'refinement_ready')
-        self.assertEqual(result['plan']['cases'][0]['request']['runtime']['max_cycle'], 400)
-
-    def test_manual_max_cycle_retry_uses_effective_runtime_without_alias_override(self):
-        plan = recovery_plan()
-        request = plan['cases'][0]['request']
-        request['active_space'].pop('expansion_evidence')
-        request.update({'max_cycle': 800, 'runtime': {'max_cycle': 50}})
-        result = apply_study_review_action('increase_recovery_max_cycle', plan=plan,
-            case_ids=['case-0001'], plan_kind='recovery')
-        updated = result['plan']['cases'][0]['request']
-        self.assertNotIn('max_cycle', updated)
-        self.assertEqual(task_spec_from_partial(updated).runtime.max_cycle, 1600)
-        self.assertEqual(request['max_cycle'], 800)
+    def test_max_cycle_retry_prepares_the_effective_runtime_for_the_selected_subset(self):
+        for override, expected in ((None, 400), (800, 1600)):
+            with self.subTest(override=override):
+                plan = recovery_plan()
+                request = plan['cases'][0]['request']
+                request['runtime'] = {'max_cycle': 200}
+                state = {
+                    'study_id': 'review-action-study',
+                    'lifecycle': review_lifecycle(),
+                    'adaptive': {'recovery_plan': plan},
+                }
+                if override is not None:
+                    request['max_cycle'] = override
+                result = apply_study_review_action(
+                    'increase_recovery_max_cycle', study_state=state, plan=plan,
+                    case_ids=['case-0001'], plan_kind='recovery',
+                )
+                self.assertTrue(result['can_run'])
+                self.assertEqual(result['lifecycle']['stage'], 'refining')
+                self.assertEqual(result['workflow']['stage'], 'refinement_ready')
+                updated = result['plan']['cases'][0]['request']
+                self.assertNotIn('max_cycle', updated)
+                self.assertEqual(task_spec_from_partial(molecular_execution_request(updated)).runtime.max_cycle, expected)
+                self.assertEqual(request.get('max_cycle'), override)
 
     def test_expand_active_space_keeps_review_required(self):
         plan = recovery_plan()
@@ -284,7 +274,9 @@ class StudyReviewActionTests(unittest.TestCase):
 
     def test_approve_active_space_prepares_refinement(self):
         plan = recovery_plan()
-        plan['cases'][0]['request']['active_space_solver'] = 'block2_dmrg'
+        request = plan['cases'][0]['request']
+        request['active_space_solver'] = 'block2_dmrg'
+        request['active_space_approved'] = request['active_space'].pop('approved')
         state = {
             'study_id': 'review-action-study',
             'lifecycle': review_lifecycle(),
@@ -308,6 +300,8 @@ class StudyReviewActionTests(unittest.TestCase):
         )
         stored = result['study_state']['adaptive']['recovery_plan']['cases'][0]
         self.assertTrue(stored['request']['active_space']['approved'])
+        self.assertNotIn('active_space_approved', stored['request'])
+        self.assertTrue(task_spec_from_partial(molecular_execution_request(stored['request'])).active_space.approved)
         self.assertEqual(stored['request']['active_space']['ncas'], 2)
         self.assertEqual(stored['request']['solver']['name'], 'block2_dmrg')
 
@@ -318,7 +312,6 @@ class StudyReviewActionTests(unittest.TestCase):
             'adaptive': {
                 'path_window_restart_approval': {
                     'schema': 'pyscf-agent.path-window-restart-approval.v1',
-                    'approval_token': 'token-1',
                     'status': 'approval_required',
                     'case_ids': ['case-0001'],
                 },
@@ -331,7 +324,6 @@ class StudyReviewActionTests(unittest.TestCase):
             study_state=state,
             plan=recovery_plan(),
             case_ids=['case-0001'],
-            approval_token='token-1',
         )
 
         adaptive = result['study_state']['adaptive']
@@ -339,84 +331,32 @@ class StudyReviewActionTests(unittest.TestCase):
         self.assertEqual(result['lifecycle']['stage'], 'refining')
         self.assertEqual(adaptive['path_window_restart_review']['decision'], 'approve')
         self.assertEqual(adaptive['path_window_restart_validation']['status'], 'approved')
-        self.assertEqual(result['analysis_approval']['approval_token'], 'token-1')
+        self.assertEqual(result['analysis_approval'], {'decision': 'approve'})
 
-    def test_path_restart_rejects_stale_token(self):
-        state = {
-            'lifecycle': review_lifecycle(),
-            'adaptive': {
-                'path_window_restart_approval': {
-                    'approval_token': 'current-token',
-                    'status': 'approval_required',
-                },
-            },
-        }
-        with self.assertRaises(StudyReviewActionError):
-            apply_study_review_action(
-                'approve_path_restart',
-                study_state=state,
-                plan=recovery_plan(),
-                approval_token='stale-token',
-            )
-
-    def test_mps_continuation_approval_is_stored_for_result_analysis(self):
-        state = {
-            'study_id': 'review-action-study',
-            'lifecycle': review_lifecycle(),
-            'adaptive': {
-                'mps_continuation_approval': {
-                    'schema': 'pyscf-agent.mps-continuation-approval.v1',
-                    'approval_token': 'mps-token-1',
-                    'status': 'approval_required',
-                    'case_ids': ['case-0001'],
-                },
-            },
-        }
-
-        result = apply_study_review_action(
-            'approve_mps_continuation',
-            study_state=state,
-            plan=recovery_plan(),
-            case_ids=['case-0001'],
-            approval_token='mps-token-1',
-        )
-
-        adaptive = result['study_state']['adaptive']
-        self.assertTrue(result['can_run'])
-        self.assertEqual(result['lifecycle']['stage'], 'refining')
-        self.assertEqual(result['workflow']['stage'], 'mps_continuation_retry_ready')
-        self.assertEqual(adaptive['mps_continuation_review']['decision'], 'approve')
-        self.assertEqual(result['analysis_approval'], {
-            'decision': 'approve',
-            'approval_token': 'mps-token-1',
-        })
-
-    def test_mps_continuation_skip_advances_without_a_retry_plan(self):
-        state = {
-            'study_id': 'review-action-study',
-            'lifecycle': review_lifecycle(),
-            'adaptive': {
-                'mps_continuation_approval': {
-                    'schema': 'pyscf-agent.mps-continuation-approval.v1',
-                    'approval_token': 'mps-token-2',
-                    'status': 'approval_required',
-                    'case_ids': ['case-0001'],
-                },
-            },
-        }
-
-        result = apply_study_review_action(
-            'skip_mps_continuation',
-            study_state=state,
-            plan=recovery_plan(),
-            case_ids=['case-0001'],
-            approval_token='mps-token-2',
-        )
-
-        self.assertFalse(result['can_run'])
-        self.assertEqual(result['status'], 'skipped')
-        self.assertEqual(result['workflow']['stage'], 'mps_continuation_skipped')
-        self.assertEqual(result['analysis_approval']['decision'], 'skip')
+    def test_mps_continuation_review_records_the_decision_and_routes_execution(self):
+        for decision, stage in (('approve', 'mps_continuation_retry_ready'), ('skip', 'mps_continuation_skipped')):
+            with self.subTest(decision=decision):
+                state = {
+                    'study_id': 'review-action-study',
+                    'lifecycle': review_lifecycle(),
+                    'adaptive': {'mps_continuation_approval': {
+                        'schema': 'pyscf-agent.mps-continuation-approval.v1',
+                        'status': 'approval_required',
+                        'case_ids': ['case-0001'],
+                    }},
+                }
+                result = apply_study_review_action(
+                    decision + '_mps_continuation', study_state=state, plan=recovery_plan(),
+                    case_ids=['case-0001'],
+                )
+                self.assertEqual(result['workflow']['stage'], stage)
+                self.assertEqual(result['analysis_approval'], {'decision': decision})
+                self.assertEqual(result['study_state']['adaptive']['mps_continuation_review']['decision'], decision)
+                self.assertIs(result['can_run'], decision == 'approve')
+                if decision == 'approve':
+                    self.assertEqual(result['lifecycle']['stage'], 'refining')
+                else:
+                    self.assertEqual(result['status'], 'skipped')
 
     def test_initial_cost_approval_returns_study_spec_patch(self):
         plan = {
@@ -449,8 +389,41 @@ class StudyReviewActionTests(unittest.TestCase):
         )
 
         self.assertTrue(result['can_run'])
-        self.assertEqual(result['study_spec_patch'], {'resource_policy': {'approved': True}})
-        self.assertTrue(result['study_state']['adaptive']['initial_scan_cost_estimate']['approved'])
+        estimate = result['plan']['cost_estimate']
+        policy = result['study_spec_patch']['resource_policy']
+        self.assertTrue(policy['approved'])
+        self.assertEqual(policy['approval_scope'], {
+            'stage': 'initial', 'budget': estimate['totals'], 'resource_profile': None,
+        })
+        self.assertEqual(estimate['approval']['case_ids'], [case['case_id'] for case in plan['cases']])
+        self.assertTrue(estimate['approved'])
+        adaptive = result['study_state']['adaptive']
+        self.assertEqual(adaptive['initial_scan_cost_estimate'], estimate)
+        self.assertEqual(adaptive['initial_scan_plan']['cost_estimate'], estimate)
+        self.assertTrue(adaptive['initial_scan_plan']['resource_policy']['approved'])
+
+    def test_cost_and_active_space_approval_cannot_override_a_hard_limit(self):
+        plan = recovery_plan()
+        plan['resource_policy'] = {'memory_limit_mb': 1}
+        plan['cases'][0]['request']['solver'] = {
+            'name': 'block2_dmrg', 'options': {'bond_dimensions': [250]},
+        }
+        # Refresh even if an older estimate allowed approval.
+        for required in (True, False):
+            plan['cost_estimate'] = {'approval_required': required, 'approval_allowed': True}
+            for action in ('approve_cost_estimate', 'approve_active_space'):
+                with self.subTest(action=action, required=required), self.assertRaisesRegex(
+                    StudyReviewActionError, 'cannot be approved'
+                ):
+                    apply_study_review_action(action, plan=plan, case_ids=['case-0001'], plan_kind='recovery')
+
+        plan['resource_policy'] = {'memory_review_mb': 1}
+        result = apply_study_review_action(
+            'approve_active_space', plan=plan, case_ids=['case-0001'], plan_kind='recovery',
+        )
+        self.assertFalse(result['can_run'])
+        self.assertEqual(result['workflow']['stage'], 'cost_review_required')
+        self.assertEqual(result['workflow']['active_plan_kind'], 'recovery')
 
     def test_modified_retry_cost_approval_matches_the_reviewed_subset(self):
         from computational_study_agent.costing import ensure_plan_cost_estimate, require_plan_cost_approval
@@ -461,17 +434,18 @@ class StudyReviewActionTests(unittest.TestCase):
         typed = StudyPlan.from_dict(plan)
         ensure_plan_cost_estimate(typed)
         plan = typed.to_dict()
-        old_fingerprint = plan['cost_estimate']['plan_fingerprint']
         changed = apply_study_review_action(
             'increase_recovery_max_cycle', plan=plan,
             study_state={'study_id': plan['study_id'], 'lifecycle': review_lifecycle()},
             case_ids=['case-0001'], plan_kind='static',
         )
-        estimate = changed['plan']['cost_estimate']
-        self.assertNotEqual(estimate['plan_fingerprint'], old_fingerprint)
-        self.assertFalse(estimate['approved'])
+        # The cases, estimate and limits are unchanged, so the approval still applies.
+        self.assertTrue(changed['plan']['cost_estimate']['approved'])
+        limited = copy.deepcopy(changed['plan'])
+        limited['resource_policy']['memory_review_mb'] = 1
+        self.assertFalse(ensure_plan_cost_estimate(limited)['approved'])
         approved = apply_study_review_action(
-            'approve_cost_estimate', plan=changed['plan'],
+            'approve_cost_estimate', plan=limited,
             study_state=changed['study_state'], plan_kind='static',
         )
         # A freshly loaded executor must accept the review without another gate.

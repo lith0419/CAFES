@@ -7,7 +7,6 @@ from pyscf_agent.registry.audit import (
     REGISTRY_MIGRATION_AUDIT_SCHEMA,
     build_registry_migration_audit,
     registry_migration_markdown,
-    scan_legacy_registry_consumers,
 )
 from pyscf_agent.registry.platform import default_registry
 
@@ -35,15 +34,10 @@ class RegistryMigrationAuditTests(unittest.TestCase):
         ):
             self.assertEqual(list(leftover), [])
 
-    def test_source_scan_separates_runtime_and_test_consumers(self):
-        consumers = scan_legacy_registry_consumers(REPO_ROOT)
-        runtime = [item for item in consumers if item['scope'] == 'runtime']
-        compatibility = [item for item in consumers if item['scope'] == 'registry_compatibility']
-        self.assertEqual(runtime, [])
-        self.assertEqual(compatibility, [])
-
     def test_markdown_is_a_report_not_a_generated_runtime_contract(self):
         audit = build_registry_migration_audit(self.registry, source_root=REPO_ROOT)
+        for item in audit['legacy_family_consumers']:
+            self.assertNotIn(item['scope'], ('runtime', 'registry_compatibility'), item)
         markdown = registry_migration_markdown(audit)
         self.assertIn('# Registry Migration Audit', markdown)
         self.assertIn('Entries: 348', markdown)

@@ -167,8 +167,6 @@ def verify_multifragment_evidence(requested: list, preparation: dict, result: di
     identity = lambda fragment: {key: fragment[key] for key in ('fragment_id', 'label', 'orbital_indices')}
     if [identity(fragment) for fragment in audit['fragments']] != requested:
         raise AssertionError('Reviewed fragment identities or memberships differ from the request')
-    if audit['sha256'] != result['fragment_partition_sha256']:
-        raise AssertionError('Execution partition fingerprint differs from the reviewed partition')
     fragments = result['fragment_results']
     if len(fragments) != len(requested) or [identity(fragment) for fragment in fragments] != requested:
         raise AssertionError('Execution did not preserve every reviewed fragment')
@@ -198,7 +196,7 @@ def verify_multifragment_evidence(requested: list, preparation: dict, result: di
         raise AssertionError('The H4 fragment population sum does not preserve four electrons')
     if result['correlation_potential_fit'] != 'fragment_embedding' or result['bath_policy'] != 'native_valence_svd':
         raise AssertionError('Multi-fragment native fitting or bath policy changed')
-    return {'reviewed_partition_sha256': audit['sha256'], 'fragment_count': len(fragments),
+    return {'fragment_count': len(fragments),
             'population_sum': population_sum, 'population_residual': population_residual,
             'fragment_energy_sum': energy_sum, 'constant_energy': decomposition['constant_energy'],
             'reconstructed_energy': reconstructed, 'energy_residual': residual, 'passed': True}

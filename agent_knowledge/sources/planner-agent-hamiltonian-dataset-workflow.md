@@ -68,8 +68,7 @@ Fock matrices are exported or consumed.
    structures, and generated/collected states from the existing Study plan,
    execution receipts, and manifests. Do not add another mutable job lifecycle.
 
-Neither generation nor collection requires content-checksum validation. Source
-fingerprints used for remote deployment are a separate contract.
+Neither generation nor collection requires content-checksum validation.
 
 ## Split And Compatibility Rules
 

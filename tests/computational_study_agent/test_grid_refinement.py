@@ -57,7 +57,7 @@ class GridRefinementTests(unittest.TestCase):
                            batch_independent=False, **kwargs)
         return plan, executor, report, directory.name
 
-    def test_linear_function_only_needs_midpoint(self):
+    def test_linear_midpoint_is_reused_only_for_unchanged_grid_inputs(self):
         plan, executor, report, root = self.run_grid(grid_spec(), lambda s: 7 * s['sites'][0]['U'] + 1)
         self.assertEqual(len(executor.calls), 3)
         self.assertEqual(report.grid_refinement['status'], 'satisfied')
@@ -72,6 +72,41 @@ class GridRefinementTests(unittest.TestCase):
         self.assertEqual(len(executor.calls), 3)
         self.assertEqual(len(collected.comparison_table), 3)
         self.assertEqual(collected.grid_refinement['status'], 'satisfied')
+
+        changed = copy.deepcopy(plan)
+        changed.grid_refinement['max_new_points'] = 99
+        with self.assertRaisesRegex(ValueError, 'contract differs'):
+            run_study(changed, work_dir=root, task_executor=executor, batch_independent=False)
+        changed = copy.deepcopy(plan)
+        changed.cases[0].request['solver'] = 'ccsd'
+        with self.assertRaises(ValueError):
+            run_study(changed, work_dir=root, task_executor=executor, batch_independent=False)
+        self.assertEqual(len(executor.calls), 3)
+
+    def test_manual_retry_preserves_grid_definition_and_does_not_repeat_on_resume(self):
+        from computational_study_agent.application import StudyApplicationService
+        from tests.computational_study_agent.test_study_background import inline_launcher
+
+        plan, executor, report, root = self.run_grid(grid_spec(), lambda s: s['sites'][0]['U'])
+        service = StudyApplicationService(task_executor=executor, execution_config={'execution_target': 'local'})
+        service._study_launcher = inline_launcher(service)
+        original = service.load_plan(plan.study_id, work_dir=root)
+        action = dict(study_id=plan.study_id, case_ids=['case-0002'],
+                      case_overrides={'case-0002': {'solver': 'dmet'}})
+        with self.assertRaisesRegex(ValueError, 'numerical settings'):
+            service.prepare_retry(action, work_dir=root)
+        action['case_overrides'] = {'case-0002': {'runtime.max_cycle': 100}}
+        preview = service.prepare_retry(action, work_dir=root)
+        service.start_retry(plan.study_id, preview['action_id'], work_dir=root)
+        self.assertEqual(len(executor.calls), 4)
+        self.assertEqual(executor.calls[-1]['runtime']['max_cycle'], 100)
+        saved = service.load_plan(plan.study_id, work_dir=root)
+        self.assertEqual(saved['cases'], original['cases'])
+        self.assertEqual(len(saved['cost_estimate']['cases']), 3)
+        resumed = service.run_study(saved, work_dir=root, batch_independent=False)
+        self.assertEqual(resumed.grid_refinement['status'], report.grid_refinement['status'])
+        self.assertEqual(resumed.cases[1]['attempt_count'], 2)
+        self.assertEqual(len(executor.calls), 4)
 
     def test_curvature_refines_and_preserves_seed_ids(self):
         plan, executor, report, root = self.run_grid(grid_spec(max_rounds=6), lambda s: s['sites'][0]['U'] ** 2)
@@ -103,18 +138,14 @@ class GridRefinementTests(unittest.TestCase):
         self.assertIn((3, '0.0 a.u.', '0.5 a.u.'), [(row['grid_round'], row['U'], row['V']) for row in rows])
         self.assertFalse(any(row['U'] == '0.25 a.u.' and row['V'] == '0.25 a.u.' for row in rows))
 
-    def test_bilinear_surface_probes_interior(self):
-        _, executor, report, _ = self.run_grid(grid_spec(['U', 'V']),
-            lambda s: s['sites'][0]['U'] * s['bonds'][0]['V'])
+    def test_bilinear_surface_probes_interior_with_one_new_point(self):
+        _, executor, report, _ = self.run_grid(
+            grid_spec(['U', 'V'], max_new_points=1), lambda s: s['sites'][0]['U'] * s['bonds'][0]['V'],
+        )
         self.assertEqual(len(executor.calls), 5)
         self.assertEqual(report.grid_refinement['status'], 'satisfied')
         self.assertTrue(any(c['model_hamiltonian']['spec']['sites'][0]['U'] == 2
                             and c['model_hamiltonian']['spec']['bonds'][0]['V'] == 2 for c in executor.calls))
-
-    def test_small_budget_can_probe_one_local_center(self):
-        _, executor, report, _ = self.run_grid(grid_spec(['U', 'V'], max_new_points=1), lambda s: 1.)
-        self.assertEqual(len(executor.calls), 5)
-        self.assertEqual(report.grid_refinement['status'], 'satisfied')
         self.assertEqual(report.grid_refinement['new_point_count'], 1)
 
     def test_failed_points_do_not_mean_flat_curve(self):
@@ -304,18 +335,6 @@ class GridRefinementTests(unittest.TestCase):
             final = run_study(StudyPlan.from_dict(updated), work_dir=tmp, task_executor=executor, batch_independent=False)
             self.assertEqual(len(executor.calls), 3)
             self.assertEqual(final.grid_refinement['status'], 'satisfied')
-
-    def test_changed_saved_policy_or_calculation_is_rejected(self):
-        plan, executor, _, root = self.run_grid(grid_spec(), lambda s: 1.)
-        changed = copy.deepcopy(plan)
-        changed.grid_refinement['max_new_points'] = 99
-        with self.assertRaisesRegex(ValueError, 'contract differs'):
-            run_study(changed, work_dir=root, task_executor=executor, batch_independent=False)
-        changed = copy.deepcopy(plan)
-        changed.cases[0].request['solver'] = 'ccsd'
-        with self.assertRaises(ValueError):
-            run_study(changed, work_dir=root, task_executor=executor, batch_independent=False)
-        self.assertEqual(len(executor.calls), 3)
 
     def test_plot_export_retains_origin_and_nonuniform_coordinates(self):
         import numpy as np

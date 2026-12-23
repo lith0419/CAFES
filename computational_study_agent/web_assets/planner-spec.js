@@ -1004,6 +1004,18 @@ function handleBuilderMessage(event) {
   previewModelHamiltonianStructure();
 }
 
+function planInputResolutionMarkup(plan) {
+  const changes = plan && Array.isArray(plan.input_resolutions) ? plan.input_resolutions : [];
+  const rows = changes.filter((item) => item && item.field && item.supplied !== item.resolved).map((item) => {
+    const ids = Array.isArray(item.case_ids) ? item.case_ids : [];
+    const scope = ids.length > 3 ? `${ids.length} cases` : ids.join(', ');
+    return `<li><span>${escapeHtml(item.field)}</span> <code>${escapeHtml(item.supplied)}</code> → ` +
+      `<code>${escapeHtml(item.resolved)}</code>${scope ? ` <span>(${escapeHtml(scope)})</span>` : ''}</li>`;
+  });
+  if (!rows.length) return '';
+  return `<div class="metric wide input-resolutions"><strong>Your input → planned value</strong><ul>${rows.join('')}</ul></div>`;
+}
+
 function renderPlanSummary(plan) {
   const items = [
     { label: 'Cases', value: plan && plan.cases ? plan.cases.length : 0, className: '' },
@@ -1011,7 +1023,7 @@ function renderPlanSummary(plan) {
   ];
   document.getElementById('plan-summary').innerHTML = items.map((item) => (
     `<div class="metric ${escapeHtml(item.className)}"><strong>${escapeHtml(item.value)}</strong><span>${escapeHtml(item.label)}</span></div>`
-  )).join('');
+  )).join('') + planInputResolutionMarkup(plan);
 }
 
 function costEstimateRequiresApproval(estimate) {

@@ -1,8 +1,6 @@
 """Pinned, density-paired transfer of a translated auxiliary correction."""
 from __future__ import annotations
 
-import hashlib
-import io
 import json
 from collections.abc import Iterable
 from pathlib import Path
@@ -21,7 +19,7 @@ def normalize_correlation_source(value: object) -> dict[str, str] | None:
         raise ValueError('correlation_potential_source requires a pinned artifact and source Run')
     source: dict[str, str] = normalize_density_source(value)
     if not source.get('path') or not source.get('source_run_id'):
-        raise ValueError('correlation_potential_source requires path, sha256 and source_run_id')
+        raise ValueError('correlation_potential_source requires path and source_run_id')
     return source
 
 
@@ -43,10 +41,7 @@ def load_correlation_seed(
     _, density_provenance = load_density_seed(spec, configuration, np=np)
     if density_provenance['source_provider'] != 'libdmet2':
         raise ValueError('Correlation transfer requires a libDMET2 source')
-    content = Path(source['path']).read_bytes()
-    if hashlib.sha256(content).hexdigest() != source['sha256']:
-        raise ValueError('Correlation source checksum mismatch')
-    with np.load(io.BytesIO(content), allow_pickle=False) as archive:
+    with np.load(Path(source['path']), allow_pickle=False) as archive:
         metadata = json.loads(archive['metadata_json'].item())
         correction = np.array(archive['correlation_potential'], copy=True)
         baseline = archive['mean_field_baseline_potential']
@@ -54,7 +49,6 @@ def load_correlation_seed(
     if (metadata.get('schema') != SCHEMA or metadata.get('provider') != 'libdmet2'
             or metadata.get('converged') is not True or metadata.get('quality_passed') is not True
             or metadata.get('source_run_id') != source['source_run_id']
-            or metadata.get('density_sha256') != density_source['sha256']
             or metadata.get('site_order') != list(map(int, site_order))):
         raise ValueError('Incompatible correlation source provenance or site ordering')
     for array in (correction, baseline, effective):
@@ -66,8 +60,6 @@ def load_correlation_seed(
         raise ValueError('Correlation seed must exclude the source HF baseline')
     return correction.real.copy(), {
         'strategy': 'neighbor_correlation_correction', 'source': source,
-        'density_sha256': density_source['sha256'],
-        'source_arrays_sha256': metadata.get('source_arrays_sha256'),
         'correction_max_abs': float(np.max(np.abs(correction))),
         'baseline_policy': 'rebuild_target_hf_from_transferred_density',
     }

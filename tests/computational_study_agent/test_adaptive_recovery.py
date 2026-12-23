@@ -252,27 +252,38 @@ class AdaptiveRecoveryTests(StudyAgentTestCase):
         self.assertIn('method_recovery_applied', report['adaptive']['decision_log'][0]['tags'])
         self.assertNotIn('requires_active_space_approval', report['adaptive']['decision_log'][0]['tags'])
 
+    def _molecular_recovery(self, system, method, distance, evidence, *, status='unconverged',
+                             final_energy=None, approve_cost=False):
+        plan = StudyPlan(
+            study_id='refined', name='refined', objective='refined stretch', system_type='molecular',
+            cases=[StudyCase(
+                case_id='case-0001', label='stretched', variables={'bond_length': distance},
+                request={'task_type': 'molecular', 'method': method, 'restricted': False, **system},
+            )],
+            observables=['energy'],
+        )
+        if approve_cost:
+            from computational_study_agent.costing import approve_plan_cost
+
+            plan.resource_policy = {'total_work_review_threshold': 1, 'review_work_estimates': True}
+            approve_plan_cost(plan, stage='refined')
+        row = {'case_id': 'case-0001', 'label': 'stretched', 'status': status, 'method': method}
+        if final_energy is not None:
+            row['final_energy'] = final_energy
+        return build_recovery_plan_for_unconverged_refined_cases(
+            plan,
+            {'status': 'completed_with_issues', 'cases': [], 'comparison_table': [row]},
+            [{'case_id': 'case-0001', 'recommended_method': method, **evidence}],
+            {},
+        )
+
     def test_molecular_recovery_uses_only_a_method_the_request_can_support(self):
         known_system = {'atom': 'H 0 0 0; H 0 0 2.2', 'basis': 'sto-3g'}
         for system, method, action in (
             ({}, 'ccsd', 'increase_max_cycle'), (known_system, 'fci', 'switch_method'),
         ):
             with self.subTest(action=action):
-                plan = StudyPlan(
-                    study_id='refined', name='refined', objective='refined stretch', system_type='molecular',
-                    cases=[StudyCase(
-                        case_id='case-0001', label='stretched', variables={'bond_length': 2.2},
-                        request={'task_type': 'molecular', 'method': 'ccsd', 'restricted': False, **system},
-                    )],
-                    observables=['energy'],
-                )
-                recovery = build_recovery_plan_for_unconverged_refined_cases(
-                    plan,
-                    {'status': 'completed_with_issues', 'cases': [], 'comparison_table': [
-                        {'case_id': 'case-0001', 'label': 'stretched', 'status': 'unconverged', 'method': 'ccsd'}]},
-                    [{'case_id': 'case-0001', 'recommended_method': 'ccsd', 'tags': ['moderate']}],
-                    {},
-                )
+                recovery = self._molecular_recovery(system, 'ccsd', 2.2, {'tags': ['moderate']})
                 request, decision = recovery['recovery_plan']['cases'][0]['request'], recovery['recovery_decisions'][0]
                 self.assertEqual(request['method'], method)
                 self.assertEqual(request['runtime']['max_cycle'], 200)
@@ -282,57 +293,16 @@ class AdaptiveRecoveryTests(StudyAgentTestCase):
                 self.assertNotIn('frontier-orbital estimate', decision['reason'])
 
     def test_molecular_recovery_routes_unconverged_ccsd_t_through_ccsd(self):
-        refined_plan = StudyPlan(
-            study_id='refined',
-            name='n2-refined',
-            objective='refined N2 stretch',
-            system_type='molecular',
-            cases=[
-                StudyCase(
-                    case_id='case-0001',
-                    label='stretched N2',
-                    variables={'bond_length': 2.4},
-                    request={
-                        'task_type': 'molecular',
-                        'atom': 'N 0 0 0; N 0 0 2.4',
-                        'basis': 'cc-pvdz',
-                        'method': 'ccsd_t',
-                        'restricted': False,
-                    },
-                ),
-            ],
-            observables=['energy'],
-        )
-        refined_report_payload = {
-            'status': 'completed_with_issues',
-            'comparison_table': [{
-                'case_id': 'case-0001',
-                'label': 'stretched N2',
-                'status': 'unconverged',
-                'method': 'ccsd_t',
-            }],
-            'cases': [],
-        }
-        recovery = build_recovery_plan_for_unconverged_refined_cases(
-            refined_plan,
-            refined_report_payload,
-            [{
-                'case_id': 'case-0001',
-                'diagnostic_level': 'weak',
-                'physics_level': 'weak',
-                'recommended_method': 'ccsd_t',
+        recovery = self._molecular_recovery(
+            {'atom': 'N 0 0 0; N 0 0 2.4', 'basis': 'cc-pvdz'}, 'ccsd_t', 2.4,
+            {
+                'diagnostic_level': 'weak', 'physics_level': 'weak',
                 'active_space_contract': {
-                    'enabled': True,
-                    'selection_method': 'manual',
-                    'ncas': 6,
-                    'nelecas': 6,
-                    'orbital_indices': [4, 5, 6, 7, 8, 9],
-                    'approved': False,
+                    'enabled': True, 'selection_method': 'manual', 'ncas': 6, 'nelecas': 6,
+                    'orbital_indices': [4, 5, 6, 7, 8, 9], 'approved': False,
                 },
-            }],
-            {},
+            },
         )
-
         self.assertIsNotNone(recovery)
         request = recovery['recovery_plan']['cases'][0]['request']
         decision = recovery['recovery_decisions'][0]
@@ -345,51 +315,15 @@ class AdaptiveRecoveryTests(StudyAgentTestCase):
         self.assertEqual(decision['level'], 'strong')
 
     def test_molecular_recovery_routes_failed_refined_cases_to_method_recovery(self):
-        refined_plan = StudyPlan(
-            study_id='refined',
-            name='h2-refined',
-            objective='refined H2 stretch',
-            system_type='molecular',
-            cases=[
-                StudyCase(
-                    case_id='case-0001',
-                    label='stretched H2',
-                    variables={'bond_length': 2.2},
-                    request={
-                        'task_type': 'molecular',
-                        'atom': 'H 0 0 0; H 0 0 2.2',
-                        'basis': 'sto-3g',
-                        'method': 'ccsd',
-                        'restricted': False,
-                    },
-                ),
-            ],
-            observables=['energy'],
-            resource_policy={'total_work_review_threshold': 1, 'review_work_estimates': True},
+        recovery = self._molecular_recovery(
+            {'atom': 'H 0 0 0; H 0 0 2.2', 'basis': 'sto-3g'}, 'ccsd', 2.2,
+            {'tags': ['moderate']}, status='failed', approve_cost=True,
         )
-        refined_report_payload = {
-            'status': 'completed_with_issues',
-            'comparison_table': [
-                {
-                    'case_id': 'case-0001',
-                    'label': 'stretched H2',
-                    'status': 'failed',
-                    'method': 'ccsd',
-                },
-            ],
-            'cases': [],
-        }
-        recovery = build_recovery_plan_for_unconverged_refined_cases(
-            refined_plan,
-            refined_report_payload,
-            [{'case_id': 'case-0001', 'recommended_method': 'ccsd', 'tags': ['moderate']}],
-            {},
-        )
-
         self.assertIsNotNone(recovery)
         recovery_plan = recovery['recovery_plan']
         self.assertEqual(recovery_plan['resource_policy']['total_work_review_threshold'], 1)
-        self.assertTrue(recovery_plan['cost_estimate'])
+        self.assertFalse(recovery_plan['cost_estimate']['approved'])
+        self.assertNotIn('approval_scope', recovery_plan['resource_policy'])
         self.assertEqual(recovery['recovery_decisions'][0]['initial_status'], 'failed')
         self.assertEqual(recovery['recovery_decisions'][0]['level'], 'strong')
         self.assertEqual(recovery['recovery_decisions'][0]['solver_stress_level'], 'strong')
@@ -398,62 +332,18 @@ class AdaptiveRecoveryTests(StudyAgentTestCase):
         self.assertIn('failed during execution', recovery['recovery_decisions'][0]['reason'])
 
     def test_molecular_recovery_uses_casscf_active_space_candidate_for_unconverged_ccsd(self):
-        refined_plan = StudyPlan(
-            study_id='refined',
-            name='n2-refined',
-            objective='refined N2 stretch',
-            system_type='molecular',
-            cases=[
-                StudyCase(
-                    case_id='case-0001',
-                    label='stretched N2',
-                    variables={'bond_length': 2.4},
-                    request={
-                        'task_type': 'molecular',
-                        'atom': 'N 0 0 0; N 0 0 2.4',
-                        'basis': 'cc-pvdz',
-                        'method': 'ccsd',
-                        'restricted': False,
-                        'active_space_solver': 'block2_dmrg',
-                    },
-                ),
-            ],
-            observables=['energy'],
-        )
-        refined_report_payload = {
-            'status': 'completed_with_issues',
-            'comparison_table': [
-                {
-                    'case_id': 'case-0001',
-                    'label': 'stretched N2',
-                    'status': 'unconverged',
-                    'method': 'ccsd',
-                    'final_energy': '-108.5 Ha',
+        recovery = self._molecular_recovery(
+            {'atom': 'N 0 0 0; N 0 0 2.4', 'basis': 'cc-pvdz', 'active_space_solver': 'block2_dmrg'},
+            'ccsd', 2.4,
+            {
+                'tags': ['moderate', 'review_active_space'],
+                'active_space_contract': {
+                    'enabled': True, 'selection_method': 'manual', 'ncas': 6, 'nelecas': 8,
+                    'orbital_indices': [3, 4, 5, 6, 7, 8], 'approved': False,
                 },
-            ],
-            'cases': [],
-        }
-        recovery = build_recovery_plan_for_unconverged_refined_cases(
-            refined_plan,
-            refined_report_payload,
-            [
-                {
-                    'case_id': 'case-0001',
-                    'recommended_method': 'ccsd',
-                    'tags': ['moderate', 'review_active_space'],
-                    'active_space_contract': {
-                        'enabled': True,
-                        'selection_method': 'manual',
-                        'ncas': 6,
-                        'nelecas': 8,
-                        'orbital_indices': [3, 4, 5, 6, 7, 8],
-                        'approved': False,
-                    },
-                },
-            ],
-            {},
+            },
+            final_energy='-108.5 Ha',
         )
-
         self.assertIsNotNone(recovery)
         recovery_plan = recovery['recovery_plan']
         request = recovery_plan['cases'][0]['request']

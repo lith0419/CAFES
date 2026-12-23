@@ -5,6 +5,7 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...contracts import ActiveSpaceSpec, DensityFittingSpec, OrbitalProcessingSpec
+from ...registry.platform import default_registry, unsupported_active_space_solver_message
 from ..script_helpers import _safe_to_list, solver_converged
 
 
@@ -402,11 +403,11 @@ def run_cas_method(
     if not active_space.ncas or active_space.nelecas is None:
         raise ValueError('CASCI/CASSCF require active_space.ncas and active_space.nelecas')
 
-    normalized_solver = str(solver_name or 'fci').strip().lower().replace('-', '_')
-    if normalized_solver in ('dmrg', 'block2'):
-        normalized_solver = 'block2_dmrg'
+    normalized_solver = default_registry().canonical_capability_id(
+        solver_name or 'fci', namespace='molecular.active_space_solver',
+    )
     if normalized_solver not in ('fci', 'block2_dmrg'):
-        raise ValueError('Unsupported active-space solver: {0}'.format(solver_name))
+        raise ValueError(unsupported_active_space_solver_message(solver_name))
     if normalized_solver == 'block2_dmrg':
         if unrestricted:
             raise ValueError('block2 DMRG-CASCI/CASSCF currently requires a restricted or ROHF spin-adapted reference.')

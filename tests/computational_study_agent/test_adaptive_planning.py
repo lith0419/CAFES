@@ -1,11 +1,19 @@
 from __future__ import annotations
 
 import copy
+import json
+import tempfile
+from pathlib import Path
 
 from computational_study_agent.application import StudyApplicationService, StudyApplicationValidationError
+from computational_study_agent.costing import approve_plan_cost
+from computational_study_agent.gates.evaluators import active_space_approval_items
 from computational_study_agent.planner import build_study_plan
+from computational_study_agent.task_input import molecular_execution_request
+from pyscf_agent.backend.parsing import task_spec_from_partial
 from computational_study_agent.adaptive.executor import (
     _active_space_contract_from_case_report,
+    _initial_plan_for_execution,
     analyze_initial_scan_report,
     build_adaptive_initial_scan_plan,
     build_refined_plan_from_decisions,
@@ -79,6 +87,10 @@ class AdaptivePlanningTests(StudyAgentTestCase):
         ):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'static study'):
                 build_adaptive_initial_scan_plan({**spec, **change}, {})
+        grid = {'mode': 'grid', 'variables': {'spin': [0, 2]},
+                'template': {'request_updates': {'system': {'spin': '$spin'}}}}
+        probe = build_adaptive_initial_scan_plan({**spec, 'case_design': grid}, {})
+        self.assertEqual([c['request']['system']['spin'] for c in probe['initial_scan_plan']['cases']], [0, 2])
         task['solver'] = {'name': 'fci', 'options': {'total_spin': 0}}
         self.assertEqual(len(build_adaptive_initial_scan_plan(spec, {})['initial_scan_plan']['cases']), 1)
 
@@ -101,6 +113,22 @@ class AdaptivePlanningTests(StudyAgentTestCase):
         decisions[0]['initial_scan_atom'] = atoms[0]
         with self.assertRaisesRegex(ValueError, 'geometry'):
             build_refined_plan_from_decisions(spec, decisions, {})
+
+        # Current reports also bind the resolved length unit and spin.
+        system = {'atom': atoms[0], 'basis': 'sto-3g', 'unit': 'Angstrom'}
+        decisions = analyze_initial_scan_report({
+            'cases': [{
+                'case_id': 'case-0001', 'request': {'method': 'hf', 'system': system},
+                'task_report': {'structured_results': {'correlation_diagnostics': {'level': 'weak'}}},
+            }],
+            'comparison_table': [{'case_id': 'case-0001', 'status': 'succeeded'}],
+        })
+        spec = {'system_type': 'molecular', 'base_task': {'method': 'hf', 'system': system}}
+        build_refined_plan_from_decisions(spec, decisions, {})
+        for change in ({'atom': atoms[1]}, {'unit': 'Bohr'}, {'spin': 2}):
+            spec['base_task']['system'] = {**system, **change}
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'geometry'):
+                build_refined_plan_from_decisions(spec, decisions, {})
 
     def test_study_resolution_preserves_manual_and_approved_choices(self):
         alternative = {
@@ -193,6 +221,24 @@ class AdaptivePlanningTests(StudyAgentTestCase):
                       {'active_space_orbital_processing': {'localization_method': 'boys'}}):
             once = normalize_adaptive_options(value)
             self.assertEqual(normalize_adaptive_options(once), once)
+        options = normalize_adaptive_options({'molecular_method_policy': {'weak': 'CCSD(T)'}, 'active_space_solver': 'DMRG'})
+        self.assertEqual(options['molecular_method_policy']['weak'], 'ccsd_t')
+        self.assertEqual(options['active_space_solver'], 'block2_dmrg')
+        with self.assertRaisesRegex(ValueError, 'CCSDT.*ccsd_t'):
+            normalize_adaptive_options({'molecular_method_policy': {'weak': 'CCSDT'}})
+
+    @staticmethod
+    def _cas_decision(case_id, method, target, offset, *, ncas=None, nelecas=None):
+        ncas = ncas if ncas is not None else target['primary_orbital_count']
+        return {
+            'case_id': case_id, 'recommended_method': 'casscf',
+            'active_space_contract': {
+                'enabled': True, 'selection_method': 'manual',
+                'ncas': ncas, 'nelecas': nelecas if nelecas is not None else target['primary_electron_count'],
+                'orbital_indices': list(range(offset, offset + ncas)),
+                'candidate_provenance': {'method': method, 'target_summary': target},
+            },
+        }
 
     def test_study_active_space_uses_one_chemical_dimension_with_local_mappings(self):
         target_summary = {
@@ -201,27 +247,10 @@ class AdaptivePlanningTests(StudyAgentTestCase):
             'primary_electron_count': 12,
         }
 
-        def decision(case_id, ncas, nelecas, indices):
-            return {
-                'case_id': case_id,
-                'recommended_method': 'casscf',
-                'active_space_contract': {
-                    'enabled': True,
-                    'selection_method': 'manual',
-                    'ncas': ncas,
-                    'nelecas': nelecas,
-                    'orbital_indices': indices,
-                    'candidate_provenance': {
-                        'method': 'chemical_valence',
-                        'target_summary': target_summary,
-                    },
-                },
-            }
-
         decisions, policy = resolve_study_active_space_contracts([
-            decision('case-0001', 12, 12, list(range(10, 22))),
-            decision('case-0002', 12, 12, list(range(11, 23))),
-            decision('case-0003', 13, 14, list(range(9, 22))),
+            self._cas_decision('case-0001', 'chemical_valence', target_summary, 10),
+            self._cas_decision('case-0002', 'chemical_valence', target_summary, 11),
+            self._cas_decision('case-0003', 'chemical_valence', target_summary, 9, ncas=13, nelecas=14),
             {'case_id': 'case-0004', 'recommended_method': 'casscf'},
         ])
 
@@ -275,26 +304,9 @@ class AdaptivePlanningTests(StudyAgentTestCase):
             'primary_electron_count': 10,
         }
 
-        def decision(case_id, method, indices):
-            return {
-                'case_id': case_id,
-                'recommended_method': 'casscf',
-                'active_space_contract': {
-                    'enabled': True,
-                    'selection_method': 'manual',
-                    'ncas': 8,
-                    'nelecas': 10,
-                    'orbital_indices': indices,
-                    'candidate_provenance': {
-                        'method': method,
-                        'target_summary': target_summary,
-                    },
-                },
-            }
-
         decisions, policy = resolve_study_active_space_contracts([
-            decision('case-0001', 'avas', list(range(4, 12))),
-            decision('case-0002', 'chemical_valence', list(range(5, 13))),
+            self._cas_decision('case-0001', 'avas', target_summary, 4),
+            self._cas_decision('case-0002', 'chemical_valence', target_summary, 5),
         ])
 
         self.assertEqual(policy['status'], 'available')
@@ -304,31 +316,12 @@ class AdaptivePlanningTests(StudyAgentTestCase):
         self.assertTrue(all(item['study_active_space_status'] == 'compatible' for item in decisions))
 
     def test_study_active_space_prefers_cross_case_support_over_method_priority(self):
-        def decision(case_id, method, target, offset):
-            return {
-                'case_id': case_id,
-                'recommended_method': 'casscf',
-                'active_space_contract': {
-                    'enabled': True,
-                    'selection_method': 'manual',
-                    'ncas': 6,
-                    'nelecas': 6,
-                    'orbital_indices': list(range(offset, offset + 6)),
-                    'candidate_provenance': {
-                        'method': method,
-                        'target_summary': {
-                            'primary_targets': [target],
-                            'primary_orbital_count': 6,
-                            'primary_electron_count': 6,
-                        },
-                    },
-                },
-            }
-
+        target = {'primary_targets': ['frontier manifold'], 'primary_orbital_count': 6, 'primary_electron_count': 6}
+        local = {**target, 'primary_targets': ['isolated local shell']}
         decisions, policy = resolve_study_active_space_contracts([
-            decision('case-0001', 'avas', 'frontier manifold', 2),
-            decision('case-0002', 'avas', 'frontier manifold', 3),
-            decision('case-0003', 'chemical_valence', 'isolated local shell', 4),
+            self._cas_decision('case-0001', 'avas', target, 2),
+            self._cas_decision('case-0002', 'avas', target, 3),
+            self._cas_decision('case-0003', 'chemical_valence', local, 4),
         ])
 
         self.assertEqual(policy['candidate_method'], 'avas')
@@ -372,29 +365,24 @@ class AdaptivePlanningTests(StudyAgentTestCase):
         self.assertEqual(request['solver']['options'], options['model_solver_options']['dmet'])
 
     def test_direct_casscf_with_explicit_candidate_goes_straight_to_review(self):
-        review = build_casscf_active_space_review_plan({
-            'name': 'explicit-cas',
-            'objective': 'run the user-selected active space',
-            'system_type': 'molecular',
-            'base_task': {
-                'atom': 'H 0 0 0; H 0 0 0.74',
-                'basis': 'sto-3g',
-                'method': 'casscf',
-                'active_space': {
-                    'enabled': True,
-                    'ncas': 2,
-                    'nelecas': 2,
-                    'orbital_indices': [0, 1],
-                    'approved': False,
-                },
-            },
-            'observables': ['energy'],
-        })
-
-        self.assertIsNotNone(review)
-        case = review['active_space_review_plan']['cases'][0]
-        self.assertEqual(case['request']['active_space']['ncas'], 2)
-        self.assertFalse(case['request']['active_space']['approved'])
+        candidate = {'ncas': 2, 'nelecas': 2, 'orbital_indices': [0, 1]}
+        for fields in (
+            {'active_space': {**candidate, 'enabled': True, 'approved': False}},
+            {'active_space': candidate, 'active_space_approved': False},
+            {**candidate, 'active_space_method': 'manual', 'active_space_approved': False},
+        ):
+            with self.subTest(fields=fields):
+                spec = {
+                    'system_type': 'molecular',
+                    'base_task': {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g', 'method': 'casscf', **fields},
+                    'observables': ['energy'],
+                }
+                self.assertIsNone(build_casscf_active_space_probe_plan(spec))
+                review = build_casscf_active_space_review_plan(spec)
+                request = review['active_space_review_plan']['cases'][0]['request']
+                self.assertEqual(request['active_space']['ncas'], 2)
+                self.assertFalse(request['active_space']['approved'])
+                self.assertNotIn('active_space_approved', request)
 
     def test_direct_casscf_scan_probes_each_case_before_active_space_review(self):
         probe = build_casscf_active_space_probe_plan({
@@ -430,25 +418,15 @@ class AdaptivePlanningTests(StudyAgentTestCase):
             for case in plan['cases']
         ))
 
-        report_cases = []
-        for case, ncas in zip(plan['cases'], (2, 2)):
-            report_cases.append({
-                'case_id': case['case_id'],
-                'task_report': {
-                    'structured_results': {
-                        'active_space': {
-                            'ncas': ncas,
-                            'nelecas': ncas,
-                            'orbital_indices': list(range(ncas)),
-                            'audit_summary': {'ncas_nelecas_consistent': True},
-                        },
-                    },
-                },
-            })
-        review = build_casscf_active_space_review_from_probe(
-            plan,
-            {'cases': report_cases},
-        )
+        report_cases = [
+            {'case_id': case['case_id'], 'task_report': {'structured_results': {'active_space': {
+                'ncas': 2, 'nelecas': 2, 'orbital_indices': [0, 1],
+                'audit_summary': {'ncas_nelecas_consistent': True},
+            }}}}
+            for case in plan['cases']
+        ]
+        self.assertIsNone(build_casscf_active_space_review_from_probe(plan, {'cases': report_cases[:1]}))
+        review = build_casscf_active_space_review_from_probe(plan, {'cases': report_cases})
 
         requests = [case['request'] for case in review['active_space_review_plan']['cases']]
         self.assertEqual([request['active_space']['ncas'] for request in requests], [2, 2])
@@ -600,73 +578,23 @@ class AdaptivePlanningTests(StudyAgentTestCase):
         with self.assertRaisesRegex(ValueError, 'Review the preserved choices'):
             build_casscf_active_space_review_from_probe(plan, report)
 
-    def test_direct_casscf_probe_does_not_publish_partial_review(self):
-        probe = build_casscf_active_space_probe_plan({
-            'name': 'incomplete-probe',
-            'objective': 'require evidence for every point',
-            'system_type': 'molecular',
-            'base_task': {
-                'atom': 'H 0 0 0; H 0 0 0.74',
-                'basis': 'sto-3g',
-                'method': 'casscf',
-            },
-            'sweep': {'spin': [0, 2]},
-            'observables': ['energy'],
-        })
-        plan = probe['active_space_probe_plan']
-        successful_case = plan['cases'][0]
-        report = {
-            'cases': [{
-                'case_id': successful_case['case_id'],
-                'task_report': {
-                    'structured_results': {
-                        'active_space': {
-                            'ncas': 2,
-                            'nelecas': 2,
-                            'orbital_indices': [0, 1],
-                        },
-                    },
-                },
-            }],
-        }
-
-        self.assertIsNone(build_casscf_active_space_review_from_probe(plan, report))
-
     def test_internal_adaptive_initial_scan_plan_keeps_full_model_grid(self):
-        payload = build_adaptive_initial_scan_plan({
-            'name': 'adaptive-u-sweep',
-            'objective': 'initial scan U before refined method choice',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
-            'base_task': {'solver': 'ccsd'},
-            'sweep': {'U': [0, 2, 4, 6, 8]},
-            'observables': ['energy'],
-        }, {'initial_scan_strategy': 'auto'})
-
-        plan = payload['initial_scan_plan']
-        self.assertEqual(plan['study_id'], 'initial-scan')
-        self.assertEqual(len(plan['cases']), 5)
-        self.assertEqual([case['variables']['U'] for case in plan['cases']], [0, 2, 4, 6, 8])
-        self.assertEqual(payload['initial_scan_method'], 'mp2')
-        self.assertTrue(all(case['request']['solver'] == 'mp2' for case in plan['cases']))
-        self.assertEqual(plan['observables'], ['energy', 'strong_correlation_diagnostics'])
-
-    def test_internal_model_initial_scan_helper_can_select_fci(self):
-        payload = build_adaptive_initial_scan_plan({
-            'name': 'adaptive-u-fci-initial-scan',
-            'objective': 'exact initial scan U before refined method choice',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
-            'base_task': {'solver': 'mp2'},
-            'sweep': {'U': [0, 4, 8]},
-            'observables': ['energy'],
-        }, {'initial_scan_strategy': 'fci'})
-
-        self.assertEqual(payload['initial_scan_method'], 'fci')
-        self.assertTrue(all(
-            case['request']['solver'] == 'fci'
-            for case in payload['initial_scan_plan']['cases']
-        ))
+        for solver, strategy, expected, points in (
+            ('ccsd', 'auto', 'mp2', [0, 2, 4, 6, 8]),
+            ('mp2', 'fci', 'fci', [0, 4, 8]),
+        ):
+            with self.subTest(strategy=strategy):
+                payload = build_adaptive_initial_scan_plan({
+                    'name': 'adaptive-u-sweep', 'objective': 'Scan U before refined method choice',
+                    'system_type': 'model_hamiltonian', 'base_model_spec': hubbard_dimer_spec(),
+                    'base_task': {'solver': solver}, 'sweep': {'U': points}, 'observables': ['energy'],
+                }, {'initial_scan_strategy': strategy})
+                plan = payload['initial_scan_plan']
+                self.assertEqual(plan['study_id'], 'initial-scan')
+                self.assertEqual([case['variables']['U'] for case in plan['cases']], points)
+                self.assertEqual(payload['initial_scan_method'], expected)
+                self.assertTrue(all(case['request']['solver'] == expected for case in plan['cases']))
+                self.assertEqual(plan['observables'], ['energy', 'strong_correlation_diagnostics'])
 
     def test_unknown_initial_scan_options_are_rejected(self):
         for options, message in (
@@ -729,39 +657,49 @@ class AdaptivePlanningTests(StudyAgentTestCase):
             {'initial_method': 'hf', 'refinement_method': 'mp2'},
         )
 
-    def test_molecular_adaptive_initial_scan_can_use_fci(self):
-        payload = build_adaptive_initial_scan_plan({
-            'name': 'adaptive-h2-fci-initial-scan',
-            'objective': 'exact molecular initial scan',
-            'system_type': 'molecular',
-            'base_task': {
-                'atom': 'H 0 0 0; H 0 0 0.74',
-                'basis': 'sto-3g',
-                'method': 'hf',
-                'outputs': ['energy'],
-            },
-            'case_design': {
-                'mode': 'grid',
-                'variables': {'bond_length': [0.74, 1.20]},
-                'template': {
-                    'request_updates': {'atom': 'H 0 0 0; H 0 0 $bond_length'},
-                },
-            },
-            'observables': ['energy'],
-        }, {'initial_scan_strategy': 'fci'})
+        # Older previews also wrote the output list as a top-level field.
+        prior = copy.deepcopy(plan)
+        prior['cases'][0]['request']['outputs'] = request['analysis']['outputs']
+        approve_plan_cost(prior, stage='initial')
+        payload['initial_scan_spec']['resource_policy'] = prior['resource_policy']
+        with tempfile.TemporaryDirectory() as directory:
+            preview = Path(directory) / 'adaptive-initial-scan-plan.json'
+            saved = json.dumps(prior)
+            preview.write_text(saved, encoding='utf-8')
+            resumed = _initial_plan_for_execution(payload, Path(directory))
+            self.assertEqual(preview.read_text(encoding='utf-8'), saved)
+        self.assertEqual(resumed.cases[0].request, prior['cases'][0]['request'])
+        self.assertTrue(resumed.cost_estimate['approved'])
+        self.assertEqual(resumed.cost_estimate['totals'], prior['cost_estimate']['totals'])
 
-        cases = payload['initial_scan_plan']['cases']
-        self.assertEqual(payload['adaptive_options']['initial_scan_strategy'], 'fci')
-        self.assertEqual([case['request']['method'] for case in cases], ['fci', 'fci'])
-        self.assertTrue(all(
-            case['request']['workflow']['module_config']['molecular.active_space_probe']['requested_strategy'] == 'fci'
-            for case in cases
-        ))
-        self.assertTrue(all(case['request']['xc'] is None for case in cases))
-        self.assertEqual([case['request']['atom'] for case in cases], [
-            'H 0 0 0; H 0 0 0.74',
-            'H 0 0 0; H 0 0 1.2',
-        ])
+    def test_molecular_initial_scan_interpolates_geometry_for_auto_and_fci(self):
+        for options, method, distances in (
+            ({}, 'hf', [0.20, 0.74, 1.40, 2.20, 3.00]),
+            ({'initial_scan_strategy': 'fci'}, 'fci', [0.74, 1.2]),
+        ):
+            with self.subTest(method=method):
+                payload = build_adaptive_initial_scan_plan({
+                    'name': 'adaptive-h2', 'objective': 'Scan H2 bond lengths',
+                    'system_type': 'molecular',
+                    'base_task': {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g', 'method': 'hf',
+                                  'outputs': ['energy']},
+                    'case_design': {
+                        'mode': 'grid', 'variables': {'bond_length': distances},
+                        'template': {'request_updates': {'atom': 'H 0 0 0; H 0 0 $bond_length'}},
+                    },
+                    'observables': ['energy'],
+                }, options)
+                strategy = options.get('initial_scan_strategy', 'auto')
+                self.assertEqual(payload['adaptive_options']['initial_scan_strategy'], strategy)
+                cases = payload['initial_scan_plan']['cases']
+                self.assertEqual([c['variables']['bond_length'] for c in cases], distances)
+                for case, distance in zip(cases, distances):
+                    request = case['request']
+                    self.assertEqual(request['method'], method)
+                    self.assertEqual(request['atom'], f'H 0 0 0; H 0 0 {distance}')
+                    self.assertIsNone(request['xc'])
+                    probe = request['workflow']['module_config']['molecular.active_space_probe']
+                    self.assertEqual(probe['requested_strategy'], strategy)
 
     def test_molecular_initial_scan_preserves_explicit_block2_target_contract(self):
         payload = build_adaptive_initial_scan_plan({
@@ -802,116 +740,39 @@ class AdaptivePlanningTests(StudyAgentTestCase):
         )
         self.assertEqual(request['orbital_processing']['orbital_ordering'], 'fiedler')
 
-    def test_molecular_adaptive_initial_scan_interpolates_atom_templates(self):
-        payload = build_adaptive_initial_scan_plan({
-            'name': 'adaptive-h2-bond-template',
-            'objective': 'initial scan H2 bond stretch with templated coordinates',
-            'system_type': 'molecular',
-            'base_task': {
-                'atom': 'H 0 0 0; H 0 0 0.74',
-                'basis': 'sto-3g',
-                'method': 'hf',
-                'outputs': ['energy'],
-            },
-            'case_design': {
-                'mode': 'grid',
-                'variables': {'bond_length': [0.20, 0.74, 1.40, 2.20, 3.00]},
-                'template': {
-                    'request_updates': {'atom': 'H 0 0 0; H 0 0 $bond_length'},
-                },
-            },
-            'observables': ['energy'],
-        }, {})
-
-        cases = payload['initial_scan_plan']['cases']
-        self.assertEqual([case['variables']['bond_length'] for case in cases], [0.20, 0.74, 1.40, 2.20, 3.00])
-        self.assertEqual([case['request']['atom'] for case in cases], [
-            'H 0 0 0; H 0 0 0.2',
-            'H 0 0 0; H 0 0 0.74',
-            'H 0 0 0; H 0 0 1.4',
-            'H 0 0 0; H 0 0 2.2',
-            'H 0 0 0; H 0 0 3.0',
-        ])
-        self.assertTrue(all(case['request']['method'] == 'hf' for case in cases))
-        self.assertTrue(all('$bond_length' not in case['request']['atom'] for case in cases))
-
     def test_case_templates_support_safe_numeric_expressions(self):
-        resolved = resolve_templates({
-            'bond_length': '$(bond_factor * 1.09768)',
-            'atom': 'N 0 0 0; N 0 0 $(bond_factor * 1.09768)',
-            'offset': '$(bond_factor - 0.2)',
-        }, {'bond_factor': 2.0})
+        for expression in ('$(bond_factor * 1.09768)', '${bond_factor * 1.09768}'):
+            with self.subTest(expression=expression):
+                resolved = resolve_templates({
+                    'atom': 'N 0 0 0; N 0 0 ' + expression, 'bond_length': expression,
+                    'label': 'factor=${bond_factor}', 'offset': '$(bond_factor - 0.2)',
+                }, {'bond_factor': 2.0})
+                self.assertEqual(resolved['atom'], 'N 0 0 0; N 0 0 2.19536')
+                self.assertEqual(resolved['bond_length'], 2.19536)
+                self.assertEqual(resolved['label'], 'factor=2.0')
+                self.assertAlmostEqual(resolved['offset'], 1.8)
 
-        self.assertAlmostEqual(resolved['bond_length'], 2.19536)
-        self.assertEqual(resolved['atom'], 'N 0 0 0; N 0 0 2.19536')
-        self.assertAlmostEqual(resolved['offset'], 1.8)
-
-    def test_molecular_case_design_resolves_derived_bond_coordinates(self):
-        plan = build_study_plan({
-            'name': 'n2-scaled-bond-scan',
-            'objective': 'scan N2 at multiples of its reference bond length',
-            'system_type': 'molecular',
-            'base_task': {
-                'atom': 'N 0 0 0; N 0 0 1.09768',
-                'basis': 'sto-3g',
-                'method': 'mp2',
-            },
-            'case_design': {
-                'mode': 'grid',
-                'variables': {'bond_factor': [0.2, 2.0]},
-                'template': {
-                    'request_updates': {
-                        'atom': 'N 0 0 0; N 0 0 $(bond_factor * 1.09768)',
+    def test_derived_bond_coordinates_replace_base_geometry_including_aliases(self):
+        for base, update, factors, expected in (
+            ('atom', 'atom', [0.2, 2.0], ['0.219536', '2.19536']),
+            ('geometry', 'coordinates', [0.8, 4.0], ['0.878144', '4.39072']),
+        ):
+            with self.subTest(base=base, update=update):
+                plan = build_study_plan({
+                    'name': 'n2-bond-scan', 'objective': 'Scan multiples of the reference bond length',
+                    'system_type': 'molecular',
+                    'base_task': {base: 'N 0 0 0; N 0 0 1.09768', 'basis': 'sto-3g', 'method': 'mp2'},
+                    'case_design': {
+                        'mode': 'grid', 'variables': {'bond_factor': factors},
+                        'template': {'request_updates': {update: 'N 0 0 0; N 0 0 $(bond_factor * 1.09768)'}},
                     },
-                },
-            },
-            'observables': ['energy'],
-        })
-
-        self.assertEqual([case.request['atom'] for case in plan.cases], [
-            'N 0 0 0; N 0 0 0.219536',
-            'N 0 0 0; N 0 0 2.19536',
-        ])
-
-    def test_regression_case_template_accepts_braced_numeric_expression(self):
-        resolved = resolve_templates({
-            'atom': 'N 0 0 0; N 0 0 ${bond_factor * 1.09768}',
-            'bond_length': '${bond_factor * 1.09768}',
-            'label': 'factor=${bond_factor}',
-        }, {'bond_factor': 2.0})
-
-        self.assertEqual(resolved['atom'], 'N 0 0 0; N 0 0 2.19536')
-        self.assertEqual(resolved['bond_length'], 2.19536)
-        self.assertEqual(resolved['label'], 'factor=2.0')
-
-    def test_regression_molecular_geometry_coordinate_aliases_override_base_task(self):
-        plan = build_study_plan({
-            'name': 'n2-geometry-alias-scan',
-            'objective': 'scan N2 from geometry alias',
-            'system_type': 'molecular',
-            'base_task': {
-                'geometry': 'N 0 0 0; N 0 0 1.09768',
-                'basis': 'sto-3g',
-                'method': 'mp2',
-            },
-            'case_design': {
-                'mode': 'grid',
-                'variables': {'bond_factor': [0.8, 4.0]},
-                'template': {
-                    'request_updates': {
-                        'coordinates': 'N 0 0 0; N 0 0 $(bond_factor * 1.09768)',
-                    },
-                },
-            },
-            'observables': ['energy'],
-        })
-
-        self.assertEqual([case.request['atom'] for case in plan.cases], [
-            'N 0 0 0; N 0 0 0.878144',
-            'N 0 0 0; N 0 0 4.39072',
-        ])
-        self.assertTrue(all('geometry' not in case.request for case in plan.cases))
-        self.assertTrue(all('coordinates' not in case.request for case in plan.cases))
+                    'observables': ['energy'],
+                })
+                self.assertEqual([case.request['atom'] for case in plan.cases],
+                                 ['N 0 0 0; N 0 0 ' + distance for distance in expected])
+                for case in plan.cases:
+                    self.assertNotIn('geometry', case.request)
+                    self.assertNotIn('coordinates', case.request)
 
     def test_case_template_expressions_reject_code_and_unknown_variables(self):
         with self.assertRaisesRegex(ValueError, 'Unsupported case expression'):
@@ -1164,7 +1025,8 @@ class AdaptivePlanningTests(StudyAgentTestCase):
                 'atom': 'H 0 0 0; H 0 0 2.5',
                 'basis': 'sto-3g',
                 'method': 'hf',
-                'restricted': False,
+                'ncas': 2, 'nelecas': 2, 'orbital_indices': [0, 1], 'active_space_approved': True,
+                'restricted': False, 'outputs': ['energy'], 'sc_nevpt2': False,
             },
             'observables': ['energy'],
         }, [
@@ -1205,6 +1067,12 @@ class AdaptivePlanningTests(StudyAgentTestCase):
         self.assertEqual(request['active_space']['nelecas'], 4)
         self.assertEqual(request['active_space']['orbital_indices'], [1, 2, 3, 4])
         self.assertFalse(request['active_space']['approved'])
+        task = task_spec_from_partial(molecular_execution_request(request))
+        compiled = task.active_space
+        self.assertEqual((compiled.ncas, compiled.nelecas, compiled.orbital_indices), (4, 4, [1, 2, 3, 4]))
+        self.assertFalse(compiled.approved)
+        self.assertEqual(task.analysis.outputs, request['analysis']['outputs'])
+        self.assertTrue(task.post_cas.sc_nevpt2.enabled)
         # Default routing policy adds SC-NEVPT2 on routed CAS points.
         self.assertTrue(request['post_cas']['sc_nevpt2']['enabled'])
         self.assertEqual(refined['decision_log'][0]['recommended_method'], 'casscf')
@@ -1306,6 +1174,9 @@ class AdaptivePlanningTests(StudyAgentTestCase):
         self.assertEqual(estimate['estimation_model'], 'block2_dmrg_sweep_proxy')
         self.assertEqual(estimate['bond_dimension'], 500)
         self.assertEqual(estimate['sweeps'], 10)
+        request['solver']['options']['preset'] = 'screening'
+        items = active_space_approval_items({'adaptive': refined}, 'refined')
+        self.assertIn('max bond dimension=200; sweeps=8', items[0]['detail'])
 
     def test_molecular_refined_open_shell_casscf_uses_rohf_and_preserves_requested_nevpt2(self):
         refined = build_refined_plan_from_decisions({
@@ -1315,9 +1186,8 @@ class AdaptivePlanningTests(StudyAgentTestCase):
             'base_task': {
                 'atom': 'O 0 0 0; H 0 0 1.0',
                 'basis': 'sto-3g',
-                'method': 'mp2',
-                'spin': 1,
-                'restricted': False,
+                'method': {'name': 'mp2', 'restricted': False},
+                'system': {'spin': 1},
                 'post_cas': {'sc_nevpt2': {'enabled': True, 'root': 0, 'density_fit': True}},
             },
             'observables': ['energy'],
@@ -1340,6 +1210,7 @@ class AdaptivePlanningTests(StudyAgentTestCase):
         transition = refined['decision_log'][0]['reference_transition']
         self.assertTrue(request['restricted'])
         self.assertTrue(request['post_cas']['sc_nevpt2']['enabled'])
+        self.assertEqual(transition['source_method'], 'mp2')
         self.assertEqual(transition['source_reference'], 'unrestricted')
         self.assertEqual(transition['target_reference'], 'rohf_spin_adapted')
 

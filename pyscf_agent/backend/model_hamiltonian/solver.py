@@ -292,15 +292,12 @@ def _run_model_post_hf_solver(
     scratch_directory: Optional[str] = None,
     runtime: Optional[RuntimeSpec] = None,
     embedding_provider: str = 'libdmet',
+    restricted: bool = False,
 ) -> Dict[str, Any]:
     from pyscf import cc, fci, mp  # pylint: disable=import-outside-toplevel
 
     nelec = tuple(metadata['nelec'])
     requested_root_count = _model_root_count(solver_name, outputs, solver_options)
-    # Model Hamiltonians, especially half-filled Hubbard systems, can have
-    # singlet electron counts while restricted references are qualitatively poor.
-    # Default to unrestricted references for all mean-field based model solvers.
-    restricted = False
     if solver_name == 'dmet':
         if embedding_provider == 'libdmet2':
             from ...providers.libdmet2.model import run_hubbard_dmet  # pylint: disable=import-outside-toplevel
@@ -411,7 +408,7 @@ def _run_model_post_hf_solver(
             compute_2rdm=needs_2rdm,
         )
         arrays = dmrg_result.pop('_transient_dmrg_arrays', {})
-        reference_mf, _mol = _model_hamiltonian_reference(h1e, eri, metadata, restricted=False, runtime=runtime)
+        reference_mf, _mol = _model_hamiltonian_reference(h1e, eri, metadata, restricted=restricted, runtime=runtime)
         reference_energy = float(reference_mf.e_tot)
         result = {
             'solver': 'block2_dmrg',
@@ -420,8 +417,8 @@ def _run_model_post_hf_solver(
             'reference_energy': reference_energy,
             'correlation_energy': float(dmrg_result['energy'] - reference_energy),
             'reference': 'block2_dmrg',
-            'correlation_reference': 'uhf',
-            'restricted_reference': False,
+            'correlation_reference': 'rhf' if restricted else 'uhf',
+            'restricted_reference': restricted,
             'reference_converged': bool(getattr(reference_mf, 'converged', False)),
             'reference_initial_guess': getattr(reference_mf, 'pyscf_agent_initial_guess', None),
             'reference_candidates': getattr(reference_mf, 'pyscf_agent_reference_candidates', []),
@@ -518,8 +515,8 @@ def _run_model_post_hf_solver(
             'reference_energy': reference_energy,
             'correlation_energy': float(energy - reference_energy),
             'reference': 'direct_spin1',
-            'correlation_reference': 'uhf',
-            'restricted_reference': False,
+            'correlation_reference': 'rhf' if restricted else 'uhf',
+            'restricted_reference': restricted,
             'reference_converged': bool(getattr(reference_mf, 'converged', False)),
             'reference_initial_guess': getattr(reference_mf, 'pyscf_agent_initial_guess', None),
             'reference_candidates': getattr(reference_mf, 'pyscf_agent_reference_candidates', []),
@@ -642,6 +639,7 @@ def run_model_hamiltonian_solver(
     scratch_directory: Optional[str] = None,
     runtime: Optional[RuntimeSpec] = None,
     embedding_provider: str = 'libdmet',
+    restricted: Optional[bool] = None,
 ) -> Dict[str, Any]:
     if runtime is None:
         runtime = RuntimeSpec()
@@ -655,7 +653,9 @@ def run_model_hamiltonian_solver(
     complete_spectrum_requested = any(
         output in COMPLETE_SPECTRUM_OUTPUTS for output in normalized_outputs
     )
-    validation_errors = validate_model_hamiltonian_spec(normalized_spec, solver_name=normalized_solver)
+    validation_errors = validate_model_hamiltonian_spec(
+        normalized_spec, solver_name=normalized_solver, restricted=restricted,
+    )
     if validation_errors:
         raise ValueError('; '.join(validation_errors))
     if normalized_solver == 'kuhf':
@@ -688,6 +688,8 @@ def run_model_hamiltonian_solver(
         scratch_directory=scratch_directory,
         runtime=runtime,
         embedding_provider=embedding_provider,
+        # Equal spin populations alone do not justify forcing a restricted reference.
+        restricted=restricted is True,
     )
     spectrum = solver_results.get('spectrum')
     site_ids = _site_ids_from_spec(normalized_spec)
@@ -901,6 +903,7 @@ def generate_model_hamiltonian_input_script(
     runtime: Optional[RuntimeSpec] = None,
     *,
     embedding_provider: str = 'libdmet',
+    restricted: Optional[bool] = None,
 ) -> str:
     if runtime is None:
         runtime = RuntimeSpec()
@@ -928,6 +931,7 @@ outputs = {normalized_outputs!r}
 solver_options = {options!r}
 task_spec = task_spec_from_dict({{
     'task_type': 'model_hamiltonian',
+    'method': {{'restricted': {restricted!r}}},
     'model_hamiltonian': {{'spec': model_spec}},
     'solver': {{'name': {normalized_solver!r}, 'options': solver_options}},
 }})
@@ -942,6 +946,7 @@ with redirect_stdout(sys.stderr):
         scratch_directory=solver_scratch_directory(get_run_dir(state), task_spec.solver.name),
         runtime={asdict(runtime)!r},
         embedding_provider={embedding_provider!r},
+        restricted=task_spec.method.restricted,
     )
     result = export_script_result(state, task_spec, result)
 print(json.dumps(result, indent=2, allow_nan=False))

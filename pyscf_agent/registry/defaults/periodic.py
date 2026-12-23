@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List
 
+from .task_input import DFT_ALIASES, HF_ALIASES
+
 
 def build_periodic_families(
     item_factory: Callable[..., Any],
@@ -30,6 +32,7 @@ def build_periodic_families(
                 ],
                 metadata={
                     'embedding_provider': 'libdmet2',
+                    'required_density_fitting_method': 'gdf',
                     'reference_method': 'hf',
                     'localization_methods': ['iao_pao'],
                     'result_schema': 'pyscf-agent.periodic-dmet-result.v1',
@@ -58,6 +61,7 @@ def build_periodic_families(
                 'Periodic Hartree-Fock',
                 'periodic.method',
                 planner_allowed=False,
+                metadata={'aliases': list(HF_ALIASES)},
                 limitations=['Initial implementation supports three-dimensional cells and Gamma or regular k-point meshes.'],
             ),
             _capability(
@@ -65,6 +69,7 @@ def build_periodic_families(
                 'Periodic density functional theory',
                 'periodic.method',
                 planner_allowed=False,
+                metadata={'aliases': list(DFT_ALIASES)},
                 limitations=['Initial implementation supports three-dimensional cells and Gamma or regular k-point meshes.'],
             ),
         ],

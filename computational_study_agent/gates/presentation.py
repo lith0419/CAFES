@@ -102,8 +102,6 @@ def _workflow_from_decision(
     }
     if details.get('cost_estimate') is not None:
         workflow['cost_estimate'] = copy.deepcopy(details['cost_estimate'])
-    if details.get('approval_token') is not None:
-        workflow['approval_token'] = details['approval_token']
     if report is not None and 'completed_case_ids' not in details:
         adaptive = report.get('adaptive') or {}
         evidence = report
@@ -121,10 +119,15 @@ def build_initial_plan_workflow(
     plan = copy.deepcopy(initial_scan_plan)
     if isinstance(cost_estimate, dict):
         plan['cost_estimate'] = copy.deepcopy(cost_estimate)
+    return build_plan_review_workflow(plan, 'initial')
+
+
+def build_plan_review_workflow(plan: Dict[str, Any], plan_kind: str) -> Dict[str, Any]:
+    """Present pending gates using the plan actually reviewed."""
     context = evaluate_study_gates(
         {
             'study_plan': plan,
-            'plan_kind': 'initial',
+            'plan_kind': plan_kind,
         },
         hooks=('study.after_compile', 'study.before_execute'),
     )
@@ -142,12 +145,13 @@ def build_initial_plan_workflow(
                 'review_requested',
                 details={'source': 'study_plan_gates'},
             )
-        plan['lifecycle'] = copy.deepcopy(lifecycle)
         return _workflow_from_decision(
             actionable,
             decisions,
             lifecycle=lifecycle,
         )
+    if plan_kind != 'initial':
+        raise ValueError('The selected plan has no pending review gate.')
     case_ids = _case_ids_from_plan(plan)
     return {
         'schema': WORKFLOW_SCHEMA,

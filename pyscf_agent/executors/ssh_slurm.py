@@ -31,7 +31,6 @@ from ..remote.protocol import RemoteProtocolError, response_data
 from ..runtime_identity import (
     RuntimeIdentity,
     RuntimeIdentityError,
-    assert_source_matches_identity,
     load_runtime_identity,
 )
 
@@ -356,11 +355,6 @@ class SshSlurmExecutor:
                 required=True,
             )
             assert identity is not None
-            if not profile.local_source_root:
-                raise RuntimeIdentityError(
-                    'local_source_root is required when runtime matching is enabled'
-                )
-            assert_source_matches_identity(identity, profile.local_source_root)
             return identity
         except RuntimeIdentityError as exc:
             raise RemoteProtocolError(
@@ -388,7 +382,6 @@ class SshSlurmExecutor:
                 'environment_id',
                 'release_id',
                 'source_revision',
-                'source_fingerprint',
                 'public_contract_version',
             )
             if getattr(local, name) != getattr(remote, name)

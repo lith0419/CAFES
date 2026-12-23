@@ -24,8 +24,7 @@ never starts a full scan.
 
 ## API
 
-`StudyApplicationService.retry_context(study_id, work_dir=...)` returns the
-current revision; pass it to `prepare_retry`:
+Pass the selection to `StudyApplicationService.prepare_retry`:
 
 ```json
 {
@@ -36,16 +35,14 @@ current revision; pass it to `prepare_retry`:
     "case-0003": {"solver.options.max_iterations": 100}
   },
   "reason": "Increase DMET outer iteration limit",
-  "include_dependents": false,
-  "base_study_fingerprint": "revision returned by retry_context"
+  "include_dependents": false
 }
 ```
 
 `prepare_retry` validates the request against the saved plan and returns a
 saved preview (`action_id`, `execution_case_ids`, `contexts`, `changes`,
 `cost_estimate`); `start_retry(study_id, action_id, ...)` runs it. The HTTP
-endpoints are `/api/study-retry-context`, `/api/study-retry-prepare` and
-`/api/study-retry-start`.
+endpoints are `/api/study-retry-prepare` and `/api/study-retry-start`.
 
 Overrides may change only `runtime`, `solver`, `method`, `xc`, `active_space` and
 `post_cas`, not the base task, sweep, geometry, Hamiltonian or case identity.
@@ -55,8 +52,8 @@ The DMET, SCF and FCI recovery buttons use the same path.
 
 - Empty, duplicate or unknown case IDs, and overrides for unselected cases, are
   rejected.
-- The plan and checkpoint revisions are checked again at launch; a stale
-  preview is rejected with the changed fields.
+- The selected requests are rebuilt from the saved Study at launch; if one
+  differs from the preview, the retry is rejected and needs a new preview.
 - Execution never goes beyond the previewed cases and selected dependents.
 - A ledger in `retry-actions/` prevents duplicate submissions. An uncertain
   launch is not replayed: inspect or collect first, then prepare a new action.

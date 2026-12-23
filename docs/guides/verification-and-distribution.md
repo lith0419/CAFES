@@ -2,6 +2,13 @@
 
 ## Tests and installation checks
 
+Use `python3 -B -m unittest tests.core` for a short regression run from the
+checkout with `.[dev,mcp]` and Node.js 22 installed. The suite reuses existing
+cases for scientific inputs, retry and recovery, approvals, Web and MCP.
+When you rename a selected test, update its name in `tests/core.py`.
+Use full discovery for CI and release checks. Optional solver tests still
+require the corresponding runtimes.
+
 ```bash
 python3 -B -m unittest discover -s tests -t . -p 'test*.py'
 python -m pyscf_agent.configure verify-install --output reports/verification/clean-wheel.json

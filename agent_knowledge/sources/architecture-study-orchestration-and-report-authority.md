@@ -45,7 +45,7 @@ New checkpoints keep collected reports in `case-reports/`, addressed by
 `load_checkpoint(..., include_reports=False)` reads status without opening
 reports or numerical arrays. Collection loads report JSON explicitly; arrays
 remain file references. Legacy inline checkpoints are still readable. Existing
-inline Study input fingerprints remain unchanged; historical data is not
+inline Study inputs remain unchanged; historical data is not
 silently migrated or resubmitted. StudyReport retains its public case/result
 view for review and analysis.
 

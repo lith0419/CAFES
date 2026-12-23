@@ -18,6 +18,52 @@ from pyscf_agent.executors.local import LocalExecutor
 
 
 class SCFRetryRestartTests(unittest.TestCase):
+    def test_multiroot_fci_retry_extends_the_solver_limit_and_keeps_diagnostics(self):
+        import numpy as np
+        from pyscf.fci import direct_spin1
+
+        limits = []
+        kernel = direct_spin1.FCISolver.kernel
+
+        def partly_converged(solver, *args, **kwargs):
+            limits.append(solver.max_cycle)
+            result = kernel(solver, *args, **kwargs)
+            solver.converged = np.array([True, False])
+            return result
+
+        request = {'atom': 'H 0 0 0; H 0 0 0.74', 'method': 'fci', 'basis': 'sto-3g',
+                   'outputs': ['energy', 'excited_states']}
+        with tempfile.TemporaryDirectory() as tmpdir, mock.patch.object(direct_spin1.FCISolver, 'kernel', partly_converged):
+            report = CalculationApplicationService(task_executor=LocalExecutor()).execute_request(
+                json.dumps(request), work_dir=tmpdir, include_llm_feedback=False,
+            )
+        self.assertEqual(limits, [direct_spin1.FCISolver.max_cycle, 2 * direct_spin1.FCISolver.max_cycle])
+        self.assertEqual(report['execution_status'], 'unconverged')
+        self.assertEqual([error['code'] for error in report['errors']], ['solver_unconverged'])
+
+    def test_ccsd_retry_increases_the_solver_limit_and_preserves_failure_stage(self):
+        from pyscf.cc import ccsd
+
+        limits = []
+        kernel = ccsd.CCSD.kernel
+
+        def unconverged(solver, *args, **kwargs):
+            limits.append(solver.max_cycle)
+            result = kernel(solver, *args, **kwargs)
+            solver.converged = False
+            return result
+
+        request = {'atom': 'H 0 0 0; H 0 0 0.74', 'method': 'ccsd', 'basis': 'sto-3g', 'max_cycle': 12}
+        with tempfile.TemporaryDirectory() as tmpdir, mock.patch.object(ccsd.CCSD, 'kernel', unconverged):
+            report = CalculationApplicationService(task_executor=LocalExecutor()).execute_request(
+                json.dumps(request), work_dir=tmpdir, include_llm_feedback=False,
+            )
+        self.assertEqual(limits, [12, 24])
+        self.assertEqual(report['execution_status'], 'unconverged')
+        self.assertTrue(report['structured_results']['reference_converged'])
+        self.assertEqual(report['errors'][-1]['details']['solver'], 'ccsd')
+        self.assertIn('CCSD', report['analysis_summary'])
+
     def test_public_df_scf_retry_preserves_algorithm_and_passes_last_density(self):
         """Both spin policies resume the unfinished SCF, not the atomic guess."""
         native_kernel = hf.kernel

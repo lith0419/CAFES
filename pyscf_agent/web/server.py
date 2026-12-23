@@ -368,7 +368,6 @@ class AgentWebHandler(BaseHTTPRequestHandler):
             '/api/study-open': partial(handle_saved_study_request, action='open'),
             '/api/study-start': partial(handle_saved_study_request, action='start'),
             '/api/study-stop': partial(handle_saved_study_request, action='stop'),
-            '/api/study-retry-context': partial(handle_saved_study_request, action='retry-context'),
             '/api/study-retry-prepare': partial(handle_saved_study_request, action='retry-prepare'),
             '/api/study-retry-start': partial(handle_saved_study_request, action='retry-start'),
             '/api/study-dmet-branches-analyze': partial(handle_saved_study_request, action='dmet-branches-analyze'),

@@ -12,11 +12,12 @@ from ..registry.platform import (
     SUPPORTED_JOBS,
     SUPPORTED_METHODS,
     normalize_molecular_method,
+    unsupported_active_space_solver_message,
 )
 from ..registry import default_registry
 from ..contracts import BASIS_SET_PATTERN, MolecularDynamicsSpec, materialize_block2_state_average_weights
 from ..backend.active_space_probe import build_molecular_active_space_probe_request
-from ..backend.request_parser import method_choices, parse_user_request
+from ..backend.request_parser import method_choices, parse_user_request, request_revisions
 from .approvals import build_active_space_approval
 from .constants import HttpPost, PreparedRequest, SUPPORTED_REQUEST_FIELDS, LLM_RESPONSE_JSON_SCHEMA
 from ..input_validation import integer, reject_unknown_fields
@@ -63,6 +64,8 @@ def _coerce_supported_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _normalize_method_name(value: Any) -> Optional[str]:
+    if isinstance(value, dict):
+        value = value.get('name')
     return normalize_molecular_method(value)
 
 
@@ -70,17 +73,16 @@ def _user_revisions(messages: List[Dict[str, str]]) -> Iterator[str]:
     """Read explicit corrections like separate turns, newest first."""
     for message in reversed(messages):
         if message['role'] == 'user':
-            clauses = re.split(
-                r'\bactually\b|(?:[.,;]\s*|\bthen\s+)(?=(?:switch|change)\s+to\b)',
-                message['content'], flags=re.IGNORECASE,
-            )
-            yield from reversed(clauses)
+            yield from request_revisions(message['content'])
 
 
 def _requested_method_settings(messages: List[Dict[str, str]]) -> Dict[str, Any]:
     for text in _user_revisions(messages):
         preferred, rejected = method_choices(text)
         parsed = parse_user_request(text)
+        requested = _normalize_method_name(parsed.get('method'))
+        if requested and requested not in SUPPORTED_METHODS:
+            return {'method': requested}
         comparison = re.search(r'\b(?:compare|comparison|both)\b', preferred, re.IGNORECASE)
         separator = r'\b(?:or|versus|vs|and|with|to)\b|,' if comparison else r'\b(?:or|versus|vs)\b'
         alternatives = re.split(separator, preferred, flags=re.IGNORECASE)
@@ -126,6 +128,19 @@ def _basis_revision_question(messages: List[Dict[str, str]], basis: Optional[str
     return None
 
 
+def _solver_correction(text: str) -> Optional[str]:
+    """Only an unambiguous registered name can replace an invalid seed solver."""
+    preferred, _ = method_choices(request_revisions(text)[0])
+    matches = {
+        entry.local_id for entry in default_registry().entries_for(namespace='molecular.active_space_solver')
+        if entry.contract.backend_allowed and any(
+            re.search(rf'(?<!\w){re.escape(name)}(?!\w)', preferred, re.IGNORECASE)
+            for name in (entry.local_id, *entry.aliases)
+        )
+    }
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
 def _required_field_questions(
     structured_request: Dict[str, Any],
     requested_method_settings: Dict[str, Any],
@@ -135,10 +150,25 @@ def _required_field_questions(
         for field, question in (('atom', 'question_missing_atom'), ('basis', 'question_missing_basis'))
         if not _normalize_string(structured_request.get(field))
     }
+    method = _normalize_method_name(structured_request.get('method'))
+    if method and method not in SUPPORTED_METHODS:
+        questions['method'] = t(
+            'validation_unsupported_method', method=method, supported_methods=', '.join(SUPPORTED_METHODS),
+        )
+    if method in ('casci', 'casscf'):
+        solver = _normalize_solver_payload(structured_request.get('solver'))
+        if solver and not default_registry().capability_is_allowed(
+            solver['name'], namespace='molecular.active_space_solver',
+        ):
+            questions['solver'] = unsupported_active_space_solver_message(solver['name'])
+        elif requested_method_settings.get('active_space_solver') and (
+            not solver or solver['name'] != requested_method_settings['active_space_solver']
+        ):
+            questions['solver'] = 'Please confirm the requested active-space solver.'
     requested_method = _normalize_method_name(requested_method_settings.get('method'))
     requested_reference = requested_method_settings.get('restricted')
     requested_xc = _normalize_string(requested_method_settings.get('xc'))
-    method_mismatch = requested_method and _normalize_method_name(structured_request.get('method')) != requested_method
+    method_mismatch = requested_method and method != requested_method
     reference_mismatch = requested_method == 'hf' and isinstance(requested_reference, bool) and (
         structured_request.get('restricted') is not requested_reference
     )
@@ -154,22 +184,16 @@ def _required_field_questions(
 
 
 def _normalize_solver_payload(value: Any) -> Optional[Dict[str, Any]]:
-    payload = copy.deepcopy(value) if isinstance(value, dict) else {'name': value}
-    raw_name = _normalize_string(payload.get('name'))
-    if raw_name is None:
+    if value is None:
         return None
-    normalized_name = raw_name.lower().replace('-', '_').strip()
-    normalized_name = {
-        'block2': 'block2_dmrg',
-        'dmrg': 'block2_dmrg',
-        'block2_dmrg': 'block2_dmrg',
-        'full_ci': 'fci',
-        'full ci': 'fci',
-    }.get(normalized_name, normalized_name)
-    if normalized_name not in ('fci', 'block2_dmrg'):
-        return None
-    normalized = {'name': normalized_name}
+    payload = value if isinstance(value, dict) else {'name': value}
     reject_unknown_fields(payload, ('name', 'options'), 'solver')
+    raw_name = payload.get('name')
+    if raw_name is not None and not isinstance(raw_name, str):
+        raise ValueError('solver.name must be a string')
+    name = _normalize_string(raw_name) or 'fci'
+    canonical = default_registry().canonical_capability_id(name, namespace='molecular.active_space_solver')
+    normalized = {'name': canonical or name}
     if payload.get('options') is not None:
         if not isinstance(payload['options'], dict):
             raise ValueError('solver.options must be an object')
@@ -201,10 +225,11 @@ def _prepare_active_space_requests(
 ) -> tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
     """Keep the requested CAS task separate from its active-space probe."""
     request = copy.deepcopy(structured_request)
-    method = str(request.get('method') or '').strip().lower()
+    method = _normalize_method_name(request.get('method'))
     if method not in ('casci', 'casscf'):
         return request, None
 
+    request['method'] = method
     solver = _normalize_solver_payload(request.get('solver')) or {'name': 'fci'}
     if method == 'casscf':
         solver['options'] = materialize_block2_state_average_weights(
@@ -267,12 +292,14 @@ def _apply_safe_defaults(
     messages: List[Dict[str, str]],
     request_text: Optional[str],
     llm_payload: Dict[str, Any],
+    requested_method_settings: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     next_structured_request = copy.deepcopy(structured_request)
     applied_defaults: List[Dict[str, Any]] = []
     generated_fields: List[str] = []
     context_text = _request_context_text(messages, request_text, llm_payload, task_spec_seed)
-    requested_method_settings = _requested_method_settings(messages)
+    if requested_method_settings is None:
+        requested_method_settings = _requested_method_settings(messages)
     raw_method = _normalize_method_name(llm_payload.get('method'))
     raw_job = _normalize_string(llm_payload.get('job'))
 
@@ -401,14 +428,6 @@ def _build_consistency_feedback(task_spec_seed: Dict[str, Any], llm_payload: Dic
     missing_fields = _normalize_missing_fields(llm_payload.get('missing_fields'))
     clarification_questions = _normalize_string_list(llm_payload.get('clarification_questions'))
 
-    raw_method = _normalize_method_name(llm_payload.get('method'))
-    if raw_method and raw_method not in SUPPORTED_METHODS:
-        _append_unique(missing_fields, 'method')
-        _append_unique(
-            clarification_questions,
-            t('prepare_supported_method'),
-        )
-
     raw_job = _normalize_string(llm_payload.get('job'))
     if raw_job and raw_job not in SUPPORTED_JOBS:
         _append_unique(missing_fields, 'job')
@@ -494,13 +513,39 @@ def build_prepared_request(
         normalized_messages.append({'role': 'user', 'content': normalized_request})
 
     task_spec_seed = _seed_from_task_spec(task_spec)
-    if not normalized_messages:
+    seed_method = _normalize_method_name(task_spec_seed.get('method'))
+    # Only a current correction may replace an unsupported seed choice.
+    # An older message can describe a different calculation.
+    invalid_solver = (
+        seed_method in ('casci', 'casscf') and 'solver' in task_spec_seed
+        and 'solver' in _required_field_questions(task_spec_seed, {})
+    )
+    method_messages = normalized_messages
+    if invalid_solver or (seed_method and seed_method not in SUPPORTED_METHODS):
+        method_messages = [item for item in normalized_messages if item['role'] == 'user'][-1:]
+    requested_method_settings = _requested_method_settings(method_messages)
+    requested_method = _normalize_method_name(requested_method_settings.get('method'))
+    if invalid_solver and method_messages:
+        text = method_messages[-1]['content']
+        correction = _solver_correction(text)
+        if correction and (not requested_method or (requested_method == 'fci' and 'solver' in text.lower())):
+            requested_method_settings['method'] = requested_method = seed_method
+        if requested_method and requested_method not in ('casci', 'casscf'):
+            task_spec_seed.pop('solver')
+            invalid_solver = False
+        elif correction:
+            requested_method_settings['active_space_solver'] = correction
+            invalid_solver = False
+    chosen_method = requested_method or seed_method
+    if not normalized_messages or invalid_solver or (chosen_method and chosen_method not in SUPPORTED_METHODS):
+        if requested_method:
+            task_spec_seed['method'] = requested_method
         if task_spec_seed:
             required_questions = _required_field_questions(task_spec_seed, {})
             if required_questions:
                 return {
                     'status': 'needs_clarification',
-                    'source': 'structured_seed',
+                    'source': 'user_input' if normalized_messages else 'structured_seed',
                     'llm_cache_scope': llm_cache_scope,
                     'request_text': '',
                     'execution_request_text': '',
@@ -508,7 +553,7 @@ def build_prepared_request(
                     'approved_structured_request': task_spec_seed,
                     'clarification_questions': list(required_questions.values()),
                     'missing_fields': list(required_questions),
-                    'messages': [_assistant_message('\n'.join(required_questions.values()))],
+                    'messages': normalized_messages + [_assistant_message('\n'.join(required_questions.values()))],
                 }
             task_spec_seed, probe_request = _prepare_active_space_requests(
                 task_spec_seed,
@@ -563,6 +608,7 @@ def build_prepared_request(
     proposed_changes = _collect_proposed_changes(task_spec_seed, structured_request)
     default_resolution = _apply_safe_defaults(
         task_spec_seed, structured_request, normalized_messages, normalized_request, llm_payload,
+        requested_method_settings=requested_method_settings,
     )
     structured_request = default_resolution['structured_request']
     required_questions = _required_field_questions(

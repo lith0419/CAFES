@@ -128,7 +128,7 @@ execution for local CLI and Study runs. Supervision uses POSIX process groups
 and `ps`; processes that start a new session, and machine reboots, are outside
 its control.
 
-## Source-matched remote releases
+## Matched remote releases
 
 From a source checkout, deploy the current source as an immutable server
 release bound to this worktree:
@@ -144,8 +144,9 @@ python -m pyscf_agent.configure deploy-remote \
 
 The source profile and its server Python and Slurm environment must already
 exist; no scientific dependencies are installed. The generated profile sets
-`require_runtime_match`, so changed source or a mismatched remote identity
-blocks submission until a new deployment is made. The packaged Wiki is part of
+`require_runtime_match`, so submission is blocked when the environment, release
+ID or Git revision recorded on the server differs from the local record. Local
+edits made after a deployment are not detected: deploy again to use them. The packaged Wiki is part of
 the source; regenerate it before deploying documentation changes. Execution
 nodes do not need Git.
 

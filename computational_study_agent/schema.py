@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
+from pyscf_agent.input_validation import reject_unknown_fields
 from pyscf_agent.schema_contracts import (
     ADAPTIVE_STUDY_REPORT_SCHEMA,
     STUDY_PLAN_SCHEMA,
@@ -12,7 +13,9 @@ from pyscf_agent.schema_contracts import (
     validate_public_payload,
 )
 from pyscf_agent.lifecycle import ensure_lifecycle
+from pyscf_agent.serialization import canonical_json
 from .normalization import normalize_molecular_geometry_fields, normalize_case_variables, normalize_system_type
+from .transformations import iter_request_updates
 
 
 def _read_observables(payload: Dict[str, Any]) -> Any:
@@ -29,6 +32,36 @@ def observables_shape_issue(value: Any) -> Optional[tuple[str, str]]:
     if not value:
         return 'empty_observables', 'observables must contain at least one item'
     return None
+
+
+def study_options(spec: Any, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Read embedded options first, with explicit options overriding supplied keys."""
+    embedded = spec.get('adaptive') if isinstance(spec, dict) else getattr(spec, 'adaptive', None)
+    for value in (embedded, options):
+        if value is not None and not isinstance(value, dict):
+            raise ValueError('Adaptive options must be a dictionary')
+    return copy.deepcopy({**(embedded or {}), **(options or {})})
+
+
+def check_design_fields(design: Any, sweep: Any) -> None:
+    """Reject misspelled design keys before expansion can silently yield a base case."""
+    if not isinstance(sweep, dict):
+        raise ValueError('sweep must be an object')
+    if not isinstance(design, dict):
+        raise ValueError('case_design must be an object')
+    reject_unknown_fields(design, {'mode', 'cases', 'variables', 'template', 'overrides'}, 'case_design')
+    update = {'operations', 'request_updates'}
+    template = design.get('template')
+    if isinstance(template, dict):
+        reject_unknown_fields(template, update, 'case_design.template')
+    for key, allowed in (('cases', update | {'label', 'variables'}), ('overrides', update | {'selector'})):
+        items = design.get(key)
+        if isinstance(items, list):
+            for index, item in enumerate(items):
+                if isinstance(item, dict):
+                    reject_unknown_fields(item, allowed, f'case_design.{key}[{index}]')
+                    if key == 'cases' and 'variables' in item and not isinstance(item['variables'], dict):
+                        raise ValueError(f'case_design.cases[{index}].variables must be an object')
 
 
 @dataclass
@@ -50,8 +83,9 @@ class StudySpec:
     quality_gates: Dict[str, Any] = field(default_factory=dict)
     grid_refinement: Dict[str, Any] = field(default_factory=dict)
     lattice_size_convergence: Dict[str, Any] = field(default_factory=dict)
+    adaptive: Dict[str, Any] = field(default_factory=dict)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         self.system_type = normalize_system_type(self.system_type)
         self.base_task = copy.deepcopy(self.base_task)
         self.case_design = copy.deepcopy(self.case_design)
@@ -60,14 +94,19 @@ class StudySpec:
                 self.case_design['variables'] = normalize_case_variables(self.case_design['variables'])
         if self.system_type == 'molecular':
             normalize_molecular_geometry_fields(self.base_task)
-            nodes = [self.case_design.get('template', {})] if isinstance(self.case_design, dict) else []
-            for key in ('cases', 'overrides'):
-                values = self.case_design.get(key, []) if isinstance(self.case_design, dict) else []
-                if isinstance(values, list):
-                    nodes.extend(values)
-            for node in nodes:
-                if isinstance(node, dict):
-                    normalize_molecular_geometry_fields(node.get('request_updates'))
+            for _, updates in iter_request_updates(self.case_design):
+                normalize_molecular_geometry_fields(updates)
+
+    @classmethod
+    def from_input(cls, payload: Dict[str, Any]) -> 'StudySpec':
+        """Check authored fields without restricting reads of historical records."""
+        if isinstance(payload, dict):
+            allowed = {item.name for item in fields(cls)} | {'schema', 'task_type'}
+            reject_unknown_fields(payload, allowed, 'StudySpec')
+            check_design_fields(payload.get('case_design', {}), payload.get('sweep', {}))
+            if 'adaptive' in payload:
+                study_options(payload)
+        return cls.from_dict(payload)
 
     @classmethod
     def from_dict(cls, payload: Dict[str, Any]) -> 'StudySpec':
@@ -93,12 +132,15 @@ class StudySpec:
             quality_gates=copy.deepcopy(payload.get('quality_gates') or {}),
             grid_refinement=copy.deepcopy(payload.get('grid_refinement', {})),
             lattice_size_convergence=copy.deepcopy(payload.get('lattice_size_convergence', {})),
+            adaptive=copy.deepcopy(payload.get('adaptive') or {}),
         )
 
     def to_dict(self) -> Dict[str, Any]:
         payload = asdict(self)
         if not self.lattice_size_convergence:
             payload.pop('lattice_size_convergence')
+        if not self.adaptive:
+            payload.pop('adaptive')
         payload['schema'] = STUDY_SPEC_SCHEMA
         return payload
 
@@ -112,6 +154,43 @@ class StudyCase:
     operations: List[Dict[str, Any]] = field(default_factory=list)
     model_spec: Dict[str, Any] = field(default_factory=dict)
     prepared_task: Dict[str, Any] = field(default_factory=dict)
+
+    def _cache_inputs(self, stamp: str | None, inputs: Dict[str, Any]) -> None:
+        # Keep the cache off the wire so it never changes an existing checkpoint.
+        self._resolved_inputs: tuple[str | None, Dict[str, Any]] = (stamp, inputs)
+
+    @classmethod
+    def from_inputs(cls, *, inputs: Dict[str, Any], **fields: Any) -> 'StudyCase':
+        """Keep the public request separate from the nested working copy."""
+        case = cls(**fields)
+        case._cache_inputs(case._input_stamp(), copy.deepcopy(inputs))
+        return case
+
+    def _input_stamp(self) -> str | None:
+        try:
+            stamp: str = canonical_json(self.request)
+            return stamp
+        except (TypeError, ValueError):
+            # Invalid drafts are diagnosed by validation, never cached.
+            return None
+
+    @property
+    def inputs(self) -> Dict[str, Any]:
+        """Return an editable copy, accounting for direct edits through the public API."""
+        from .normalization import canonical_task_input
+
+        stamp = self._input_stamp()
+        if stamp is None or not hasattr(self, '_resolved_inputs') or stamp != self._resolved_inputs[0]:
+            inputs: Dict[str, Any] = canonical_task_input(self.request, legacy=True)
+            self._cache_inputs(stamp, inputs)
+        return copy.deepcopy(self._resolved_inputs[1])
+
+    @inputs.setter
+    def inputs(self, inputs: Dict[str, Any]) -> None:
+        from .normalization import project_task_input
+
+        self.request = project_task_input(inputs, self.request)
+        self._cache_inputs(self._input_stamp(), copy.deepcopy(inputs))
 
     @classmethod
     def from_dict(cls, payload: Dict[str, Any]) -> 'StudyCase':
@@ -152,6 +231,7 @@ class StudyPlan:
     gate_decisions: List[Dict[str, Any]] = field(default_factory=list)
     lifecycle: Dict[str, Any] = field(default_factory=dict)
     lattice_size_convergence: Dict[str, Any] = field(default_factory=dict)
+    input_resolutions: List[Dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.lifecycle = ensure_lifecycle(
@@ -189,14 +269,31 @@ class StudyPlan:
             gate_decisions=copy.deepcopy(payload.get('gate_decisions') or []),
             lifecycle=copy.deepcopy(payload.get('lifecycle') or {}),
             lattice_size_convergence=copy.deepcopy(payload.get('lattice_size_convergence', {})),
+            input_resolutions=copy.deepcopy(payload.get('input_resolutions') or []),
         )
 
     def to_dict(self) -> Dict[str, Any]:
         payload = asdict(self)
         if not self.lattice_size_convergence:
             payload.pop('lattice_size_convergence')
+        # A retry may select fewer cases or change the scientific method.
+        # Retain only names which still describe the plan being previewed.
+        if self.input_resolutions:
+            requests = {case.case_id: case.request for case in self.cases}
+            for change in payload['input_resolutions']:
+                section, _, field = change['field'].partition('.')
+                ids = []
+                for case_id in change['case_ids']:
+                    current = requests.get(case_id, {}).get(section)
+                    if isinstance(current, dict):
+                        current = current.get(field)
+                    if current == change['resolved']:
+                        ids.append(case_id)
+                change['case_ids'] = ids
+            payload['input_resolutions'] = [item for item in payload['input_resolutions'] if item['case_ids']]
+        if not payload['input_resolutions']:
+            payload.pop('input_resolutions')
         payload['schema'] = STUDY_PLAN_SCHEMA
-        payload['cases'] = [case.to_dict() for case in self.cases]
         return payload
 
 

@@ -42,25 +42,25 @@ const action = {kind:'retry_cases', action_id:'a'.repeat(32),status:'prepared',
 const calls=[];
 context.postJson = async (url, payload) => {
   calls.push({url,payload});
-  if (url.endsWith('context')) return {study_id:'saved',base_study_fingerprint:'revision'};
   if (url.endsWith('prepare')) return action;
   if (url.endsWith('start')) return {started:true};
   throw new Error(url);
 };
 async function main() {
-  await context.openRetryEditor(['case-0003']);
+  context.openRetryEditor(['case-0003']);
   nodes['retry-parameter'].value='runtime.max_cycle'; nodes['retry-value'].value='100';
   await context.prepareSelectedRetry();
   assert.equal(context.currentPlan, originalPlan); assert.equal(context.currentReport, originalReport);
   assert.match(nodes['retry-preview'].innerHTML, /1 of 3 cases/);
   assert.match(nodes['retry-preview'].innerHTML, /case-0003/);
-  assert.deepEqual(Array.from(calls[1].payload.retry_action.case_ids), ['case-0003']);
-  assert.equal(calls[1].payload.retry_action.case_overrides['case-0003']['runtime.max_cycle'],100);
+  assert.deepEqual(Array.from(calls[0].payload.retry_action.case_ids), ['case-0003']);
+  assert.equal(calls[0].payload.retry_action.case_overrides['case-0003']['runtime.max_cycle'],100);
   await context.startSavedStudy();
-  assert.equal(calls.length,2); // Run opens the preview, not the ordinary Study start.
+  assert.equal(calls[0].payload.retry_action.study_id, 'saved');
+  assert.equal(calls.length,1); // Run opens the preview, not the ordinary Study start.
   await context.confirmPendingRetry();
-  assert.equal(calls[2].url,'/api/study-retry-start');
-  await context.confirmPendingRetry(); assert.equal(calls.length,3);
+  assert.equal(calls[1].url,'/api/study-retry-start');
+  await context.confirmPendingRetry(); assert.equal(calls.length,2);
   assert.equal(context.currentPlan,originalPlan); assert.equal(context.currentReport,originalReport);
   context.installStudyReviewActionResult({kind:'retry_cases', retry_action:action, can_run:true,
     plan:{cases:[{case_id:'case-0003'}]},study_state:{comparison_table:[{case_id:'case-0003'}]}});
@@ -68,10 +68,11 @@ async function main() {
   assert.throws(() => context.installFullStudyPlan({_review_kind:'static',cases:[]}), /subset/);
   let release;
   context.postJson = () => new Promise(resolve => {release=resolve;});
-  const opening = context.openRetryEditor(['case-0001']);
+  context.openRetryEditor(['case-0001']);
+  const preparing = context.prepareSelectedRetry();
   context.currentSavedStudy = {studyId:'different'};
-  release({study_id:'saved',base_study_fingerprint:'revision'}); await opening;
-  assert.notEqual(nodes['retry-case-label'].textContent,'case-0001');
+  release({...action, action_id:'b'.repeat(32)}); await preparing;
+  assert.doesNotMatch(nodes['retry-preview'].innerHTML, /b{32}/);
 }
 main().catch(error => {console.error(error);process.exit(1);});
 """

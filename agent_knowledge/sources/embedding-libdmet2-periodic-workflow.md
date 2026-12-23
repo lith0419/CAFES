@@ -8,7 +8,7 @@ Periodic solver.name=dmet with embedding.enabled=true, embedding.provider=libdme
 
 Fragments must be disjoint and cover the complete IAO+PAO unit-cell space; each contains a valence IAO and uses global localized-orbital indices. Missing fragments or [] selects one complete-cell fragment. Accept only fragment_id, label and orbital_indices; reject malformed indices, overlap, partial coverage, weights, atom/site selectors and per-fragment solver overrides.
 
-Bind normalized fragment membership, IDs and list order to the approved audit, source identity and artifact checksums. Changes require fresh preparation and review. Approval is never inferred from a provider selection or local JSON edits.
+Bind normalized fragment membership, IDs and list order to the approved audit and its reference request. Changes require fresh preparation and review. Approval is never inferred from a provider selection or local JSON edits.
 
 ## Numerical Evidence
 
@@ -30,7 +30,7 @@ Reject frozen cores, active-space truncation, orbital processing, custom interac
 
 ## Web Review Boundary
 
-The Calculation Assistant exposes periodic DMET controls and ordered fragments. Subspace approval retains the reviewed artifact identities and checksums. Editing the HF reference, localization or fragment partition invalidates approval and requires fresh preparation/review. Form selection never approves a subspace. Periodic Planner scans remain unsupported.
+The Calculation Assistant exposes periodic DMET controls and ordered fragments. Subspace approval retains the reviewed artifact references. Editing the HF reference, localization or fragment partition invalidates approval and requires fresh preparation/review. Form selection never approves a subspace. Periodic Planner scans remain unsupported.
 
 ## Related Pages
 

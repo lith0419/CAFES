@@ -163,7 +163,7 @@ service.reconcile_execution(
 report = service.collect_study(plan, work_dir="runs")
 ```
 
-Reconciliation checks request fingerprints, case IDs and pending run IDs before
+Reconciliation checks the submitted requests, case IDs and pending run IDs before
 attaching job handles; it never submits, retries or collects. Submissions made
 before the SSH endpoint recorded this evidence must be checked by hand. See
 [selected-case retries](selected-case-retries.md) for the scientific rules.

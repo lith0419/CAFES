@@ -1,19 +1,17 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from .schema_contracts import PUBLIC_CONTRACT_VERSION, RUNTIME_IDENTITY_SCHEMA
 
 
 RUNTIME_IDENTITY_ENV = 'PYSCF_AGENT_RUNTIME_IDENTITY'
-SOURCE_FINGERPRINT_ALGORITHM = 'blake2b-256'
 _IGNORED_PARTS = frozenset({
     '.git',
     '.pyscf-agent',
@@ -70,7 +68,7 @@ def _git_source_files(root: Path) -> Optional[Tuple[Path, ...]]:
 
 
 def source_files(source_root: str | Path) -> Tuple[Path, ...]:
-    """Return the deployable source files used by the runtime fingerprint."""
+    """Return the deployable source files in one release."""
 
     root = Path(source_root).expanduser().resolve()
     if not (root / 'pyproject.toml').is_file():
@@ -88,28 +86,6 @@ def source_files(source_root: str | Path) -> Tuple[Path, ...]:
         ),
         key=lambda item: item.as_posix(),
     ))
-
-
-def source_fingerprint(
-    source_root: str | Path,
-    *,
-    files: Optional[Iterable[Path]] = None,
-) -> str:
-    """Fingerprint the exact source snapshot without involving dataset artifacts."""
-
-    root = Path(source_root).expanduser().resolve()
-    digest = hashlib.blake2b(digest_size=32)
-    normalized_files = tuple(files) if files is not None else source_files(root)
-    for relative in normalized_files:
-        relative_path = Path(relative)
-        path = root / relative_path
-        encoded_name = relative_path.as_posix().encode('utf-8')
-        content = path.read_bytes()
-        digest.update(len(encoded_name).to_bytes(8, 'big'))
-        digest.update(encoded_name)
-        digest.update(len(content).to_bytes(8, 'big'))
-        digest.update(content)
-    return '{0}:{1}'.format(SOURCE_FINGERPRINT_ALGORITHM, digest.hexdigest())
 
 
 def _git_text(root: Path, *arguments: str) -> Optional[str]:
@@ -133,7 +109,6 @@ class RuntimeIdentity:
     release_id: str
     source_revision: str
     source_state: str
-    source_fingerprint: str
     created_at: str
     public_contract_version: str = PUBLIC_CONTRACT_VERSION
 
@@ -143,7 +118,6 @@ class RuntimeIdentity:
             'release_id',
             'source_revision',
             'source_state',
-            'source_fingerprint',
             'created_at',
             'public_contract_version',
         ):
@@ -156,8 +130,6 @@ class RuntimeIdentity:
             'release_id': self.release_id,
             'source_revision': self.source_revision,
             'source_state': self.source_state,
-            'source_fingerprint': self.source_fingerprint,
-            'fingerprint_algorithm': SOURCE_FINGERPRINT_ALGORITHM,
             'public_contract_version': self.public_contract_version,
             'created_at': self.created_at,
         }
@@ -176,10 +148,6 @@ class RuntimeIdentity:
             release_id=_required_text(payload.get('release_id'), 'release_id'),
             source_revision=_required_text(payload.get('source_revision'), 'source_revision'),
             source_state=_required_text(payload.get('source_state'), 'source_state'),
-            source_fingerprint=_required_text(
-                payload.get('source_fingerprint'),
-                'source_fingerprint',
-            ),
             public_contract_version=_required_text(
                 payload.get('public_contract_version') or PUBLIC_CONTRACT_VERSION,
                 'public_contract_version',
@@ -193,7 +161,6 @@ def build_runtime_identity(
     *,
     environment_id: str,
     release_id: str,
-    files: Optional[Iterable[Path]] = None,
     created_at: Optional[str] = None,
 ) -> RuntimeIdentity:
     root = Path(source_root).expanduser().resolve()
@@ -205,7 +172,6 @@ def build_runtime_identity(
         release_id=_required_text(release_id, 'release_id'),
         source_revision=revision,
         source_state=source_state,
-        source_fingerprint=source_fingerprint(root, files=files),
         created_at=created_at or _timestamp(),
     )
 
@@ -236,25 +202,11 @@ def load_runtime_identity(
     return RuntimeIdentity.from_dict(payload)
 
 
-def assert_source_matches_identity(
-    identity: RuntimeIdentity,
-    source_root: str | Path,
-) -> None:
-    current = source_fingerprint(source_root)
-    if current != identity.source_fingerprint:
-        raise RuntimeIdentityError(
-            'Local source no longer matches release {0}; redeploy this worktree '
-            'before remote submission'.format(identity.release_id)
-        )
-
-
 __all__ = [
     'RUNTIME_IDENTITY_ENV',
     'RuntimeIdentity',
     'RuntimeIdentityError',
-    'assert_source_matches_identity',
     'build_runtime_identity',
     'load_runtime_identity',
     'source_files',
-    'source_fingerprint',
 ]

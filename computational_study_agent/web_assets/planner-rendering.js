@@ -804,11 +804,8 @@ function pathRestartArtifactLabel(artifact) {
   }
   const path = String(payload.path || '').trim();
   const filename = path ? path.split(/[\\/]/).pop() : '';
-  const checksum = String(payload.sha256 || '').trim();
-  const checksumLabel = checksum ? `sha256=${checksum.slice(0, 12)}` : '';
   return [
     filename || String(payload.kind || 'one_particle_state'),
-    checksumLabel,
   ].filter(Boolean).join(', ');
 }
 
@@ -855,7 +852,7 @@ function pathRestartBranchDetail(branch) {
 
 function pathRestartApprovalGate(pathRestart) {
   const approval = pathRestart && pathRestart.approval;
-  if (!approval || approval.status !== 'approval_required' || !approval.approval_token) {
+  if (!approval || approval.status !== 'approval_required') {
     return null;
   }
   const items = Array.isArray(approval.items) ? approval.items : [];
@@ -874,7 +871,6 @@ function pathRestartApprovalGate(pathRestart) {
       ? 'The endpoint has only one-sided scan history. The local window can be recomputed from left to right and right to left without changing its target methods.'
       : 'The flagged local window can be retried without changing its target methods by propagating compatible densities from both directions.',
     hint: 'The transferred state is the converged SCF-reference AO 1RDM, not a correlated wavefunction. Each interior task uses the 1RDM produced by the preceding task in that branch, and both directions must agree before any result is replaced.',
-    approval_token: approval.approval_token,
     case_ids: Array.isArray(approval.case_ids) ? approval.case_ids : [],
     items: items.map((item) => {
       const variables = Object.entries(item.variables || {})
@@ -902,7 +898,7 @@ function pathRestartApprovalGate(pathRestart) {
 
 function mpsContinuationApprovalGate(payload) {
   const approval = payload && payload.approval;
-  if (!approval || approval.status !== 'approval_required' || !approval.approval_token) {
+  if (!approval || approval.status !== 'approval_required') {
     return null;
   }
   return {
@@ -913,7 +909,6 @@ function mpsContinuationApprovalGate(payload) {
     status: 'approval required',
     message: 'These unresolved block2 cases can be retried without changing method by reusing the nearest compatible succeeded MPS checkpoint.',
     hint: 'Compatibility covers active-orbital count, electron sector, spin, symmetry, and root count. The source Hamiltonian may differ; block2 records whether it is identical when the retry starts.',
-    approval_token: approval.approval_token,
     case_ids: Array.isArray(approval.case_ids) ? approval.case_ids : [],
     items: (Array.isArray(approval.items) ? approval.items : []).map((item) => {
       const checks = item.compatibility && item.compatibility.checks ? item.compatibility.checks : {};

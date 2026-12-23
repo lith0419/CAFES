@@ -34,9 +34,9 @@ from .correlation.strong import (
     state_target_configuration,
 )
 from .correlation.molecular import follow_internal_scf_instability, recover_scf_with_second_order
-from .model_hamiltonian.solver import generate_model_hamiltonian_input_script, run_model_hamiltonian_solver
+from .model_hamiltonian.solver import generate_model_hamiltonian_input_script, normalize_solver_name, run_model_hamiltonian_solver
 from ..contracts import DEFAULT_ANALYSIS, InitialStateSpec, TaskReport, TaskSpec, task_spec_from_dict, task_spec_to_dict
-from .one_particle_state import capture_reference_1rdm, projected_initial_density
+from .one_particle_state import capture_reference_1rdm, molecular_reference_label, projected_initial_density
 from .periodic.solver import run_periodic_task
 from .result_artifacts import (
     _model_energy_levels_table as _model_energy_levels_table,
@@ -97,12 +97,6 @@ def _density_fitting_metadata(task_spec: TaskSpec, mf: Any = None, cas_result: A
         'resolved_auxbasis': getattr(reference_df, 'auxbasis', None),
         'casscf_implementation': cas_df.get('implementation') if task_spec.method.name == 'casscf' else None,
     }
-
-
-def _molecular_reference_label(task_spec: TaskSpec) -> str:
-    if task_spec.method.name in ('casci', 'casscf'):
-        return 'uhf'
-    return 'rhf' if task_spec.method.restricted else 'uhf'
 
 
 def _cas_reference_label(task_spec: TaskSpec) -> str:
@@ -216,6 +210,7 @@ def generate_input_script(task_spec: TaskSpec) -> str:
         return generate_model_hamiltonian_input_script(
             task_spec.model_hamiltonian.spec,
             solver_name=task_spec.solver.name,
+            restricted=task_spec.method.restricted,
             outputs=_normalized_outputs(task_spec),
             solver_options=task_spec.solver.options,
             runtime=task_spec.runtime,
@@ -357,6 +352,7 @@ def _run_pyscf_task(
         return run_model_hamiltonian_solver(
             task_spec.model_hamiltonian.spec,
             solver_name=task_spec.solver.name,
+            restricted=task_spec.method.restricted,
             outputs=_normalized_outputs(task_spec),
             deferred_modules=deferred_modules,
             solver_options=task_spec.solver.options,
@@ -433,6 +429,7 @@ def _run_pyscf_task(
         energy = post_hf.e_tot
     elif task_spec.method.name in ('ccsd', 'ccsd_t'):
         post_hf = cc.CCSD(mf) if task_spec.method.restricted else cc.UCCSD(mf)
+        post_hf.max_cycle = task_spec.runtime.max_cycle
         single_electron_limit = _apply_single_electron_exact_limit(
             mol,
             post_hf,
@@ -453,6 +450,8 @@ def _run_pyscf_task(
             correlation_energy = energy - reference_energy
     elif task_spec.method.name == 'fci':
         post_hf = fci.FCI(mol, mf.mo_coeff)
+        # The shared default is an SCF limit. It may only extend the FCI solver's own limit.
+        post_hf.max_cycle = max(post_hf.max_cycle, task_spec.runtime.max_cycle)
         default_nroots = 2 if 'excited_states' in outputs else 1
         requested_nroots, _state_weights = state_target_configuration(
             task_spec.solver.options,
@@ -478,6 +477,7 @@ def _run_pyscf_task(
         )
         energy = state_energies[0]
         state_results = {
+            'fci_solver_settings': {'max_cycle': int(post_hf.max_cycle), 'conv_tol': float(post_hf.conv_tol)},
             'state_energies': state_energies,
             'excitation_energies': [
                 float(value - state_energies[0]) for value in state_energies
@@ -493,7 +493,7 @@ def _run_pyscf_task(
         }
         correlation_energy = energy - reference_energy
     elif task_spec.method.name in ('casci', 'casscf'):
-        initial_reference_label = _molecular_reference_label(task_spec)
+        initial_reference_label = molecular_reference_label(task_spec)
         reference_label = _cas_reference_label(task_spec)
         solver_options = dict(task_spec.solver.options or {})
         if 'excited_states' in outputs and 'nroots' not in solver_options:
@@ -533,9 +533,9 @@ def _run_pyscf_task(
         result['solver'] = str(task_spec.solver.name or 'fci').strip().lower().replace('-', '_')
     result['density_fitting'] = _density_fitting_metadata(task_spec, mf, cas_result)
     result['scf_algorithm'] = task_spec.runtime.scf_algorithm
-    result['reference'] = _molecular_reference_label(task_spec)
+    result['reference'] = molecular_reference_label(task_spec)
     if task_spec.method.name in ('casci', 'casscf'):
-        result['initial_reference'] = _molecular_reference_label(task_spec)
+        result['initial_reference'] = result['reference']
         result['cas_reference'] = _cas_reference_label(task_spec)
         result['cas_spin_adapted'] = bool(task_spec.method.restricted)
     result['reference_energy'] = float(reference_energy)
@@ -792,12 +792,9 @@ def _unconverged_execution_error(task_spec: TaskSpec, results: Dict[str, Any]) -
     ):
         return _spin_state_mismatch_error(spin_state)
 
-    solver_name = str(task_spec.solver.name or '').strip().lower().replace('-', '_')
-    if solver_name in ('block2', 'dmrg'):
-        solver_name = 'block2_dmrg'
     cas_result = results.get('cas_result')
-    if isinstance(cas_result, dict) and cas_result.get('solver'):
-        solver_name = str(cas_result['solver']).strip().lower().replace('-', '_')
+    cas_solver = cas_result.get('solver') if isinstance(cas_result, dict) else None
+    solver_name = normalize_solver_name(cas_solver or task_spec.solver.name)
     if solver_name == 'block2_dmrg':
         details = {'solver': solver_name, 'converged': False}
         details.update(_dmrg_convergence_details(results))
@@ -817,7 +814,7 @@ def _unconverged_execution_error(task_spec: TaskSpec, results: Dict[str, Any]) -
             details={'solver': method_name, 'converged': False},
         )
     if task_spec.task_type == 'model_hamiltonian' or method_name in ('mp2', 'ccsd', 'ccsd_t', 'fci'):
-        solver_label = solver_name or method_name or 'correlated solver'
+        solver_label = solver_name if task_spec.task_type == 'model_hamiltonian' else method_name
         return _make_error(
             'execution',
             'solver_unconverged',
@@ -917,11 +914,7 @@ def runner(state: Dict[str, Any]) -> Dict[str, Any]:
                 md_failure, description='Failed MD frame and last observed SCF iteration',
             )
             state['raw_scf_output'] = preview_text(exc.raw_scf_output)
-        solver_name = str(task_spec.solver.name or '').strip().lower().replace('-', '_')
-        if md_failure is not None:
-            solver_name = 'rks'
-        if solver_name in ('block2', 'dmrg'):
-            solver_name = 'block2_dmrg'
+        solver_name = 'rks' if md_failure is not None else normalize_solver_name(task_spec.solver.name)
         recovery = None
         if solver_name == 'block2_dmrg':
             from ..providers.block2 import classify_block2_exception
@@ -1130,6 +1123,27 @@ def _sc_nevpt2_summary(results: Dict[str, Any]) -> str:
     )
 
 
+def _reference_observables(results: Dict[str, Any]) -> List[str]:
+    """Keep the density and spin channel visible alongside a correlated energy."""
+    pieces = []
+    frontier = results.get('frontier_orbitals') or {}
+    channels = frontier.get('spin_channels') or {}
+    if 'alpha' in channels:
+        for spin, edges in channels.items():
+            if edges.get('gap') is None:
+                pieces.append(f'{spin} SCF gap unavailable')
+            else:
+                pieces.append(f'{spin} SCF ' + t('summary_homo_lumo_gap', **edges))
+    elif results.get('homo') is not None and results.get('lumo') is not None:
+        prefix = 'SCF ' if channels else ''
+        pieces.append(prefix + t('summary_homo_lumo_gap', homo=results['homo'], lumo=results['lumo'], gap=results['gap']))
+    if results.get('dipole') is not None:
+        dipole = ', '.join('{0:.6f}'.format(value) for value in results['dipole'])
+        prefix = 'SCF reference ' if results.get('dipole_source') == 'scf_reference_1rdm' else ''
+        pieces.append(prefix + t('summary_dipole', value=dipole))
+    return pieces
+
+
 def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
     state = copy.deepcopy(state)
     status = state.get('execution_status')
@@ -1231,6 +1245,7 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
             cas_result = results.get('cas_result') if isinstance(results.get('cas_result'), dict) else {}
             solver_label = (
                 cas_result.get('solver')
+                or (latest_error.get('details') or {}).get('solver')
                 or results.get('solver')
                 or results.get('method')
                 or 'solver'
@@ -1243,11 +1258,7 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
         correction_summary = _sc_nevpt2_summary(results)
         if correction_summary:
             pieces.append(correction_summary)
-        if results.get('homo') is not None and results.get('lumo') is not None:
-            pieces.append(t('summary_homo_lumo_gap', homo=results['homo'], lumo=results['lumo'], gap=results['gap']))
-        if results.get('dipole') is not None:
-            dipole = ', '.join('{0:.6f}'.format(value) for value in results['dipole'])
-            pieces.append(t('summary_dipole', value=dipole))
+        pieces.extend(_reference_observables(results))
         recovery = (latest_error.get('details') or {}).get('recovery_recommendation')
         if not isinstance(recovery, dict):
             recovery = results.get('recovery_recommendation')
@@ -1470,7 +1481,7 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
                 reference_note,
             ))
     elif results.get('converged') is not None:
-        pieces.append(t('summary_scf_converged', value=yes_no(results['converged'])))
+        pieces.append(t('summary_scf_converged', value=yes_no(results.get('reference_converged', results['converged']))))
     if results.get('energy') is not None:
         pieces.append(t('summary_total_energy', value=results['energy']))
     if results.get('reference_energy') is not None:
@@ -1517,11 +1528,7 @@ def result_analyst(state: Dict[str, Any]) -> Dict[str, Any]:
         scf_stability = diagnostics.get('scf_stability')
     if isinstance(scf_stability, dict) and scf_stability.get('stable') is not None:
         pieces.append('scf_stability={0}'.format('stable' if scf_stability.get('stable') else 'unstable'))
-    if results.get('homo') is not None and results.get('lumo') is not None:
-        pieces.append(t('summary_homo_lumo_gap', homo=results['homo'], lumo=results['lumo'], gap=results['gap']))
-    if results.get('dipole') is not None:
-        dipole = ', '.join('{0:.6f}'.format(value) for value in results['dipole'])
-        pieces.append(t('summary_dipole', value=dipole))
+    pieces.extend(_reference_observables(results))
     state['analysis_summary'] = join_items(pieces) if pieces else t('summary_success_default')
     append_message(state, role='assistant', kind='summary', content=state['analysis_summary'], metadata={
         'structured_results': copy.deepcopy(results),
@@ -1582,9 +1589,7 @@ def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
                 source_artifact=copy.deepcopy(density_artifact),
             )
 
-    solver_name = str(task_spec.solver.name or '').strip().lower().replace('-', '_')
-    if solver_name in ('block2', 'dmrg'):
-        solver_name = 'block2_dmrg'
+    solver_name = normalize_solver_name(task_spec.solver.name)
     if (
         not reference_unconverged
         and solver_name == 'block2_dmrg'
@@ -1627,11 +1632,15 @@ def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
     if (
         is_convergence_issue
         and not reference_unconverged
+        # Standard molecular MP2 has no post-SCF iteration budget to increase.
+        and not (task_spec.task_type == 'molecular' and task_spec.method.name == 'mp2')
         and solver_name not in ('block2_dmrg', 'dmet', 'hf_dmft', 'gw_dmft')
         and (task_spec.task_type == 'molecular' or task_spec.method.name in ('hf', 'dft'))
     ):
         original_max_cycle = task_spec.runtime.max_cycle
-        task_spec.runtime.max_cycle *= 2
+        # FCI may already have used a larger limit than the requested one.
+        used = (results.get('fci_solver_settings') or {}).get('max_cycle', 0)
+        task_spec.runtime.max_cycle = 2 * max(original_max_cycle, used)
         if task_spec.runtime.max_cycle != original_max_cycle:
             should_retry = True
 

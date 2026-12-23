@@ -31,7 +31,7 @@ top-level fields while allowing additive fields.
   not replace scientific status in `TaskReport`.
 - `BatchTask`, `BatchHandle`, and `BatchExecutionResult` describe independent
   task submission and collection.
-- execution receipts preserve fingerprints and scheduler handles for resume.
+- execution receipts preserve task IDs and scheduler handles for resume.
 - remote RPC envelopes, benchmark reports, and installation/remote
   verification reports also carry versioned schemas.
 - `HamiltonianDatasetSpec`, `HamiltonianSample`, rejection, and dataset
@@ -247,7 +247,7 @@ Task/Study normalization rejects lossy orbital indices, malformed adaptive
 options, and invalid provider scalar/container values. The DF shorthand aliases
 remain supported by the shared parser. String false normalizes to boolean false.
 Sparse block2 adaptive options and orbital-only restart provenance survive
-normalization without changing the saved request fingerprint on a second pass.
+normalization without changing the saved request on a second pass.
 
 Finite-model reference calculations and generated scripts receive RuntimeSpec.
 Without overrides they use max_cycle=50 and the upstream PySCF energy tolerance;

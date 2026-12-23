@@ -3,20 +3,20 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 from pathlib import Path
 from typing import Any, Mapping
 
 from ...backend.artifacts import write_json_artifact
 from ...contracts import task_spec_to_dict
+from ...serialization import canonical_json, same_json
 from ...embedding.artifacts import read_embedding_hdf5
 from ...embedding.contracts import approve_correlated_subspace_audit
 from ...embedding.preparation import prepare_embedding_artifacts
 from ...embedding.transforms import transform_density_to_local
 from .availability import libdmet2_availability
 from .contracts import validate_periodic_dmet_request
-from .fragments import fragment_partition_sha256, normalize_periodic_fragments, strict_orbital_indices
+from .fragments import normalize_periodic_fragments, strict_orbital_indices
 
 
 def kpoint_reference(mean_field: Any) -> Any:
@@ -29,31 +29,24 @@ def kpoint_reference(mean_field: Any) -> Any:
     return mean_field
 
 
-def reference_fingerprint(task_spec: Any) -> str:
+def _reference_request(task_spec: Any) -> dict:
+    """The inputs that define the reference and its localized basis."""
     payload = task_spec_to_dict(task_spec)
     identity = {key: payload[key] for key in ('system', 'method', 'periodic')}
     identity['localization'] = {
         key: payload['embedding'][key]
         for key in ('localization_method', 'minimal_basis', 'include_pao')
     }
-    return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    # Provenance must compare equal after it is read back from a file.
+    return json.loads(canonical_json(identity))
 
 
-def _sha256(path: Any) -> str:
-    digest = hashlib.sha256()
-    with Path(path).open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _checked_path(reference: Mapping[str, Any], kind: str) -> Path:
+def _artifact_path(reference: Mapping[str, Any], kind: str) -> Path:
     if not isinstance(reference, Mapping) or reference.get('kind') != kind:
         raise ValueError('libDMET2 requires a registered {0} artifact'.format(kind))
     path = Path(str(reference.get('path') or '')).expanduser()
-    checksum = str(reference.get('sha256') or '')
-    if not path.is_file() or not checksum or _sha256(path) != checksum:
-        raise ValueError('libDMET2 {0} artifact is missing or its SHA-256 does not match'.format(kind))
+    if not path.is_file():
+        raise ValueError('libDMET2 {0} artifact is missing: {1}'.format(kind, path))
     return path
 
 
@@ -109,13 +102,11 @@ def prepare_periodic_dmet_subspace_artifacts(state: dict, task_spec: Any, contex
     if not np.isclose(occupations.sum(), mean_field.cell.nelectron, atol=1e-6, rtol=0):
         raise ValueError('IAO/PAO preparation did not preserve the cell electron count')
     labels = [str(label) for label in mean_field.cell.ao_labels()]
-    availability = libdmet2_availability()
     provenance = {
         'schema': 'pyscf-agent.libdmet2-preparation.v1',
-        'reference_fingerprint': reference_fingerprint(task_spec),
-        'provider_source_sha256': availability.get('source_sha256'),
+        'reference_request': _reference_request(task_spec),
+        'provider_version': libdmet2_availability().get('version'),
         'orbital_partition': partition,
-        'fragment_partition_sha256': fragment_partition_sha256(fragments),
         'fragment_policy': 'disjoint_complete_unit_cell',
         'kpoints': np.asarray(mean_field.kpts).tolist(),
         'eri_source': 'periodic_ao_density_fitting_rebuilt_from_verified_reference',
@@ -141,14 +132,11 @@ def prepare_periodic_dmet_subspace_artifacts(state: dict, task_spec: Any, contex
         ('localized_subspace_artifact', 'localized_subspace'),
         ('localized_hamiltonian_artifact', 'localized_hamiltonian'),
     ):
-        reference = patch[field]
-        reference['sha256'] = _sha256(reference['path'])
-        prepared['audit']['artifacts'][kind] = copy.deepcopy(reference)
+        prepared['audit']['artifacts'][kind] = copy.deepcopy(patch[field])
     prepared['audit']['provenance'] = provenance
     prepared['audit']['fragment_partition'] = {
         'policy': 'disjoint_complete_unit_cell',
         'fragment_count': len(fragments),
-        'sha256': provenance['fragment_partition_sha256'],
         'fragments': [{
             **fragment,
             'valence_orbital_indices': [i for i in fragment['orbital_indices'] if i in partition['valence']],
@@ -157,7 +145,6 @@ def prepare_periodic_dmet_subspace_artifacts(state: dict, task_spec: Any, contex
         } for fragment in fragments],
     }
     audit_ref = write_json_artifact(state, 'correlated_subspace_audit', 'correlated-subspace-audit.json', prepared['audit'])
-    audit_ref['sha256'] = _sha256(audit_ref['path'])
     patch['audit_artifact'] = audit_ref
     prepared['task_spec_patch']['solver'] = {'name': 'dmet', 'options': validated['options']}
     prepared['localized_orbital_count'] = coefficients.shape[-1]
@@ -171,25 +158,21 @@ def load_approved_periodic_dmet_subspace(state: dict, task_spec: Any, context: M
     if not task_spec.embedding.approved:
         raise ValueError('The libDMET2 correlated subspace must be approved before execution')
     mean_field = kpoint_reference(context['mean_field'])
-    audit_path = _checked_path(task_spec.embedding.audit_artifact, 'correlated_subspace_audit')
+    audit_path = _artifact_path(task_spec.embedding.audit_artifact, 'correlated_subspace_audit')
     audit = json.loads(audit_path.read_text(encoding='utf-8'))
     provenance = audit.get('provenance') or {}
-    if audit.get('provider') != 'libdmet2' or provenance.get('reference_fingerprint') != reference_fingerprint(task_spec):
+    # Audits made before 0.3.1 lack the request; the HF matrices are compared below.
+    if audit.get('provider') != 'libdmet2' or not same_json(
+        provenance.get('reference_request', _reference_request(task_spec)), _reference_request(task_spec),
+    ):
         raise ValueError('The approved libDMET2 subspace belongs to a different reference or localization request')
-    current_identity = libdmet2_availability().get('source_sha256')
-    if not current_identity or provenance.get('provider_source_sha256') != current_identity:
-        raise ValueError('libDMET2 source identity changed since subspace preparation')
     loaded = {}
     for field, kind in (
         ('reference_artifact', 'embedding_reference'),
         ('localized_subspace_artifact', 'localized_subspace'),
         ('localized_hamiltonian_artifact', 'localized_hamiltonian'),
     ):
-        reference = getattr(task_spec.embedding, field)
-        recorded = (audit.get('artifacts') or {}).get(kind) or {}
-        if not reference.get('sha256') or reference['sha256'] != recorded.get('sha256'):
-            raise ValueError('The supplied {0} is not the audited artifact'.format(kind))
-        loaded[kind] = read_embedding_hdf5(_checked_path(reference, kind))
+        loaded[kind] = read_embedding_hdf5(_artifact_path(getattr(task_spec.embedding, field), kind))
         if loaded[kind]['metadata'].get('provenance') != provenance:
             raise ValueError('Embedding artifacts have inconsistent libDMET2 provenance')
     reference = loaded['embedding_reference']['datasets']
@@ -204,16 +187,11 @@ def load_approved_periodic_dmet_subspace(state: dict, task_spec: Any, context: M
     fragments = _fragments(task_spec, coefficients.shape[-1], provenance['orbital_partition'])
     if fragments != [{key: f[key] for key in ('fragment_id', 'label', 'orbital_indices')} for f in audit['fragments']]:
         raise ValueError('The libDMET2 fragments changed after subspace preparation')
-    if provenance.get('fragment_partition_sha256') not in (None, fragment_partition_sha256(fragments)):
-        raise ValueError('The approved libDMET2 fragment partition fingerprint does not match')
-    if len(fragments) > 1 and not provenance.get('fragment_partition_sha256'):
-        raise ValueError('Multiple libDMET2 fragments require an explicit audited partition fingerprint')
     if audit.get('orbital_indices') != list(range(coefficients.shape[-1])):
         raise ValueError('The audited localized space is incomplete')
     if not (audit.get('approval') or {}).get('approved'):
         audit = approve_correlated_subspace_audit(audit, approved_by='user', note='Approved through the calculation review workflow.')
         ref = write_json_artifact(state, 'correlated_subspace_audit', 'correlated-subspace-audit-approved.json', audit)
-        ref['sha256'] = _sha256(ref['path'])
         task_spec.embedding.audit_artifact = ref
     return {
         'mean_field': mean_field, 'coefficients': coefficients, 'fragments': fragments,

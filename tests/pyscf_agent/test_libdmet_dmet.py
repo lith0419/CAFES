@@ -258,48 +258,23 @@ class LibDmetContractTests(unittest.TestCase):
         self.assertAlmostEqual(matrix[0, 0, 2], 0.0)
         self.assertAlmostEqual(matrix[1, 1, 3], 0.0)
 
-    def test_auto_fragments_preserve_builder_primitive_cells(self):
-        errors, configuration = validate_dmet_model_request(_multi_site_cell_spec(3))
+    def test_primitive_cell_partitions_respect_basis_and_cell_shape(self):
+        for spec, options, sites in (
+            (_multi_site_cell_spec(3), {}, [[0, 2, 4], [1, 3, 5]]),
+            (_multi_site_cell_spec(2, lx=4), {'impurity_shape': [2, 1]}, [[0, 4, 1, 5], [2, 6, 3, 7]]),
+        ):
+            with self.subTest(options=options):
+                errors, config = validate_dmet_model_request(spec, options)
+                self.assertEqual(errors, [])
+                self.assertEqual(config['fragment_site_counts'], [len(ids) for ids in sites])
+                self.assertEqual([f['site_ids'] for f in config['fragments']], sites)
+                if not options:
+                    self.assertEqual(config['primitive_cell_basis_size'], 3)
+                    self.assertTrue(all(f['metadata']['selection'] == 'primitive_cell_shape'
+                                        for f in config['fragments']))
 
-        self.assertEqual(errors, [])
-        self.assertEqual(configuration['primitive_cell_basis_size'], 3)
-        self.assertEqual(configuration['fragment_site_counts'], [3, 3])
-        self.assertEqual(
-            [fragment['site_ids'] for fragment in configuration['fragments']],
-            [[0, 2, 4], [1, 3, 5]],
-        )
-        self.assertTrue(all(
-            fragment['metadata']['selection'] == 'primitive_cell_shape'
-            for fragment in configuration['fragments']
-        ))
-
-    def test_native_lattice_default_does_not_infer_fragment_size_from_parity(self):
-        errors, configuration = validate_dmet_model_request(_ring_spec())
-
-        self.assertEqual(errors, [])
-        self.assertEqual(configuration['impurity_shape'], [1])
-        self.assertEqual(configuration['fragment_site_counts'], [1])
-
-    def test_cell_shape_groups_complete_multi_site_cells(self):
-        errors, configuration = validate_dmet_model_request(
-            _multi_site_cell_spec(2, lx=4),
-            {'impurity_shape': [2, 1]},
-        )
-
-        self.assertEqual(errors, [])
-        self.assertEqual(configuration['fragment_site_counts'], [4, 4])
-        self.assertEqual(
-            [fragment['site_ids'] for fragment in configuration['fragments']],
-            [[0, 4, 1, 5], [2, 6, 3, 7]],
-        )
-
-    def test_site_count_is_rejected_for_multi_site_primitive_cells(self):
-        errors, configuration = validate_dmet_model_request(
-            _multi_site_cell_spec(2),
-            {'impurity_size': 2},
-        )
-
-        self.assertIsNone(configuration)
+        errors, config = validate_dmet_model_request(_multi_site_cell_spec(2), {'impurity_size': 2})
+        self.assertIsNone(config)
         self.assertTrue(any('ambiguous for a multi-site primitive cell' in item for item in errors))
 
     def test_options_and_model_contract_are_normalized(self):
@@ -330,33 +305,21 @@ class LibDmetContractTests(unittest.TestCase):
 
         noninteracting = normalize_dmet_options({'interacting_bath': False})
         self.assertFalse(noninteracting['interacting_bath'])
-        with self.assertRaisesRegex(ValueError, 'supports only zero'):
-            normalize_dmet_options({'initial_correlation_potential': 'antiferromagnetic'})
-        with self.assertRaisesRegex(ValueError, 'replace correlation_potential_tolerance'):
-            normalize_dmet_options({'correlation_potential_tolerance': 1.0e-5})
 
-    def test_unknown_dmet_options_are_rejected_instead_of_using_defaults(self):
-        for key in ('density_fit_tolerence', 'conv_tol', 'max_iteratons'):
+    def test_invalid_dmet_option_names_and_values_are_not_silently_defaulted(self):
+        for key, value, reason in (
+            ('initial_correlation_potential', 'antiferromagnetic', 'supports only zero'),
+            ('correlation_potential_tolerance', 1e-5, 'replace correlation_potential_tolerance'),
+            ('nroots', 1, 'remove nroots'),
+            ('density_fit_tolerence', 1e-8, 'Unknown DMET solver option.*density_fit_tolerence'),
+            ('conv_tol', 1e-8, 'Unknown DMET solver option.*conv_tol'),
+            ('max_iteratons', 1e-8, 'Unknown DMET solver option.*max_iteratons'),
+        ):
             with self.subTest(key=key):
-                supplied = {key: 1e-8}
-                with self.assertRaisesRegex(ValueError, 'Unknown DMET solver option.*' + key):
+                supplied = {key: value}
+                with self.assertRaisesRegex(ValueError, reason):
                     normalize_dmet_options(supplied)
-                self.assertEqual(supplied, {key: 1e-8})
-
-    def test_task_validation_rejects_misspelled_dmet_option(self):
-        model_spec = _ring_spec()
-        task_spec = task_spec_from_dict({
-            'task_type': 'model_hamiltonian',
-            'solver': {'name': 'dmet', 'options': {'density_fit_tolerence': 1e-8}},
-            'model_hamiltonian': {'spec': model_spec},
-            'analysis': {'outputs': ['energy']},
-        })
-        errors = _validate_model_solver_spec(task_spec, model_spec)
-        self.assertTrue(any(
-            error['code'] == 'invalid_dmet_model_request'
-            and 'density_fit_tolerence' in error['message']
-            for error in errors
-        ), errors)
+                self.assertEqual(supplied, {key: value})
 
     def test_registered_dmet_options_preserve_explicit_values_and_round_trip(self):
         supplied = {
@@ -394,7 +357,7 @@ class LibDmetContractTests(unittest.TestCase):
                 'impurity_solver_options': {'preset': 'screening'},
             })
 
-    def test_ccsd_beta_is_optional_positive_finite_and_validated_at_task_boundary(self):
+    def test_ccsd_beta_is_optional_positive_finite(self):
         options = {'impurity_solver': 'ccsd', 'impurity_solver_options': {'beta': '1000'}}
         normalized = normalize_dmet_options(options)
         self.assertEqual(normalized['impurity_solver_options'], {'beta': 1000.0})
@@ -409,13 +372,28 @@ class LibDmetContractTests(unittest.TestCase):
             normalize_dmet_options({**options, 'impurity_solver': 'fci'})['impurity_solver_options'],
             {'beta': 1000.0},
         )
-        spec = _ring_spec()
-        task = task_spec_from_dict({
-            'task_type': 'model_hamiltonian',
-            'model_hamiltonian': {'spec': spec},
-            'solver': {'name': 'dmet', 'options': options},
-        })
-        self.assertEqual(_validate_model_solver_spec(task, spec), [])
+
+    def test_dmet_task_validation_checks_solver_and_nested_impurity_options(self):
+        for options, valid in (
+            ({'density_fit_tolerence': 1e-8}, False),
+            ({'impurity_solver': 'ccsd', 'impurity_solver_options': {'beta': '1000'}}, True),
+            ({'impurity_solver': 'block2_dmrg', 'impurity_solver_options': {'preset': 'screening'}}, True),
+        ):
+            with self.subTest(options=options):
+                spec = _ring_spec()
+                task = task_spec_from_dict({
+                    'task_type': 'model_hamiltonian',
+                    'solver': {'name': 'dmet', 'options': options},
+                    'model_hamiltonian': {'spec': spec},
+                    'analysis': {'outputs': ['energy']},
+                })
+                errors = _validate_model_solver_spec(task, spec)
+                if valid:
+                    self.assertEqual(errors, [])
+                else:
+                    self.assertTrue(any(error['code'] == 'invalid_dmet_model_request'
+                                        and 'density_fit_tolerence' in error['message']
+                                        for error in errors), errors)
 
     def test_ccsd_beta_does_not_change_fci_or_dmrg_policy(self):
         from pyscf_agent.providers.libdmet.dmet import (
@@ -428,52 +406,24 @@ class LibDmetContractTests(unittest.TestCase):
             self.assertEqual(_lattice_scf_beta(options), math.inf)
             self.assertEqual(_density_fit_beta(options), 1000.0)
             self.assertEqual(_ccsd_smearing_metadata(options), {})
-        for requested in ({}, {'beta': 250}):
-            options = normalize_dmet_options({'impurity_solver': 'ccsd', 'impurity_solver_options': requested})
-            expected = requested.get('beta', 1000.0)
-            self.assertEqual(_lattice_scf_beta(options), expected)
-            self.assertEqual(_density_fit_beta(options), expected)
-            self.assertEqual(normalize_dmet_options(options), options)
-
-    def test_ccsd_smearing_can_be_disabled_without_nonfinite_input(self):
-        from pyscf_agent.providers.libdmet.dmet import (
-            _lattice_scf_beta, _density_fit_beta, _ccsd_smearing_metadata,
-        )
-        options = normalize_dmet_options({
-            'impurity_solver': 'ccsd',
-            'impurity_solver_options': {'smearing': False},
-        })
-        self.assertEqual(normalize_dmet_options(options), options)
-        self.assertEqual(_lattice_scf_beta(options), math.inf)
-        self.assertEqual(_density_fit_beta(options), math.inf)
-        metadata = _ccsd_smearing_metadata(options)['smearing']
-        self.assertEqual(metadata['method'], 'none')
-        self.assertEqual(metadata['sigma'], 0.0)
-        for key in ('beta', 'lattice_scf_beta', 'density_fit_beta', 'impurity_scf_beta'):
-            self.assertIsNone(metadata[key])
+        for requested, expected in (({}, 1000.0), ({'beta': 250}, 250), ({'smearing': False}, math.inf)):
+            with self.subTest(impurity_solver_options=requested):
+                options = normalize_dmet_options({'impurity_solver': 'ccsd', 'impurity_solver_options': requested})
+                self.assertEqual(_lattice_scf_beta(options), expected)
+                self.assertEqual(_density_fit_beta(options), expected)
+                self.assertEqual(normalize_dmet_options(options), options)
+                if requested.get('smearing') is False:
+                    metadata = _ccsd_smearing_metadata(options)['smearing']
+                    self.assertEqual(metadata['method'], 'none')
+                    self.assertEqual(metadata['sigma'], 0.0)
+                    for key in ('beta', 'lattice_scf_beta', 'density_fit_beta', 'impurity_scf_beta'):
+                        self.assertIsNone(metadata[key])
         for invalid in (None, [], 'maybe', 0):
             with self.subTest(value=invalid), self.assertRaisesRegex(ValueError, 'smearing'):
                 normalize_dmet_options({
                     'impurity_solver': 'ccsd',
                     'impurity_solver_options': {'smearing': invalid},
                 })
-
-    def test_task_validation_accepts_block2_as_nested_dmet_impurity_solver(self):
-        model_spec = _ring_spec()
-        task_spec = task_spec_from_dict({
-            'task_type': 'model_hamiltonian',
-            'solver': {
-                'name': 'dmet',
-                'options': {
-                    'impurity_solver': 'block2_dmrg',
-                    'impurity_solver_options': {'preset': 'screening'},
-                },
-            },
-            'model_hamiltonian': {'spec': model_spec},
-            'analysis': {'outputs': ['energy']},
-        })
-
-        self.assertEqual(_validate_model_solver_spec(task_spec, model_spec), [])
 
     def test_block2_impurity_bridge_preserves_libdmet_rdm_conventions(self):
         captured = []
@@ -810,115 +760,53 @@ class LibDmetContractTests(unittest.TestCase):
             for item in invalid_errors
         ))
 
-    def test_af_density_seed_is_staggered_without_changing_particle_counts(self):
-        errors, configuration = validate_dmet_model_request(
-            _ring_spec(),
-            {
-                'impurity_shape': [2],
-                'reference': 'unrestricted',
-                'reference_density_guess': 'af',
-            },
-        )
-
-        self.assertEqual(errors, [])
-        density, metadata = build_reference_density_seed(
-            _ring_spec(),
-            configuration,
-            2,
-            np=np,
-        )
-
-        self.assertEqual(metadata['strategy'], 'af')
-        self.assertEqual(metadata['scope'], 'initial_uhf_density_only')
-        self.assertAlmostEqual(metadata['applied_bias'], 0.05)
-        self.assertTrue(np.allclose(np.diag(density[0]), [0.55, 0.45]))
-        self.assertTrue(np.allclose(np.diag(density[1]), [0.45, 0.55]))
-        self.assertAlmostEqual(float(np.trace(density[0])), 1.0)
-        self.assertAlmostEqual(float(np.trace(density[1])), 1.0)
-
-    def test_fm_density_seed_uses_the_fixed_nonzero_spin_sector(self):
-        spec = _ring_spec()
-        spec['nelec'] = [4, 2]
-        errors, configuration = validate_dmet_model_request(
-            spec,
-            {
-                'impurity_shape': [2],
-                'reference': 'unrestricted',
-                'reference_density_guess': 'fm',
-            },
-        )
-
-        self.assertEqual(errors, [])
-        density, metadata = build_reference_density_seed(
-            spec,
-            configuration,
-            2,
-            np=np,
-        )
-
-        self.assertEqual(metadata['strategy'], 'fm')
-        self.assertEqual(metadata['bias_kind'], 'fixed_spin_sector')
-        self.assertTrue(np.allclose(np.diag(density[0]), [2.0 / 3.0] * 2))
-        self.assertTrue(np.allclose(np.diag(density[1]), [1.0 / 3.0] * 2))
-
-    def test_cdw_density_seed_is_a_staggered_charge_bias_in_both_spins(self):
-        for reference in ('unrestricted', 'restricted'):
-            with self.subTest(reference=reference):
-                errors, configuration = validate_dmet_model_request(
-                    _ring_spec(),
-                    {
-                        'impurity_shape': [2],
-                        'reference': reference,
-                        'reference_density_guess': 'cdw',
-                    },
-                )
-
+    def test_density_seeds_preserve_particle_counts_and_distinguish_spin_and_charge(self):
+        for strategy, reference in (
+            ('af', 'unrestricted'), ('fm', 'unrestricted'),
+            ('cdw', 'unrestricted'), ('cdw', 'restricted'),
+        ):
+            with self.subTest(strategy=strategy, reference=reference):
+                spec = _ring_spec()
+                if strategy == 'fm':
+                    spec['nelec'] = [4, 2]
+                errors, config = validate_dmet_model_request(spec, {
+                    'impurity_shape': [2], 'reference': reference, 'reference_density_guess': strategy,
+                })
                 self.assertEqual(errors, [])
-                density, metadata = build_reference_density_seed(
-                    _ring_spec(),
-                    configuration,
-                    2,
-                    np=np,
-                )
-
-                self.assertEqual(metadata['strategy'], 'cdw')
-                self.assertEqual(metadata['bias_kind'], 'staggered_charge_density')
+                density, metadata = build_reference_density_seed(spec, config, 2, np=np)
+                self.assertEqual(metadata['strategy'], strategy)
+                if strategy == 'fm':
+                    self.assertEqual(metadata['bias_kind'], 'fixed_spin_sector')
+                    np.testing.assert_allclose(np.diag(density[0]), [2 / 3] * 2)
+                    np.testing.assert_allclose(np.diag(density[1]), [1 / 3] * 2)
+                    continue
+                if strategy == 'af':
+                    self.assertEqual(metadata['scope'], 'initial_uhf_density_only')
+                else:
+                    self.assertEqual(metadata['bias_kind'], 'staggered_charge_density')
                 self.assertAlmostEqual(metadata['applied_bias'], 0.05)
                 for spin in (0, 1):
-                    self.assertTrue(np.allclose(np.diag(density[spin]), [0.55, 0.45]))
+                    expected = [0.45, 0.55] if strategy == 'af' and spin else [0.55, 0.45]
+                    np.testing.assert_allclose(np.diag(density[spin]), expected)
                     self.assertAlmostEqual(float(np.trace(density[spin])), 1.0)
 
-    def test_cdw_reference_density_requires_a_bipartite_graph(self):
+    def test_density_seeds_reject_incompatible_references_and_graphs(self):
         from pyscf_agent.embedding.reference_density import validate_reference_density_guess
 
         errors = validate_reference_density_guess(
-            _ring_spec(3),
-            {'reference_density_guess': 'cdw', 'reference': 'restricted'},
+            _ring_spec(3), {'reference_density_guess': 'cdw', 'reference': 'restricted'},
         )
         self.assertTrue(any('bipartite' in item for item in errors))
-
-    def test_af_and_fm_reference_density_boundaries_are_validated(self):
-        errors, configuration = validate_dmet_model_request(
-            _ring_spec(),
-            {
-                'impurity_shape': [2],
-                'reference': 'restricted',
-                'reference_density_guess': 'af',
-            },
-        )
-        self.assertIsNone(configuration)
-        self.assertTrue(any('requires reference=unrestricted' in item for item in errors))
-
-        errors, configuration = validate_dmet_model_request(
-            _ring_spec(),
-            {
-                'impurity_shape': [2],
-                'reference': 'unrestricted',
-                'reference_density_guess': 'fm',
-            },
-        )
-        self.assertIsNone(configuration)
-        self.assertTrue(any('nonzero target spin sector' in item for item in errors))
+        for strategy, reference, reason in (
+            ('af', 'restricted', 'requires reference=unrestricted'),
+            ('fm', 'unrestricted', 'nonzero target spin sector'),
+        ):
+            with self.subTest(strategy=strategy):
+                errors, config = validate_dmet_model_request(_ring_spec(), {
+                    'impurity_shape': [2], 'reference': reference, 'reference_density_guess': strategy,
+                })
+                self.assertIsNone(config)
+                self.assertTrue(any(reason in item for item in errors), errors)
 
     def test_article_scale_square_af_seed_requires_a_two_sublattice_fragment(self):
         spec = _square_spec(4, 4)
@@ -969,10 +857,6 @@ class LibDmetContractTests(unittest.TestCase):
         self.assertAlmostEqual(float(np.trace(density[1])), 2.0)
         self.assertGreater(float(np.max(np.abs(density[0] - density[1]))), 0.0)
 
-    def test_dmet_rejects_nroots_even_when_set_to_one(self):
-        with self.assertRaisesRegex(ValueError, 'remove nroots'):
-            normalize_dmet_options({'nroots': 1})
-
     def test_dmet_generated_input_has_no_root_solver_option(self):
         options = normalize_dmet_options({
             'impurity_solver': 'fci',
@@ -987,165 +871,86 @@ class LibDmetContractTests(unittest.TestCase):
 
         self.assertNotIn("'nroots'", script)
 
-    def test_model_contract_preserves_nonregular_builder_graph(self):
-        malformed = _ring_spec()
-        malformed['bonds'] = malformed['bonds'][:-1]
-        errors, configuration = validate_dmet_model_request(malformed)
-
-        self.assertEqual(errors, [])
-        self.assertEqual(configuration['execution_mode'], 'finite_graph')
-        self.assertEqual(configuration['fragment_count'], 6)
-        self.assertEqual(
-            sorted(site_id for fragment in configuration['fragments'] for site_id in fragment['site_ids']),
-            list(range(6)),
-        )
-
-    def test_local_site_perturbation_disables_translated_representative(self):
-        uniform_errors, uniform_configuration = validate_dmet_model_request(_ring_spec())
-        self.assertEqual(uniform_errors, [])
-        self.assertEqual(uniform_configuration['execution_mode'], 'translational')
-        self.assertTrue(uniform_configuration['translation_symmetry']['eligible'])
+    def test_ring_uses_single_site_translation_only_for_uniform_graphs(self):
+        shifted = _ring_spec()
+        for site in shifted['sites']:
+            site['epsilon'] = 1.5
+        for spec in (_ring_spec(), shifted):
+            with self.subTest(epsilon=spec['sites'][0].get('epsilon')):
+                errors, config = validate_dmet_model_request(spec)
+                self.assertEqual(errors, [])
+                self.assertTrue(config['translation_symmetry']['eligible'])
+                self.assertEqual(config['execution_mode'], 'translational')
+                self.assertEqual(config['impurity_shape'], [1])
+                self.assertEqual(config['fragment_site_counts'], [1])
 
         perturbed = _ring_spec()
         perturbed['sites'][0]['U'] = 4.25
-        errors, configuration = validate_dmet_model_request(perturbed)
+        missing_bond = _ring_spec()
+        missing_bond['bonds'].pop()
+        for change, spec in (('missing bond', missing_bond), ('local U', perturbed)):
+            with self.subTest(change=change):
+                errors, config = validate_dmet_model_request(spec)
+                self.assertEqual(errors, [])
+                self.assertEqual(config['execution_mode'], 'finite_graph')
+                self.assertEqual(config['fragment_count'], 6)
+                self.assertEqual(sorted(i for f in config['fragments'] for i in f['site_ids']), list(range(6)))
+                if change == 'local U':
+                    self.assertIn('uniform_onsite_u', config['translation_symmetry']['failed_checks'])
 
-        self.assertEqual(errors, [])
-        self.assertEqual(configuration['execution_mode'], 'finite_graph')
-        self.assertIn(
-            'uniform_onsite_u',
-            configuration['translation_symmetry']['failed_checks'],
-        )
-        self.assertEqual(configuration['fragment_count'], 6)
+    def test_non_equivalent_or_unsupported_graphs_disable_translation(self):
+        multi_site = dict(_multi_site_cell_spec(3), boundary='periodic')
+        triangular = dict(_square_spec(3, 2), preset='triangular')
+        honeycomb = _periodic_honeycomb_spec()
+        honeycomb['bonds'].pop()
+        square = _square_spec(3, 2)
+        square['bonds'][0].update(source=1, target=4)
+        for name, spec, reason in (
+            ('multi-site', multi_site, None), ('triangular', triangular, None),
+            ('missing honeycomb bond', honeycomb, 'Bond environment'),
+            ('edited square', square, 'do not match|nearest-neighbor'),
+        ):
+            with self.subTest(name=name):
+                errors, config = validate_dmet_model_request(spec)
+                self.assertEqual(errors, [])
+                self.assertEqual(config['execution_mode'], 'finite_graph')
+                audit = config['translation_symmetry']
+                self.assertIn('translation_equivalent_graph', audit['failed_checks'])
+                if reason:
+                    self.assertRegex(' '.join(audit['topology_issues']), reason)
 
-    def test_non_equivalent_multi_site_or_unsupported_lattice_uses_finite_graph(self):
-        multi_site = _multi_site_cell_spec(3)
-        multi_site['boundary'] = 'periodic'
-        errors, configuration = validate_dmet_model_request(multi_site)
-
-        self.assertEqual(errors, [])
-        self.assertEqual(configuration['execution_mode'], 'finite_graph')
-        self.assertIn(
-            'translation_equivalent_graph',
-            configuration['translation_symmetry']['failed_checks'],
-        )
-
-        triangular = _square_spec(3, 2)
-        triangular['preset'] = 'triangular'
-        errors, configuration = validate_dmet_model_request(triangular)
-
-        self.assertEqual(errors, [])
-        self.assertEqual(configuration['execution_mode'], 'finite_graph')
-        self.assertIn(
-            'translation_equivalent_graph',
-            configuration['translation_symmetry']['failed_checks'],
-        )
-
-    def test_builder_honeycomb_uses_one_translated_primitive_cell(self):
-        spec = _periodic_honeycomb_spec()
-        audit = audit_builder_translation(spec)
-        errors, configuration = validate_dmet_model_request(spec)
-
-        self.assertTrue(audit['eligible'])
-        self.assertEqual(audit['representative_site_ids'], [0, 1])
-        self.assertEqual(audit['basis_bipartition'], [[0], [1]])
-        self.assertEqual(errors, [])
-        self.assertEqual(configuration['execution_mode'], 'translational')
-        self.assertEqual(configuration['translation_backend'], 'builder_primitive_cell')
-        self.assertEqual(configuration['impurity_shape'], [1, 1])
-        self.assertEqual(configuration['fragment_count'], 1)
-        self.assertEqual(configuration['fragment_site_counts'], [2])
-        self.assertEqual(configuration['fragments'][0]['site_ids'], [0, 1])
-
-    def test_builder_honeycomb_allows_basis_resolved_onsite_terms(self):
-        spec = _periodic_honeycomb_spec()
-        for site in spec['sites']:
-            if site['basis_index'] == 0:
-                site['epsilon'] = 1.0
-                site['U'] = 4.0
-            else:
-                site['epsilon'] = 2.0
-                site['U'] = 5.0
-
-        audit = audit_builder_translation(spec)
-        errors, configuration = validate_dmet_model_request(spec)
-
-        self.assertTrue(audit['eligible'])
-        self.assertEqual(errors, [])
-        self.assertTrue(configuration['translation_symmetry']['eligible'])
-        self.assertEqual(configuration['execution_mode'], 'translational')
-        self.assertEqual(configuration['translation_backend'], 'builder_primitive_cell')
-        self.assertEqual(configuration['fragment_count'], 1)
-        self.assertEqual(
-            [
-                (item['basis_index'], item['epsilon'], item['U'])
-                for item in configuration['translation_symmetry']['builder_audit']['basis_sites']
-            ],
-            [(0, 1.0, 4.0), (1, 2.0, 5.0)],
-        )
-
-    def test_builder_honeycomb_local_onsite_defect_disables_translation(self):
-        spec = _periodic_honeycomb_spec()
-        for site in spec['sites']:
+    def test_honeycomb_translation_allows_basis_terms_but_rejects_a_single_defect(self):
+        resolved = _periodic_honeycomb_spec()
+        defect = _periodic_honeycomb_spec()
+        for site in resolved['sites']:
+            site.update(epsilon=1.0 + site['basis_index'], U=4.0 + site['basis_index'])
+        for site in defect['sites']:
             site['epsilon'] = 1.0 if site['basis_index'] == 0 else 2.0
-        spec['sites'][-1]['epsilon'] = 2.25
-
-        audit = audit_builder_translation(spec)
-        errors, configuration = validate_dmet_model_request(spec)
-
-        self.assertFalse(audit['eligible'])
-        self.assertEqual(errors, [])
-        self.assertFalse(configuration['translation_symmetry']['eligible'])
-        self.assertEqual(configuration['execution_mode'], 'finite_graph')
-        self.assertIn(
-            'uniform_onsite_energy',
-            configuration['translation_symmetry']['failed_checks'],
-        )
-
-    def test_native_lattice_allows_a_uniform_onsite_energy_offset(self):
-        spec = _ring_spec()
-        for site in spec['sites']:
-            site['epsilon'] = 1.5
-
-        errors, configuration = validate_dmet_model_request(spec)
-
-        self.assertEqual(errors, [])
-        self.assertTrue(configuration['translation_symmetry']['eligible'])
-        self.assertEqual(configuration['execution_mode'], 'translational')
-
-    def test_builder_translation_audit_rejects_one_edited_honeycomb_bond(self):
-        spec = _periodic_honeycomb_spec()
-        spec['bonds'].pop()
-        errors, configuration = validate_dmet_model_request(spec)
-
-        self.assertEqual(errors, [])
-        self.assertEqual(configuration['execution_mode'], 'finite_graph')
-        self.assertIn(
-            'translation_equivalent_graph',
-            configuration['translation_symmetry']['failed_checks'],
-        )
-        self.assertTrue(any(
-            'Bond environment' in issue
-            for issue in configuration['translation_symmetry']['topology_issues']
-        ))
-
-    def test_edited_square_connectivity_disables_native_square_rebuild(self):
-        edited = _square_spec(3, 2)
-        edited['bonds'][0]['source'] = 1
-        edited['bonds'][0]['target'] = 4
-        errors, configuration = validate_dmet_model_request(edited)
-
-        self.assertEqual(errors, [])
-        self.assertEqual(configuration['execution_mode'], 'finite_graph')
-        self.assertIn(
-            'translation_equivalent_graph',
-            configuration['translation_symmetry']['failed_checks'],
-        )
-        self.assertTrue(any(
-            'do not match' in issue
-            or 'nearest-neighbor' in issue
-            for issue in configuration['translation_symmetry']['topology_issues']
-        ))
+        defect['sites'][-1]['epsilon'] = 2.25
+        for name, spec in (('uniform', _periodic_honeycomb_spec()), ('basis', resolved), ('defect', defect)):
+            with self.subTest(name=name):
+                audit = audit_builder_translation(spec)
+                errors, config = validate_dmet_model_request(spec)
+                self.assertEqual(errors, [])
+                symmetry = config['translation_symmetry']
+                self.assertEqual(audit['eligible'], name != 'defect')
+                self.assertEqual(symmetry['eligible'], name != 'defect')
+                if name == 'defect':
+                    self.assertEqual(config['execution_mode'], 'finite_graph')
+                    self.assertIn('uniform_onsite_energy', symmetry['failed_checks'])
+                    continue
+                self.assertEqual(audit['representative_site_ids'], [0, 1])
+                self.assertEqual(audit['basis_bipartition'], [[0], [1]])
+                self.assertEqual(config['execution_mode'], 'translational')
+                self.assertEqual(config['translation_backend'], 'builder_primitive_cell')
+                self.assertEqual(config['impurity_shape'], [1, 1])
+                self.assertEqual(config['fragment_count'], 1)
+                self.assertEqual(config['fragment_site_counts'], [2])
+                self.assertEqual(config['fragments'][0]['site_ids'], [0, 1])
+                if name == 'basis':
+                    sites = symmetry['builder_audit']['basis_sites']
+                    self.assertEqual([(s['basis_index'], s['epsilon'], s['U']) for s in sites],
+                                     [(0, 1.0, 4.0), (1, 2.0, 5.0)])
 
     def test_model_contract_accepts_builder_physics_and_rejects_adapter_boundaries(self):
         open_boundary = _ring_spec()
@@ -1209,62 +1014,33 @@ class LibDmetContractTests(unittest.TestCase):
         self.assertEqual(unrestricted_errors, [])
         self.assertEqual(unrestricted_configuration['reference'], 'unrestricted')
 
-    def test_explicit_fragments_use_builder_site_ids(self):
-        errors, configuration = validate_dmet_model_request(
-            _ring_spec(),
-            {
-                'fragments': [
-                    {'fragment_id': 'left', 'site_ids': [0, 1, 2]},
-                    {'fragment_id': 'right', 'site_ids': [3, 4, 5]},
-                ],
-            },
-        )
+    def test_explicit_fragments_and_impurity_size_preserve_site_partition(self):
+        fragments = [
+            {'fragment_id': 'left', 'site_ids': [0, 1, 2]},
+            {'fragment_id': 'right', 'site_ids': [3, 4, 5]},
+        ]
+        for options, sites in (
+            ({'fragments': fragments}, [[0, 1, 2], [3, 4, 5]]),
+            ({'impurity_size': 2}, [[0, 1], [2, 3], [4, 5]]),
+        ):
+            with self.subTest(options=options):
+                errors, config = validate_dmet_model_request(_ring_spec(), options)
+                self.assertEqual(errors, [])
+                self.assertEqual(config['execution_mode'], 'finite_graph')
+                self.assertEqual(config['fragment_site_counts'], [len(ids) for ids in sites])
+                self.assertEqual([f['site_ids'] for f in config['fragments']], sites)
+                self.assertEqual(config['fragments'][1]['orbital_indices'], sites[1])
 
-        self.assertEqual(errors, [])
-        self.assertEqual(configuration['execution_mode'], 'finite_graph')
-        self.assertEqual(configuration['fragment_site_counts'], [3, 3])
-        self.assertEqual(configuration['fragments'][1]['orbital_indices'], [3, 4, 5])
-
-    def test_impurity_size_builds_an_explicit_finite_graph_partition(self):
-        errors, configuration = validate_dmet_model_request(
-            _ring_spec(),
-            {'impurity_size': 2},
-        )
-
-        self.assertEqual(errors, [])
-        self.assertEqual(configuration['execution_mode'], 'finite_graph')
-        self.assertEqual(configuration['fragment_site_counts'], [2, 2, 2])
-        self.assertEqual(
-            [fragment['site_ids'] for fragment in configuration['fragments']],
-            [[0, 1], [2, 3], [4, 5]],
-        )
-
-    def test_fragment_selectors_are_mutually_exclusive(self):
-        errors, configuration = validate_dmet_model_request(
-            _ring_spec(),
-            {'impurity_size': 2, 'impurity_shape': [2]},
-        )
-
-        self.assertIsNone(configuration)
-        self.assertTrue(any('Choose one fragment selector' in item for item in errors))
-
-    def test_dmet_rejects_excited_roots(self):
-        errors, configuration = validate_dmet_model_request(
-            _ring_spec(),
-            {'nroots': 2},
-        )
-
-        self.assertIsNone(configuration)
-        self.assertTrue(any('ground-state only' in item for item in errors))
-
-    def test_finite_graph_fragments_must_partition_sites(self):
-        errors, configuration = validate_dmet_model_request(
-            _ring_spec(),
-            {'fragments': [{'fragment_id': 'partial', 'site_ids': [0, 1]}]},
-        )
-
-        self.assertIsNone(configuration)
-        self.assertTrue(any('cover every model site' in item for item in errors))
+    def test_ring_rejects_invalid_fragment_and_state_options(self):
+        for options, reason in (
+            ({'impurity_size': 2, 'impurity_shape': [2]}, 'Choose one fragment selector'),
+            ({'nroots': 2}, 'ground-state only'),
+            ({'fragments': [{'fragment_id': 'partial', 'site_ids': [0, 1]}]}, 'cover every model site'),
+        ):
+            with self.subTest(options=options):
+                errors, configuration = validate_dmet_model_request(_ring_spec(), options)
+                self.assertIsNone(configuration)
+                self.assertTrue(any(reason in item for item in errors), errors)
 
     def test_registry_links_composite_provider_to_granular_capabilities(self):
         registry = default_registry()

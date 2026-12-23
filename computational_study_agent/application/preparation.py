@@ -16,11 +16,12 @@ from ..normalization import (
     normalize_system_type,
     supported_study_modes,
 )
-from ..costing import ensure_plan_cost_estimate
+from ..costing import ensure_plan_cost_estimate, execution_resource_policy, merge_resource_policy
+from ..planner import build_study_plan
 from ..gates.runtime import validate_study_gate_runtime
 from ..module_runtime import validate_study_module_runtime
 from ..adaptive.executor import save_adaptive_preparation
-from ..schema import StudyPlan, StudySpec
+from ..schema import StudyPlan, StudySpec, study_options
 from ..provider_preflight import runs_locally, unavailable_provider_issues
 from ..validation import ValidationIssue
 from .types import StudyApplicationValidationError, StudyPlanResult
@@ -38,64 +39,7 @@ def _execution_resource_policy(
     self,
     resource_profile: Optional[str],
 ) -> Dict[str, Any]:
-    """Return scheduler limits advertised by the selected executor profile."""
-
-    if self._task_executor is None:
-        return {}
-    selected_profile = str(resource_profile or 'auto').strip() or 'auto'
-    # Keep an explicit selection even when its limits cannot be read now.
-    selection = (
-        {} if selected_profile.lower() == 'auto' else {'resource_profile': selected_profile}
-    )
-    try:
-        remote_capabilities = getattr(self._task_executor, 'remote_capabilities', None)
-        metadata = (
-            remote_capabilities()
-            if callable(remote_capabilities)
-            else self._task_executor.describe()
-        )
-    except Exception:
-        # Planning remains available when a remote capability probe is
-        # temporarily unreachable. Submission will still validate the
-        # selected profile through the executor.
-        return selection
-    if not isinstance(metadata, dict):
-        return selection
-    if not metadata.get('supports_resource_profiles'):
-        selection = {}
-    limits = metadata.get('default_resource_limits')
-    limits = copy.deepcopy(limits) if isinstance(limits, dict) else {}
-    if selected_profile.lower() != 'auto':
-        options = metadata.get('resource_profile_options')
-        for item in options if isinstance(options, list) else []:
-            if (
-                isinstance(item, dict)
-                and str(item.get('id') or '').strip() == selected_profile
-            ):
-                limits = copy.deepcopy(item)
-                break
-    try:
-        memory_limit_mb = int(limits.get('memory_mb'))
-    except (TypeError, ValueError):
-        memory_limit_mb = 0
-    if memory_limit_mb <= 0:
-        return selection
-    return {
-        'memory_limit_mb': memory_limit_mb,
-        'memory_limit_source': 'slurm_profile',
-        'resource_profile': selected_profile,
-    }
-
-
-def _merge_resource_policy(policy: Dict[str, Any], envelope: Dict[str, Any]) -> Dict[str, Any]:
-    merged = {**copy.deepcopy(policy), **envelope}
-    if ('resource_profile' in envelope and 'memory_limit_mb' not in envelope
-            and policy.get('memory_limit_source') == 'slurm_profile'
-            and policy.get('resource_profile') != envelope['resource_profile']):
-        # These limits belong to the previously selected profile.
-        merged.pop('memory_limit_mb', None)
-        merged.pop('memory_limit_source', None)
-    return merged
+    return execution_resource_policy(self._task_executor, resource_profile)
 
 
 def _bind_spec_resources(
@@ -104,14 +48,8 @@ def _bind_spec_resources(
     resource_profile: Optional[str],
 ) -> StudySpec:
     bound = copy.deepcopy(spec)
-    selected_profile = str(resource_profile or 'auto').strip() or 'auto'
-    if (
-        bound.resource_policy.get('memory_limit_source') == 'slurm_profile'
-        and bound.resource_policy.get('memory_limit_mb')
-        and bound.resource_policy.get('resource_profile') == selected_profile
-    ):
-        return bound
-    bound.resource_policy = _merge_resource_policy(
+    resource_profile = resource_profile or bound.resource_policy.get('resource_profile')
+    bound.resource_policy = merge_resource_policy(
         bound.resource_policy, self._execution_resource_policy(resource_profile),
     )
     return bound
@@ -122,11 +60,20 @@ def _bind_plan_resources(
     plan: StudyPlan,
     resource_profile: Optional[str],
 ) -> StudyPlan:
+    resource_profile = resource_profile or plan.resource_policy.get('resource_profile')
     envelope = self._execution_resource_policy(resource_profile)
     if envelope:
-        plan.resource_policy = _merge_resource_policy(plan.resource_policy, envelope)
+        plan.resource_policy = merge_resource_policy(plan.resource_policy, envelope)
     ensure_plan_cost_estimate(plan)
     return plan
+
+
+def bind_continuation_resources(self, payload: Dict[str, Any], resource_profile: Optional[str]) -> None:
+    """Refresh the profile and envelope before checking a continuation token."""
+    plan = StudyPlan.from_dict(payload)
+    profile = resource_profile or plan.resource_policy.get('resource_profile')
+    bound = self._bind_plan_resources(plan, profile)
+    payload.update(resource_policy=bound.resource_policy, cost_estimate=bound.cost_estimate)
 
 
 def validate_spec(self, spec: Any) -> Tuple[StudySpec, List[ValidationIssue]]:
@@ -166,7 +113,10 @@ def prepare_plan(
     self._raise_for_issues('study_spec', spec_issues)
     study_spec = self._bind_spec_resources(study_spec, resource_profile)
     plan = _build_reviewable(self._plan_builder, study_spec)
-    ensure_plan_cost_estimate(plan)
+    # The default builder has just costed these cases with the bound policy.
+    # Custom builders can return an uncosted or previously saved plan.
+    if self._plan_builder is not build_study_plan:
+        ensure_plan_cost_estimate(plan)
     plan_issues = list(self._plan_validator(plan))
     self._raise_for_issues('study_plan', plan_issues)
     return StudyPlanResult(
@@ -183,6 +133,7 @@ def prepare_study(
     self, spec: Any, *, work_dir=None, resource_profile=None, options=None
 ) -> Dict[str, Any]:
     """Expose the agent's existing static/adaptive planning as a saved use case."""
+    options = study_options(spec, options)
     study_spec = self._bind_spec_resources(self._coerce_spec(spec), resource_profile)
     if normalize_study_mode(study_spec.study_mode) == 'adaptive':
         prepared = self.build_adaptive_plan(
@@ -280,6 +231,7 @@ def build_adaptive_plan(
     options: Optional[Dict[str, Any]] = None,
     resource_profile: Optional[str] = None,
 ) -> Dict[str, Any]:
+    options = study_options(spec, options)
     study_spec = self._bind_spec_resources(self._coerce_spec(spec), resource_profile)
     if normalize_system_type(study_spec.system_type) != 'molecular':
         self._raise_for_issues(

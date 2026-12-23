@@ -6,10 +6,13 @@ import copy
 import json
 from typing import Any, Dict, List, Optional
 
-from pyscf_agent.registry import default_registry
+from pyscf_agent.registry.platform import default_registry, unsupported_active_space_solver_message
+from pyscf_agent.registry.solvers import solver_policy
 from pyscf_agent.contracts import normalize_orbital_processing
 from pyscf_agent.input_validation import integer, reject_unknown_fields
-from .active_space_contracts import STRONG_POST_CAS_CORRECTIONS, validate_adaptive_solver
+from .active_space_contracts import (
+    STRONG_POST_CAS_CORRECTIONS, normalize_active_space_solver_name, routed_request, validate_adaptive_solver,
+)
 from pyscf_agent.providers.block2.config import normalized_block2_provider_options
 from pyscf_agent.backend.active_space_probe import (
     DEFAULT_MOLECULAR_PROBE_OUTPUTS,
@@ -17,11 +20,14 @@ from pyscf_agent.backend.active_space_probe import (
     build_molecular_active_space_probe_request,
 )
 
+from pyscf_agent.backend.system_input import resolve_system_input
+
 from ..capabilities import default_study_capabilities
+from ..costing import policy_for_new_stage
 from ..planner import _as_study_spec, _molecular_cases, build_study_plan
-from ..normalization import normalize_system_type
+from ..normalization import canonical_task_input, normalize_system_type
 from ..gates.presentation import build_initial_plan_workflow
-from ..schema import StudyCase, StudySpec
+from ..schema import StudyCase, StudySpec, study_options
 from .policies import adaptive_routing_policy
 
 
@@ -118,7 +124,16 @@ def _normalize_options(options: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         for key, value in raw.items():
             if not isinstance(value, str) or not value.strip():
                 raise ValueError('{0}.{1} must name a method'.format(field, key))
-            policy[key] = value.strip().lower()
+            if key == 'strong_post_cas':
+                policy[key] = value.strip().lower()
+                continue
+            namespace = 'molecular.method' if field == 'molecular_method_policy' else 'model_hamiltonian.solver'
+            canonical = default_registry().canonical_capability_id(value, namespace=namespace)
+            if not canonical:
+                supported = default_registry().capabilities(namespace=namespace, backend_allowed=True)
+                raise ValueError(f'Unsupported {field}.{key}: {value}. Supported names: ' +
+                                 ', '.join(item.id for item in supported))
+            policy[key] = canonical
         if field == 'molecular_method_policy' and policy.get('strong_post_cas') not in STRONG_POST_CAS_CORRECTIONS:
             raise ValueError('molecular_method_policy.strong_post_cas must be one of: {0}'.format(
                 ', '.join(STRONG_POST_CAS_CORRECTIONS)))
@@ -144,11 +159,10 @@ def _normalize_options(options: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         if value <= 0:
             raise ValueError('{0} must be positive'.format(field))
         payload[field] = value
-    active_space_solver = str(payload.get('active_space_solver') or 'auto').strip().lower().replace('-', '_')
-    if active_space_solver in ('block2', 'dmrg'):
-        active_space_solver = 'block2_dmrg'
-    if active_space_solver not in ('auto', 'fci', 'block2_dmrg'):
-        raise ValueError('Unsupported active_space_solver: {0}'.format(active_space_solver))
+    name = str(payload.get('active_space_solver') or 'auto').strip()
+    active_space_solver = 'auto' if name.lower() == 'auto' else normalize_active_space_solver_name(name)
+    if not active_space_solver:
+        raise ValueError(unsupported_active_space_solver_message(name))
     payload['active_space_solver'] = active_space_solver
     dmrg_options = payload.get('block2_dmrg_options')
     payload['block2_dmrg_options'] = (
@@ -211,7 +225,7 @@ def _molecular_initial_scan_request_updates(
         target_solver_options=target_solver_options,
     )['request']
     probe.pop('task_type', None)
-    return probe
+    return canonical_task_input(probe)
 
 
 def _merge_dict_update(target: Dict[str, Any], update: Dict[str, Any]) -> None:
@@ -229,17 +243,18 @@ def validate_adaptive_source(payload: Dict[str, Any], cases: List[StudyCase]) ->
     """Check the original requests before the diagnostic probe replaces their methods."""
     conflicts = set(_PROBE_MANAGED_FIELDS).intersection(payload.get('sweep') or {})
     fields = _PROBE_MANAGED_FIELDS + ('active_space_solver', 'active_space_solver_options')
+    baseline = cases[0].inputs if cases else {}
     for case in cases:
-        validate_adaptive_solver(case.request)
+        effective = case.inputs
+        validate_adaptive_solver(effective)
         # Explicit cases may carry axis labels without a template. Those labels
         # would otherwise survive even when the associated setting is replaced.
         conflicts.update(set(case.variables).intersection(fields + ('total_spin', 'spin_penalty_shift')))
-        if 'spin' in case.variables and integer(case.variables['spin'], 'variables.spin') != integer(
-            case.request.get('spin', 0), 'spin'
-        ):
+        if ('spin' in case.variables and integer(case.variables['spin'], 'variables.spin')
+                != resolve_system_input(effective).spin):
             raise ValueError('The spin coordinate must match the molecular request at each point.')
         for key in fields:
-            if case.request.get(key) != cases[0].request.get(key):
+            if effective.get(key) != baseline.get(key):
                 conflicts.add(key)
     if conflicts:
         raise ValueError(
@@ -263,10 +278,19 @@ def _set_molecular_initial_scan_method(
         target_solver=target_solver,
         target_solver_options=target_solver_options,
     )
-    base_task = study_spec.setdefault('base_task', {})
-    if isinstance(base_task, dict):
-        _merge_dict_update(base_task, updates)
-        base_task.pop('solver', None)
+
+    def apply_probe(layer):
+        if isinstance(layer, dict):
+            inputs = canonical_task_input(layer)
+            # A new probe owns its orbital selection and review state.
+            inputs.pop('active_space', None)
+            _merge_dict_update(inputs, updates)
+            inputs.pop('solver', None)
+            rendered = routed_request(inputs, layer)
+            layer.clear()
+            layer.update(rendered)
+
+    apply_probe(study_spec.setdefault('base_task', {}))
     sweep = study_spec.get('sweep')
     if isinstance(sweep, dict):
         for key in _PROBE_MANAGED_FIELDS:
@@ -275,28 +299,13 @@ def _set_molecular_initial_scan_method(
     if isinstance(case_design, dict) and case_design:
         template = case_design.setdefault('template', {})
         if isinstance(template, dict):
-            request_updates = template.setdefault('request_updates', {})
-            if isinstance(request_updates, dict):
-                _merge_dict_update(request_updates, updates)
-                request_updates.pop('solver', None)
-        cases = case_design.get('cases')
-        if isinstance(cases, list):
-            for item in cases:
-                if not isinstance(item, dict):
-                    continue
-                request_updates = item.setdefault('request_updates', {})
-                if isinstance(request_updates, dict):
-                    _merge_dict_update(request_updates, updates)
-                    request_updates.pop('solver', None)
-        overrides = case_design.get('overrides')
-        if isinstance(overrides, list):
-            for item in overrides:
-                if not isinstance(item, dict):
-                    continue
-                request_updates = item.setdefault('request_updates', {})
-                if isinstance(request_updates, dict):
-                    _merge_dict_update(request_updates, updates)
-                    request_updates.pop('solver', None)
+            apply_probe(template.setdefault('request_updates', {}))
+        for key in ('cases', 'overrides'):
+            entries = case_design.get(key)
+            if isinstance(entries, list):
+                for item in entries:
+                    if isinstance(item, dict):
+                        apply_probe(item.setdefault('request_updates', {}))
 
 
 def _ensure_initial_scan_observables(study_spec: Dict[str, Any], system_type: str) -> None:
@@ -315,7 +324,11 @@ def build_initial_scan_study_spec(
     solver: Optional[str] = None,
 ) -> Dict[str, Any]:
     payload = _as_study_spec_payload(spec)
-    adaptive_options = _normalize_options(options)
+    adaptive_options = _normalize_options(study_options(spec, options))
+    policy = payload.get('resource_policy') or {}
+    scope = policy.get('approval_scope') if isinstance(policy, dict) else None
+    if scope is not None and (not isinstance(scope, dict) or scope.get('stage') != 'initial'):
+        payload['resource_policy'] = policy_for_new_stage(policy)
     system_type = normalize_system_type(payload.get('system_type'))
     if system_type not in ('model_hamiltonian', 'molecular'):
         raise ValueError('Adaptive scan currently supports molecular or model_hamiltonian studies only')
@@ -341,22 +354,13 @@ def build_initial_scan_study_spec(
         validate_adaptive_source(
             payload, _molecular_cases(StudySpec.from_dict(payload), default_study_capabilities()),
         )
-        active_space_solver = adaptive_options.get('active_space_solver')
-        explicit_target_solver = (
-            active_space_solver
-            if active_space_solver in ('fci', 'block2_dmrg')
-            else None
-        )
+        target = solver_policy(adaptive_options.get('active_space_solver'))
         _set_molecular_initial_scan_method(
             payload,
             stage_solver,
             strategy=adaptive_options['initial_scan_strategy'],
-            target_solver=explicit_target_solver,
-            target_solver_options=(
-                adaptive_options.get('block2_dmrg_options')
-                if explicit_target_solver == 'block2_dmrg'
-                else None
-            ),
+            target_solver=target.name if target else None,
+            target_solver_options=adaptive_options.get(target.adaptive_options_field) if target else None,
         )
     _ensure_initial_scan_observables(payload, system_type)
     comparison = payload.setdefault('comparison', {})
@@ -393,7 +397,7 @@ def initial_scan_method_for_options(
 
 
 def build_adaptive_initial_scan_plan(spec: Any, options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    adaptive_options = _normalize_options(options)
+    adaptive_options = _normalize_options(study_options(spec, options))
     spec_payload = _as_study_spec_payload(spec)
     system_type = normalize_system_type(spec_payload.get('system_type'))
     initial_scan_method = initial_scan_method_for_options(

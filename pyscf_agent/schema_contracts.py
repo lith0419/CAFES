@@ -64,7 +64,6 @@ _PUBLIC_SCHEMA_FIELDS: Dict[str, Tuple[str, ...]] = {
         'release_id',
         'source_revision',
         'source_state',
-        'source_fingerprint',
         'public_contract_version',
         'created_at',
     ),
@@ -131,8 +130,7 @@ _PUBLIC_SCHEMA_FIELDS: Dict[str, Tuple[str, ...]] = {
     REMOTE_RPC_SCHEMA: ('ok', 'operation'),
     STUDY_EXECUTION_RECEIPT_SCHEMA: (
         'study_id',
-        'study_fingerprint',
-        'task_fingerprints',
+        'task_ids',
         'executor',
         'status',
         'batches',

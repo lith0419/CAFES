@@ -1,39 +1,24 @@
 from __future__ import annotations
 
-from pyscf_agent.serialization import json_default
 
 import copy
-import hashlib
-import json
 import math
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, List, Optional
 
-from ..costing import ensure_plan_cost_estimate
+from pyscf_agent.registry.solvers import solver_policy
+
+from ..costing import bind_continuation_budget, ensure_plan_cost_estimate, policy_for_new_stage
 from ..schema import StudyCase, StudyPlan
+from ..normalization import canonical_task_input, project_task_input
+from .active_space_contracts import request_method_name
 from ..study_state import checkpoint_artifact
 
 
 MPS_CONTINUATION_APPROVAL_SCHEMA = 'pyscf-agent.mps-continuation-approval.v1'
 
 
-def _solver_name(request: Dict[str, Any]) -> str:
-    raw = request.get('solver') if isinstance(request, dict) else None
-    if isinstance(raw, dict):
-        raw = raw.get('name')
-    value = str(raw or '').strip().lower().replace('-', '_')
-    return 'block2_dmrg' if value in ('block2', 'dmrg') else value
-
-
 def _solver_options(request: Dict[str, Any]) -> Dict[str, Any]:
-    raw = request.get('solver') if isinstance(request, dict) else None
-    return copy.deepcopy(raw.get('options') or {}) if isinstance(raw, dict) else {}
-
-
-def _method_name(request: Dict[str, Any]) -> str:
-    raw = request.get('method') if isinstance(request, dict) else None
-    if isinstance(raw, dict):
-        raw = raw.get('name')
-    return str(raw or '').strip().lower().replace('-', '_')
+    return copy.deepcopy(request.get('solver', {}).get('options') or {})
 
 
 def _dmrg_result(case_record: Dict[str, Any]) -> Dict[str, Any]:
@@ -149,7 +134,7 @@ def _electron_partition(total: Any, spin: Any = 0) -> Optional[List[int]]:
 
 
 def _target_sector(case: StudyCase, system_type: str) -> Dict[str, Any]:
-    request = case.request if isinstance(case.request, dict) else {}
+    request = case.inputs
     options = _solver_options(request)
     orbital_processing = request.get('orbital_processing') if isinstance(request.get('orbital_processing'), dict) else {}
     orbital_ordering = str(
@@ -186,8 +171,7 @@ def _target_sector(case: StudyCase, system_type: str) -> Dict[str, Any]:
             'orbital_order': orbital_order,
         }
     active_space = request.get('active_space') if isinstance(request.get('active_space'), dict) else {}
-    system = request.get('system') if isinstance(request.get('system'), dict) else request
-    spin = system.get('spin', request.get('spin', 0)) if isinstance(system, dict) else request.get('spin', 0)
+    spin = request.get('system', {}).get('spin', 0)
     nelec = _electron_partition(active_space.get('nelecas'), spin)
     return {
         'n_orbitals': active_space.get('ncas'),
@@ -226,19 +210,6 @@ def _compatibility(manifest: Dict[str, Any], sector: Dict[str, Any]) -> Dict[str
     }
 
 
-def _approval_token(items: Iterable[Dict[str, Any]]) -> str:
-    payload = [
-        {
-            'case_id': item.get('case_id'),
-            'source_case_id': item.get('source_case_id'),
-            'compatibility': item.get('compatibility'),
-        }
-        for item in items
-    ]
-    encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), default=json_default, allow_nan=False).encode('utf-8')
-    return hashlib.sha256(encoded).hexdigest()
-
-
 def build_mps_continuation_plan(
     plan: Any,
     report: Dict[str, Any],
@@ -249,7 +220,16 @@ def build_mps_continuation_plan(
         study_plan = plan if isinstance(plan, StudyPlan) else StudyPlan.from_dict(plan)
     except (TypeError, ValueError):
         return None
-    report_cases = [item for item in report.get('cases') or [] if isinstance(item, dict)]
+    report_cases = []
+    for item in report.get('cases') or []:
+        if isinstance(item, dict):
+            inputs = canonical_task_input(item.get('request') or {})
+            policy = solver_policy(
+                inputs.get('solver', {}).get('name'),
+                'model_hamiltonian' if study_plan.system_type == 'model_hamiltonian' else 'molecular',
+            )
+            if policy and policy.uses_block2:
+                report_cases.append({**item, 'inputs': inputs, 'solver_name': policy.name})
     if not report_cases:
         return None
     plan_cases = {case.case_id: case for case in study_plan.cases}
@@ -264,14 +244,12 @@ def build_mps_continuation_plan(
     anchors = [
         item for item in report_cases
         if _status(item) == 'succeeded'
-        and _solver_name(item.get('request') or {}) == 'block2_dmrg'
         and _checkpoint_manifest(item)
         and str(item.get('case_id') or '') not in ambiguous_anchors
     ]
     targets = [
         item for item in report_cases
         if _status(item) in ('unconverged', 'failed')
-        and _solver_name(item.get('request') or {}) == 'block2_dmrg'
         and not _memory_failure(item)
     ]
     if not anchors or not targets:
@@ -284,12 +262,18 @@ def build_mps_continuation_plan(
         source_case = plan_cases.get(case_id)
         if not source_case:
             source_case = StudyCase.from_dict(target)
+        elif _solver_options(source_case.inputs) != _solver_options(target['inputs']):
+            raise ValueError(
+                f'MPS continuation target {case_id} does not match the current Study plan. '
+                'Collect the latest results before continuing.'
+            )
         sector = _target_sector(source_case, study_plan.system_type)
-        target_method = _method_name(source_case.request)
+        request = source_case.inputs
+        target_method = request_method_name(request)
         candidates = []
         for anchor in anchors:
             manifest = _checkpoint_manifest(anchor)
-            source_method = _method_name(anchor.get('request') or {})
+            source_method = request_method_name(anchor['inputs'])
             if (
                 str(study_plan.system_type).strip().lower() == 'molecular'
                 and source_method != target_method
@@ -317,8 +301,10 @@ def build_mps_continuation_plan(
             }
             for candidate in candidates[:4]
         ]
-        request = copy.deepcopy(source_case.request)
         solver_options = _solver_options(request)
+        # The new MPS checkpoint replaces any prior orbital-only restart.
+        solver_options.pop('orbital_restart_manifest', None)
+        solver_options.pop('orbital_restart_provenance', None)
         solver_options.update({
             'restart_manifest': copy.deepcopy(manifest),
             'restart_required': True,
@@ -330,11 +316,12 @@ def build_mps_continuation_plan(
                 'source_executor': copy.deepcopy(source_executor),
             },
         })
-        request['solver'] = {'name': 'block2_dmrg', 'options': solver_options}
-        retry_cases.append(StudyCase(
+        request['solver'] = {'name': target['solver_name'], 'options': solver_options}
+        retry_cases.append(StudyCase.from_inputs(
+            inputs=request,
             case_id=source_case.case_id,
             label=source_case.label,
-            request=request,
+            request=project_task_input(request, source_case.request),
             variables=copy.deepcopy(source_case.variables),
             operations=copy.deepcopy(source_case.operations),
             model_spec=copy.deepcopy(source_case.model_spec),
@@ -379,21 +366,21 @@ def build_mps_continuation_plan(
         observables=copy.deepcopy(study_plan.observables),
         comparison=copy.deepcopy(study_plan.comparison),
         capability_snapshot=copy.deepcopy(study_plan.capability_snapshot),
-        resource_policy={**copy.deepcopy(study_plan.resource_policy), 'approved': True},
+        resource_policy=policy_for_new_stage(study_plan.resource_policy),
     )
     ensure_plan_cost_estimate(continuation_plan)
-    token = _approval_token(decisions)
     approval = {
         'schema': MPS_CONTINUATION_APPROVAL_SCHEMA,
         'kind': 'mps_continuation_approval',
         'status': 'approval_required',
-        'approval_token': token,
         'case_ids': [item['case_id'] for item in decisions],
         'summary': 'State-tracked compatible block2 checkpoints can retry {0} unresolved case(s) without changing the target method.'.format(len(decisions)),
         'items': copy.deepcopy(decisions),
     }
+    preview = continuation_plan.to_dict()
+    bind_continuation_budget(approval, {'mps_continuation': preview})
     return {
-        'mps_continuation_plan': continuation_plan.to_dict(),
+        'mps_continuation_plan': preview,
         'mps_continuation_decisions': decisions,
         'mps_continuation_approval': approval,
     }

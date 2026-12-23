@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List
 
+from .task_input import CCSD_T_ALIASES, DFT_ALIASES, FCI_ALIASES, HF_ALIASES
+
 from .study import MOLECULAR_ROUTING_THRESHOLDS
 
 
@@ -115,7 +117,7 @@ def build_molecular_families(
                 'Hartree-Fock',
                 'molecular.method',
                 metadata={
-                    'aliases': ['hartree-fock', 'hartree fock', 'hartreefock'],
+                    'aliases': list(HF_ALIASES),
                     'request_variants': {
                         'rhf': {'restricted': True},
                         'uhf': {'restricted': False},
@@ -128,7 +130,7 @@ def build_molecular_families(
                 'Density functional theory',
                 'molecular.method',
                 metadata={
-                    'aliases': ['ks-dft', 'kohn-sham', 'kohn sham'],
+                    'aliases': list(DFT_ALIASES),
                     'reference_policy': molecular_reference_policies['dft'],
                 },
             ),
@@ -146,7 +148,7 @@ def build_molecular_families(
                 'CCSD(T)',
                 'molecular.method',
                 metadata={
-                    'aliases': ['ccsd(t)', 'ccsd-t', 'ccsdt', 'ccsd triples'],
+                    'aliases': list(CCSD_T_ALIASES),
                     'reference_policy': molecular_reference_policies['ccsd_t'],
                     'result_field': 'triples_correction',
                     'result_shape': 'scalar',
@@ -159,7 +161,7 @@ def build_molecular_families(
                 'Full CI',
                 'molecular.method',
                 metadata={
-                    'aliases': ['full-ci', 'full ci', 'fullci'],
+                    'aliases': list(FCI_ALIASES),
                     'reference_policy': molecular_reference_policies['fci'],
                     'state_targets': {
                         'options': ['nroots'],
@@ -327,6 +329,7 @@ def build_molecular_families(
                     'result_field': 'ccsd_labels',
                     'requestable_output': True,
                     'assistant_ui_output': True,
+                    'requires_solver': ['ccsd'],
                     'result_shape': 'artifact_summary',
                     'artifact_kinds': ['ccsd_label_arrays', 'ccsd_label_manifest'],
                     'generated_output_rule': 'Requested RHF/CCSD def2-SVP labels require converged HF, CCSD and Lambda equations.',
@@ -337,6 +340,10 @@ def build_molecular_families(
                 'homo_lumo',
                 'HOMO-LUMO summary',
                 'molecular.observable',
+                description=(
+                    'Reference SCF orbital energies in Hartree. For unrestricted references, frontier_orbitals '
+                    'reports both spin channels. HOMO, LUMO and gap use the smallest available same-spin gap.'
+                ),
                 metadata={
                     'result_fields': ['homo', 'lumo', 'gap'],
                     'requestable_output': True,
@@ -350,6 +357,7 @@ def build_molecular_families(
                 'dipole',
                 'Dipole moment',
                 'molecular.observable',
+                description='Dipole from the SCF reference density in Debye, including for post-HF tasks.',
                 metadata={
                     'result_field': 'dipole',
                     'requestable_output': True,

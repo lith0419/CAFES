@@ -217,7 +217,7 @@ def register_studies(server, service, root, tool_errors, *, workbench=None):
     @server.tool(annotations=writes)
     @tool_errors
     def review_study(study_id: str, action_id: str, case_ids: Optional[list[str]] = None,
-                     approval_token: Optional[str] = None, plan_kind: Optional[str] = None) -> dict[str, Any]:
+                     plan_kind: Optional[str] = None) -> dict[str, Any]:
         """Save an existing review action on the Study; never execute calculations.
 
         Use displayed action IDs and case IDs. Approval actions require the user's
@@ -227,32 +227,26 @@ def register_studies(server, service, root, tool_errors, *, workbench=None):
         """
         checked_id(study_id)
         result = service.review_study(study_id, action_id, work_dir=str(root), case_ids=case_ids,
-                                      approval_token=approval_token, plan_kind=plan_kind)
+                                      plan_kind=plan_kind)
         keys = ('action_id', 'message', 'can_run', 'case_ids', 'workflow', 'lifecycle', 'kind')
         receipt = {key: result[key] for key in keys if key in result}
         if result.get('retry_action'):
             receipt['retry_action'] = _retry_preview(result['retry_action'])
         return {'study_id': study_id, 'saved': True, **receipt, **uris(study_id)}
 
-    @server.tool(annotations=read_only)
-    @tool_errors
-    def get_retry_context(study_id: str) -> dict[str, Any]:
-        """Read the saved Study revision for prepare_retry after collecting results."""
-        return service.retry_context(checked_id(study_id), work_dir=str(root))
-
     @server.tool(annotations=writes)
     @tool_errors
-    def prepare_retry(study_id: str, base_study_fingerprint: str, case_ids: list[str],
+    def prepare_retry(study_id: str, case_ids: list[str],
                       case_overrides: Optional[dict[str, dict[str, Any]]] = None,
                       include_dependents: StrictBool = False, reason: str = '') -> dict[str, Any]:
         """Save a selected-case retry preview without executing it.
 
-        Use the fingerprint from get_retry_context and nonempty saved case IDs.
+        Collect the results first, then name nonempty saved case IDs.
         Optional case_overrides maps selected IDs to request paths and values,
         e.g. {"case-0001":{"runtime.max_cycle":100}}. Inspect execution_case_ids,
         changes, dependencies and cost_estimate before calling start_retry.
         """
-        action = {'study_id': checked_id(study_id), 'base_study_fingerprint': base_study_fingerprint,
+        action = {'study_id': checked_id(study_id),
                   'case_ids': case_ids, 'case_overrides': case_overrides or {},
                   'include_dependents': include_dependents, 'reason': reason}
         record = service.prepare_retry(action, work_dir=str(root))

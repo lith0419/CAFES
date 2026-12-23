@@ -391,10 +391,12 @@ def apply_model_operation(model_spec: Dict[str, Any], operation: Dict[str, Any])
         set_boundary(model_spec, operation.get('boundary') or operation.get('value'))
         return model_spec
     if op_name == 'change_solver':
-        solver = str(operation.get('solver') or operation.get('value') or '').strip().lower()
+        solver = str(operation.get('solver') or operation.get('value') or '').strip()
         if not solver:
             raise ValueError('change_solver requires solver')
-        model_spec['solver'] = solver
+        model_spec['solver'] = default_registry().canonical_capability_id(
+            solver, namespace='model_hamiltonian.solver',
+        ) or solver
         return model_spec
     raise ValueError('Unsupported model operation: {0}'.format(op_name))
 

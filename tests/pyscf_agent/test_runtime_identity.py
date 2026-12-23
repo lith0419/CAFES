@@ -9,34 +9,21 @@ from unittest import mock
 from pyscf_agent.runtime_identity import (
     RuntimeIdentity,
     RuntimeIdentityError,
-    assert_source_matches_identity,
     build_runtime_identity,
     load_runtime_identity,
-    source_fingerprint,
+    source_files,
 )
 
 
 class RuntimeIdentityTests(unittest.TestCase):
-    def test_archive_identity_without_git_still_detects_source_changes(self):
+    def test_archive_identity_without_git(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / 'pyproject.toml').write_text('[project]\nname="demo"\n')
-            source = root / 'module.py'
-            source.write_text('VALUE = 1\n')
-            expected = source_fingerprint(root, files=[Path('module.py'), Path('pyproject.toml')])
             with mock.patch('pyscf_agent.runtime_identity.subprocess.run', side_effect=FileNotFoundError('git')):
                 identity = build_runtime_identity(root, environment_id='archive', release_id='test')
-                self.assertEqual(identity.source_revision, 'source-snapshot')
-                self.assertEqual(identity.source_fingerprint, expected)
-                assert_source_matches_identity(identity, root)
-                (root / 'runs').mkdir()
-                (root / 'runs' / 'output.log').write_text('ignored')
-                assert_source_matches_identity(identity, root)
-                source.write_text('VALUE = 2\n')
-                with self.assertRaisesRegex(RuntimeIdentityError, 'redeploy'):
-                    assert_source_matches_identity(identity, root)
+            self.assertEqual(identity.source_revision, 'source-snapshot')
 
-    def test_build_load_and_match_source_snapshot(self):
+    def test_source_files_skip_run_data_and_identity_round_trips(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'pyproject.toml').write_text('[project]\nname="demo"\n', encoding='utf-8')
@@ -46,6 +33,7 @@ class RuntimeIdentityTests(unittest.TestCase):
             ignored = root / 'runs'
             ignored.mkdir()
             (ignored / 'output.log').write_text('ignored\n', encoding='utf-8')
+            self.assertEqual(source_files(root), (Path('demo/__init__.py'), Path('pyproject.toml')))
             identity = build_runtime_identity(
                 root,
                 environment_id='worktree-5872',
@@ -58,27 +46,8 @@ class RuntimeIdentityTests(unittest.TestCase):
 
             loaded = load_runtime_identity(path, required=True)
             self.assertEqual(loaded, identity)
-            self.assertTrue(identity.source_fingerprint.startswith('blake2b-256:'))
-            assert_source_matches_identity(identity, root)
-
-            (ignored / 'output.log').write_text('changed but ignored\n', encoding='utf-8')
-            assert_source_matches_identity(identity, root)
-
-    def test_changed_source_requires_redeployment(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / 'pyproject.toml').write_text('[project]\nname="demo"\n', encoding='utf-8')
-            source = root / 'module.py'
-            source.write_text('VALUE = 1\n', encoding='utf-8')
-            identity = build_runtime_identity(
-                root,
-                environment_id='feature',
-                release_id='release-001',
-            )
-            source.write_text('VALUE = 2\n', encoding='utf-8')
-
-            with self.assertRaisesRegex(RuntimeIdentityError, 'redeploy this worktree'):
-                assert_source_matches_identity(identity, root)
+            # Records written before 0.3.1 also carry a source hash.
+            self.assertEqual(RuntimeIdentity.from_dict({**identity.to_dict(), 'source_fingerprint': 'old'}), identity)
 
     def test_rejects_wrong_identity_schema(self):
         with self.assertRaisesRegex(RuntimeIdentityError, 'Unsupported runtime identity'):

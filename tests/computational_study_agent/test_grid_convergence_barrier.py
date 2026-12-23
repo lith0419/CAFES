@@ -69,23 +69,19 @@ class GridConvergenceBarrierTests(unittest.TestCase):
                       max_case_attempts=1, grid_round_target=1)
             self.assertEqual(len(executor.calls), 4)
 
-    def test_failed_fallback_holds_all_refinement(self):
-        plan, executor = build_study_plan(spec()), DampedExecutor(stuck=True)
-        with tempfile.TemporaryDirectory() as root:
-            report = run_study(plan, work_dir=root, task_executor=executor, max_case_attempts=1)
-            self.assertEqual(report.grid_refinement['status'], 'awaiting_convergence')
-            self.assertEqual(report.grid_refinement['awaiting_convergence'], ['case-0002'])
-            self.assertEqual(report.grid_refinement['new_point_count'], 0)
-            self.assertEqual(len(executor.calls), 3)
-            run_study(plan, work_dir=root, task_executor=executor, max_case_attempts=1)
-            self.assertEqual(len(executor.calls), 3)
-
-    def test_quality_failure_blocks_even_with_success_status(self):
-        with tempfile.TemporaryDirectory() as root:
-            report = run_study(build_study_plan(spec()), work_dir=root,
-                               task_executor=DampedExecutor(quality_failed=True), max_case_attempts=1)
-            self.assertEqual(report.grid_refinement['status'], 'awaiting_convergence')
-            self.assertEqual(report.grid_refinement['new_point_count'], 0)
+    def test_failed_fallback_or_quality_gate_holds_all_refinement(self):
+        for reason in ('stuck', 'quality_failed'):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as root:
+                plan = build_study_plan(spec())
+                executor = DampedExecutor(**{reason: True})
+                report = run_study(plan, work_dir=root, task_executor=executor, max_case_attempts=1)
+                self.assertEqual(report.grid_refinement['status'], 'awaiting_convergence')
+                self.assertEqual(report.grid_refinement['new_point_count'], 0)
+                if reason == 'stuck':
+                    self.assertEqual(report.grid_refinement['awaiting_convergence'], ['case-0002'])
+                    self.assertEqual(len(executor.calls), 3)
+                    run_study(plan, work_dir=root, task_executor=executor, max_case_attempts=1)
+                    self.assertEqual(len(executor.calls), 3)
 
 
 if __name__ == '__main__':

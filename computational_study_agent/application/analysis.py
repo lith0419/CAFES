@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from ..gates.presentation import build_report_workflow
 from ..adaptive.path_diagnostics import annotate_path_diagnostics
+from ..case_runs import is_pending, run_binding
+from ..retry import current_retry_plan
+from ..schema import StudyPlan
 from .types import StudyFeatureUnavailableError
 
 
@@ -334,12 +337,12 @@ def _analyze_saved_results(
     resource_profile=None,
 ):
     report = self.load_report(study_id, work_dir=work_dir)
+    cases = self._saved_case_checkpoints(study_id, work_dir)
     if any(
         (case.get('execution') or {}).get('pending')
         for case in report.get('cases') or []
     ) or any(
-        (case.get('execution') or {}).get('pending')
-        for case in self._saved_case_checkpoints(study_id, work_dir).values()
+        is_pending(case) for case in cases.values()
     ):
         raise ValueError('Collect pending task results before analysis')
     if not report.get('cases'):
@@ -351,6 +354,13 @@ def _analyze_saved_results(
         or adaptive.get('refined_plan')
         or adaptive.get('initial_scan_plan')
     )
+    if plan and any(run_binding(case) for case in cases.values()):
+        # A retry changes the numerical settings without rewriting the original plan.
+        directory = self._study_directory(study_id, work_dir)
+        current, _ = current_retry_plan(
+            StudyPlan.from_dict(plan), {'cases': cases}, directory, submitted=True,
+        )
+        plan = current.to_dict()
     kwargs = {}
     if review is None:
         saved = report.get('pending_review') or {}

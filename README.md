@@ -130,6 +130,14 @@ for supported methods and their limits.
 
 ## Verify
 
+Run the short regression suite during development.
+
+```bash
+python3 -B -m unittest tests.core
+```
+
+Run full discovery before release or after changing scientific behavior.
+
 ```bash
 python3 -B -m unittest discover -s tests -t . -p 'test*.py'
 ```

@@ -58,6 +58,11 @@ def _dmet_reference_density_modules() -> List[ModuleContract]:
 
 
 def build_default_module_contracts() -> List[ModuleContract]:
+    # The platform registry builds these contracts during initialization.
+    from ..registry.defaults.task_input import BLOCK2_ALIASES
+
+    block2_names = ('block2_dmrg', *BLOCK2_ALIASES)
+    block2_methods = ('casci', 'casscf', *block2_names)
     correlated_methods = ('mp2', 'ccsd', 'ccsd_t', 'casci', 'casscf', 'fci')
     molecular_methods = ('hf', 'dft', 'mp2', 'ccsd', 'ccsd_t', 'fci', 'casci', 'casscf')
     return [
@@ -454,7 +459,7 @@ def build_default_module_contracts() -> List[ModuleContract]:
             provided_outputs=(_port('solver.provider.ready', 'pyscf-agent.solver-provider.v1'),),
             compatibility=ModuleCompatibility(
                 task_types=('molecular', 'model_hamiltonian'),
-                methods=('casci', 'casscf', 'block2_dmrg', 'block2', 'block2-dmrg', 'dmrg'),
+                methods=block2_methods,
             ),
             optional_configuration={
                 'type': 'object',
@@ -477,7 +482,7 @@ def build_default_module_contracts() -> List[ModuleContract]:
                 'model_hamiltonian.solver.block2_dmrg',
             ),
             before=('core.input_generation',),
-            activation_rules=(ActivationRule('solver.name', 'in', ('block2_dmrg', 'block2', 'block2-dmrg', 'dmrg')),),
+            activation_rules=(ActivationRule('solver.name', 'in', block2_names),),
             description='Validate block2 DMRG, active-space localization provenance, and canonical/Fiedler/manual orbital ordering before execution.',
         ),
         ModuleContract(
@@ -494,7 +499,7 @@ def build_default_module_contracts() -> List[ModuleContract]:
             ),
             compatibility=ModuleCompatibility(
                 task_types=('molecular', 'model_hamiltonian'),
-                methods=('casci', 'casscf', 'block2_dmrg', 'block2', 'block2-dmrg', 'dmrg'),
+                methods=block2_methods,
             ),
             optional_configuration={
                 'type': 'object',
@@ -505,7 +510,7 @@ def build_default_module_contracts() -> List[ModuleContract]:
             requires_modules=('solver.block2.dmrg',),
             before=('core.input_generation',),
             activation_rules=(
-                ActivationRule('solver.name', 'in', ('block2_dmrg', 'block2', 'block2-dmrg', 'dmrg')),
+                ActivationRule('solver.name', 'in', block2_names),
             ),
             description=(
                 'Bound block2 schedules by the exact fixed-particle-number '
@@ -524,7 +529,7 @@ def build_default_module_contracts() -> List[ModuleContract]:
             provided_outputs=(_port('solver.block2.entanglement.ready', 'pyscf-agent.block2-feature.v1'),),
             compatibility=ModuleCompatibility(
                 task_types=('molecular', 'model_hamiltonian'),
-                methods=('casci', 'casscf', 'block2_dmrg', 'block2', 'block2-dmrg', 'dmrg'),
+                methods=block2_methods,
             ),
             optional_configuration={
                 'type': 'object',
@@ -543,7 +548,7 @@ def build_default_module_contracts() -> List[ModuleContract]:
             requires_modules=('solver.block2.dmrg',),
             before=('core.input_generation',),
             activation_rules=(
-                ActivationRule('solver.name', 'in', ('block2_dmrg', 'block2', 'block2-dmrg', 'dmrg')),
+                ActivationRule('solver.name', 'in', block2_names),
                 ActivationRule('analysis.outputs', 'contains_any', ('entanglement_diagnostics',)),
             ),
             description='Configure single-orbital entropy, mutual information, and bipartite entropy outputs.',
@@ -560,7 +565,7 @@ def build_default_module_contracts() -> List[ModuleContract]:
             provided_outputs=(_port('solver.block2.excited_states.ready', 'pyscf-agent.block2-feature.v1'),),
             compatibility=ModuleCompatibility(
                 task_types=('molecular', 'model_hamiltonian'),
-                methods=('casci', 'casscf', 'block2_dmrg', 'block2', 'block2-dmrg', 'dmrg'),
+                methods=block2_methods,
             ),
             optional_configuration={
                 'type': 'object',
@@ -579,7 +584,7 @@ def build_default_module_contracts() -> List[ModuleContract]:
             requires_modules=('solver.block2.dmrg',),
             before=('core.input_generation',),
             activation_rules=(
-                ActivationRule('solver.name', 'in', ('block2_dmrg', 'block2', 'block2-dmrg', 'dmrg')),
+                ActivationRule('solver.name', 'in', block2_names),
                 ActivationRule('analysis.outputs', 'contains_any', ('excited_states',)),
             ),
             description='Configure state-averaged multi-root DMRG and excitation-energy output.',
@@ -596,7 +601,7 @@ def build_default_module_contracts() -> List[ModuleContract]:
             provided_outputs=(_port('solver.block2.continuation.ready', 'pyscf-agent.block2-feature.v1'),),
             compatibility=ModuleCompatibility(
                 task_types=('molecular', 'model_hamiltonian'),
-                methods=('casci', 'casscf', 'block2_dmrg', 'block2', 'block2-dmrg', 'dmrg'),
+                methods=block2_methods,
             ),
             optional_configuration={
                 'type': 'object',
@@ -625,7 +630,7 @@ def build_default_module_contracts() -> List[ModuleContract]:
             requires_modules=('solver.block2.dmrg',),
             before=('core.input_generation',),
             activation_rules=(
-                ActivationRule('solver.name', 'in', ('block2_dmrg', 'block2', 'block2-dmrg', 'dmrg')),
+                ActivationRule('solver.name', 'in', block2_names),
                 ActivationRule(
                     'solver.options',
                     'contains_any',
@@ -650,7 +655,7 @@ def build_default_module_contracts() -> List[ModuleContract]:
             provided_outputs=(_port('solver.block2.symmetry.ready', 'pyscf-agent.block2-feature.v1'),),
             compatibility=ModuleCompatibility(
                 task_types=('molecular', 'model_hamiltonian'),
-                methods=('casci', 'casscf', 'block2_dmrg', 'block2', 'block2-dmrg', 'dmrg'),
+                methods=block2_methods,
             ),
             optional_configuration={
                 'type': 'object',
@@ -661,7 +666,7 @@ def build_default_module_contracts() -> List[ModuleContract]:
             requires_modules=('solver.block2.dmrg',),
             before=('core.input_generation',),
             activation_rules=(
-                ActivationRule('solver.name', 'in', ('block2_dmrg', 'block2', 'block2-dmrg', 'dmrg')),
+                ActivationRule('solver.name', 'in', block2_names),
                 ActivationRule('analysis.outputs', 'contains_any', ('symmetry_analysis',)),
             ),
             description='Configure particle-number, spin-sector, spin-square, and orbital-symmetry reporting.',

@@ -26,7 +26,7 @@ comparisons and record actual settings. Keep all candidate Runs and their
 Case/Run IDs; a failed retry must not erase earlier qualified results.
 
 Classify the neighbor by its final correlated order parameters, not its seed
-label. Pin the selected qualified donor's Run, artifact path and SHA-256.
+label. Pin the selected qualified donor's Run and artifact path.
 If no compatible same-branch donor is available, record the unavailable stage;
 do not silently substitute an opposite-branch or unconverged donor. As approved
 on 2026-10-23, this scan requires absolute energy change per four-site impurity
@@ -92,13 +92,13 @@ running jobs or launch additional work.
 ## Density Transfer Contract
 
 - `solver.options.reference_density_source` names a saved `source_case_id`,
-  optionally an exact `source_run_id`, or a fixed absolute artifact path and
-  SHA-256. The resolved donor is pinned to its Run and `dmet_mean_field_state`.
+  optionally an exact `source_run_id`, or a fixed absolute artifact
+  path. The resolved donor is pinned to its Run and `dmet_mean_field_state`.
 - Transfer the full final spin-resolved mean-field 1RDM, including off-diagonal
   entries. The target rebuilds its baseline with its own Hamiltonian and starts
   auxiliary u at zero. Correlation potential, chemical potential, DIIS history,
   and impurity wavefunction are not resumed.
-- Check hash, source convergence/required quality, site basis, graph, fragments,
+- Check source convergence/required quality, site basis, graph, fragments,
   spin/reference, bath and impurity settings. By default only U/V may differ. Require real,
   finite Hermitian density of shape `(2,nsite,nsite)`, correct spin traces, and
   occupations in [0,1] within validation tolerance; never rescale the density.
@@ -115,8 +115,8 @@ running jobs or launch additional work.
   for the existing cell-local baseline. Auxiliary u starts at zero. This is a
   fresh loop with a density-derived starting field, not an exact checkpoint.
 - Old Runs without the final-density artifact cannot substitute initial seeds
-  or correlated embedding densities. SSH stages local artifacts with checksum
-  verification; cross-server paths must already be accessible to the receiver.
+  or correlated embedding densities. SSH stages local artifacts;
+  cross-server paths must already be accessible to the receiver.
 
 ## Related Pages
 

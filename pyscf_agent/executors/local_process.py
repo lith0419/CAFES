@@ -89,6 +89,13 @@ class LocalProcessExecutor(LocalExecutor):
         self._processes: Dict[Path, Any] = {}
         self._process_lock = threading.Lock()
 
+    @property
+    def uses_current_provider_environment(self) -> bool:
+        # Resolving symlinks would conflate virtual environments that share a
+        # Python installation but have different optional providers.
+        return (self._popen_factory is subprocess.Popen
+                and os.path.abspath(self._python_executable) == os.path.abspath(sys.executable))
+
     @classmethod
     def _coerce_handle(cls, handle: Any) -> JobHandle:
         if isinstance(handle, JobHandle):

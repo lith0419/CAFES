@@ -7,17 +7,11 @@ ordinary plan/report schema and fully expanded cases.
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 from pathlib import Path
 
 
 TEMPLATE_SCHEMA = 'cafes.example-row-template.v1'
-
-
-def content_hash(value):
-    data = json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
-    return hashlib.sha256(data.encode()).hexdigest()
 
 
 def _changes(before, after, path=()):
@@ -55,7 +49,7 @@ def make_template(document, row_field='cases'):
     return {'schema': TEMPLATE_SCHEMA,
             'document': {key: value for key, value in document.items() if key != row_field},
             'row_field': row_field, 'row_count': len(rows), 'row_template': rows[0],
-            'changes': list(groups.values()), 'expanded_sha256': content_hash(document)}
+            'changes': list(groups.values())}
 
 
 def expand_template(payload):
@@ -83,8 +77,6 @@ def expand_template(payload):
                 else:
                     raise ValueError('Unsupported template change')
     result[payload['row_field']] = rows
-    if content_hash(result) != payload['expanded_sha256']:
-        raise ValueError('Expanded example checksum mismatch')
     return result
 
 

@@ -1,7 +1,6 @@
 """Model result gates, density provenance and Study provider separation."""
 
 import copy
-import hashlib
 import json
 import subprocess
 import sys
@@ -44,7 +43,7 @@ def fixture():
 
 def assemble(spec, configuration, arrays, raw, collect_local_rdms=True):
     return _assemble_result(raw, arrays, {'path': '/tmp/native.log'}, [], spec, configuration,
-                            None, {'source_sha256': 'a' * 64}, collect_local_rdms=collect_local_rdms)
+                            None, {}, collect_local_rdms=collect_local_rdms)
 
 
 class ModelResultTests(unittest.TestCase):
@@ -135,7 +134,7 @@ assert not validate_model_dmet_request(r['model_hamiltonian']['spec'], r['solver
             path.write_bytes(serialize_density_state(source['mean_field_state'], arrays['mean_field_density_matrix'], run_id='source'))
             request = model_request()
             options = request['solver']['options']
-            options['reference_density_source'] = {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'source_run_id': 'source'}
+            options['reference_density_source'] = {'path': str(path), 'source_run_id': 'source'}
             with mock.patch('pyscf_agent.providers.libdmet2.model._availability', return_value={}), \
                  mock.patch('pyscf_agent.providers.libdmet2.model_adapter.run_model_dmet', return_value=(raw, arrays, {'path': str(Path(directory) / 'native.log')}, [])) as native:
                 result = run_hubbard_dmet(spec, options, scratch_directory=directory)
@@ -155,12 +154,12 @@ class ModelStudyTests(unittest.TestCase):
         state = {'cases': {'donor': {'task_report': {
             'execution_status': 'succeeded', 'run_id': 'source',
             'structured_results': {'converged': True},
-            'artifacts': [{'kind': 'dmet_mean_field_state', 'path': '/tmp/source.npz', 'sha256': 'a'*64}],
+            'artifacts': [{'kind': 'dmet_mean_field_state', 'path': '/tmp/source.npz'}],
         }}}}
         self.assertIsNone(resolve_dmet_density(case, state))
         self.assertIs(case.request['solver']['options']['reference_density_source']['allow_beta_change'], True)
 
-    def test_study_expansion_preserves_model_provider(self):
+    def test_study_expansion_preserves_and_enforces_model_provider(self):
         from computational_study_agent.planner import build_study_plan
         request = model_request()
         plan = build_study_plan({'name': 'libdmet2-model', 'system_type': 'model_hamiltonian',
@@ -170,9 +169,7 @@ class ModelStudyTests(unittest.TestCase):
         self.assertEqual(plan.cases[0].request['embedding']['provider'], 'libdmet2')
         self.assertFalse([i for i in validate_study_plan(plan) if i.severity == 'error'])
 
-    def test_study_enforces_selected_provider_contract(self):
-        plan = {'system_type': 'model_hamiltonian', 'cases': [{'case_id': 'one', 'request': model_request()}], 'observables': ['energy']}
-        self.assertFalse([i for i in validate_study_plan(plan) if i.severity == 'error'])
+        plan = plan.to_dict()
         plan['cases'][0]['request']['solver']['options']['impurity_solver'] = 'unsupported'
         self.assertTrue(any('impurity_solver must' in i.message for i in validate_study_plan(plan)))
         plan['cases'][0]['request']['embedding']['provider'] = 'typo'

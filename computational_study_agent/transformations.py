@@ -19,8 +19,8 @@ CASE_VARIABLE_NAME_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 CASE_EXPRESSION_PREFIX = '$('
 
 
-def validate_model_parameter_updates(case_design: Dict[str, Any]) -> None:
-    """Reject invented request fields before a parameter scan can be compiled."""
+def iter_request_updates(case_design: Dict[str, Any]):
+    """Yield each authored task update with its StudySpec path."""
     if not isinstance(case_design, dict):
         return  # Ordinary case-design validation owns malformed containers.
     containers = [('case_design.template', case_design.get('template'))]
@@ -31,9 +31,16 @@ def validate_model_parameter_updates(case_design: Dict[str, Any]) -> None:
                               for i, item in enumerate(entries))
     for path, item in containers:
         updates = item.get('request_updates') if isinstance(item, dict) else None
-        if isinstance(updates, dict) and 'parameters' in updates:
+        if isinstance(updates, dict):
+            yield path + '.request_updates', updates
+
+
+def validate_model_parameter_updates(case_design: Dict[str, Any]) -> None:
+    """Reject invented request fields before a parameter scan can be compiled."""
+    for path, updates in iter_request_updates(case_design):
+        if 'parameters' in updates:
             raise ValueError(
-                path + '.request_updates.parameters is not a supported Hamiltonian update. '
+                path + '.parameters is not a supported Hamiltonian update. '
                 'For uniform U/V/t/epsilon scans, use sweep or operations such as '
                 '{"op": "set_global_parameter", "parameter": "U", "value": "$U"}. '
                 'Use site/bond operations for selected sites/bonds; keep solver settings fixed '

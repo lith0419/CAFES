@@ -85,31 +85,24 @@ class WikiRetrievalTests(unittest.TestCase):
         self.assertNotIn(local.summary, rendered)
 
     def test_model_dmet_provider_selects_shared_contract_guidance(self):
-        query = build_study_wiki_query('Use restricted CCSD with unequal fragments.', {
-            'system_type': 'model_hamiltonian', 'base_task': {
-                'solver': {'name': 'dmet', 'options': {'execution_mode': 'finite_graph',
-                    'reference': 'restricted', 'impurity_solver': 'ccsd'}},
-                'embedding': {'enabled': False, 'provider': 'libdmet2'},
-            },
-        })
-        self.assertIn('libdmet2', _tokenize(query))
-        evidence = build_wiki_evidence_pack(query)
-        self.assertIn('LibDMET2 Model DMET Workflow', [page['title'] for page in evidence['pages']])
-        self.assertLessEqual(len(evidence['pages']), 8)
-        self.assertTrue(all(len(page['content']) <= 1800 for page in evidence['pages']))
-        contents = '\n'.join(page['content'] for page in evidence['pages'])
-        self.assertIn('share the full registered libdmet Hubbard request contract', contents)
-        self.assertIn('possibly unequal fragment partitions', contents)
-
-    def test_string_model_dmet_solver_retains_provider_without_embedding_enabled(self):
-        query = build_study_wiki_query('Use the selected DMET provider.', {
-            'system_type': 'model_hamiltonian',
-            'base_task': {'solver': 'dmet', 'embedding': {'provider': 'libdmet2', 'enabled': False}},
-        })
-        self.assertIn('libdmet2', _tokenize(query))
-        self.assertIn('LibDMET2 Model DMET Workflow', [
-            page['title'] for page in build_wiki_evidence_pack(query)['pages']
-        ])
+        solver = {'name': 'dmet', 'options': {'execution_mode': 'finite_graph',
+                                            'reference': 'restricted', 'impurity_solver': 'ccsd'}}
+        for goal, choice in (('Use restricted CCSD with unequal fragments.', solver),
+                             ('Use the selected DMET provider.', 'dmet')):
+            with self.subTest(solver=choice):
+                query = build_study_wiki_query(goal, {
+                    'system_type': 'model_hamiltonian',
+                    'base_task': {'solver': choice, 'embedding': {'provider': 'libdmet2', 'enabled': False}},
+                })
+                self.assertIn('libdmet2', _tokenize(query))
+                pages = build_wiki_evidence_pack(query)['pages']
+                self.assertIn('LibDMET2 Model DMET Workflow', [item['title'] for item in pages])
+                self.assertLessEqual(len(pages), 8)
+                self.assertTrue(all(len(item['content']) <= 1800 for item in pages))
+                if choice == solver:
+                    contents = '\n'.join(item['content'] for item in pages)
+                    self.assertIn('share the full registered libdmet Hubbard request contract', contents)
+                    self.assertIn('possibly unequal fragment partitions', contents)
 
     def test_study_metadata_does_not_change_scientific_query_or_ranking(self):
         goal = 'Keep all cases and use finite_graph for DMET.'
@@ -194,18 +187,26 @@ class WikiRetrievalTests(unittest.TestCase):
         })
         self.assertIn('dmet', query)
 
-    def test_evidence_keeps_a_relevant_rule_after_a_long_introduction(self):
-        rule = 'With intersite V, use finite_graph; translated representative DMET is not supported.'
-        body = '# Solver Guide\n\n' + ('General background information. ' * 180)
-        body += '\n\n## DMET execution mode\n\n' + rule
-        with patch('computational_study_agent.wiki_retriever.load_wiki_pages',
-                   return_value=[page('Model solvers', body)]):
-            evidence = build_wiki_evidence_pack('DMET finite_graph intersite V', max_chars_per_page=350)
-        excerpt = evidence['pages'][0]['content']
-        self.assertIn(rule, excerpt)
-        self.assertIn('## DMET execution mode', excerpt)
-        self.assertLessEqual(len(excerpt), 350)
-        self.assertNotIn('General background information.', excerpt)
+    def test_bounded_excerpt_keeps_late_constraints_and_their_headings(self):
+        for title, heading, before, rule, limit in (
+            ('Model solvers', '## DMET execution mode',
+             '# Solver Guide\n\n' + 'General background information. ' * 180 + '\n\n## DMET execution mode\n\n',
+             'With intersite V, use finite_graph. Translated representative DMET is unsupported.', 350),
+            ('Solver options', '# Options', '# Options\n\n' + 'General background. ' * 200,
+             'Use execution_mode=finite_graph for intersite V in DMET.', 250),
+            ('DMET', '## Restrictions', '# Solver\n\n## Restrictions\n\n' + '- General background information.\n' * 150,
+             '- For intersite V, execution_mode must be finite_graph. Translated DMET is unsupported.', 300),
+        ):
+            with self.subTest(title=title), patch(
+                'computational_study_agent.wiki_retriever.load_wiki_pages', return_value=[page(title, before + rule)]
+            ):
+                pack = build_wiki_evidence_pack('DMET finite_graph intersite V execution_mode', max_chars_per_page=limit)
+                excerpt = pack['pages'][0]['content']
+                self.assertIn(rule, excerpt)
+                self.assertIn(heading, excerpt)
+                self.assertLessEqual(len(excerpt), limit)
+                if title == 'Model solvers':
+                    self.assertNotIn('General background information.', excerpt)
 
     def test_multiple_relevant_passages_keep_their_order_and_headings(self):
         first = 'DMET constructs the impurity bath from the mean field.'
@@ -225,30 +226,6 @@ class WikiRetrievalTests(unittest.TestCase):
         self.assertNotIn('Unrelated background.', excerpt)
         self.assertLessEqual(len(excerpt), 500)
 
-    def test_a_match_at_the_end_of_one_oversized_paragraph_is_retained(self):
-        rule = 'Use execution_mode=finite_graph for intersite V in DMET.'
-        body = '# Options\n\n' + ('General background. ' * 200) + rule
-        with patch('computational_study_agent.wiki_retriever.load_wiki_pages',
-                   return_value=[page('Solver options', body)]):
-            evidence = build_wiki_evidence_pack('execution_mode finite_graph intersite V DMET',
-                                                max_chars_per_page=250)
-        excerpt = evidence['pages'][0]['content']
-        self.assertIn(rule, excerpt)
-        self.assertIn('# Options', excerpt)
-        self.assertLessEqual(len(excerpt), 250)
-
-    def test_a_late_list_item_keeps_its_complete_constraint(self):
-        rule = '- For intersite V, execution_mode must be finite_graph; do not use translated DMET.'
-        body = '# Solver\n\n## Restrictions\n\n' + ('- General background information.\n' * 150) + rule
-        with patch('computational_study_agent.wiki_retriever.load_wiki_pages',
-                   return_value=[page('DMET', body)]):
-            evidence = build_wiki_evidence_pack('DMET intersite V execution_mode finite_graph',
-                                                max_chars_per_page=300)
-        excerpt = evidence['pages'][0]['content']
-        self.assertIn(rule, excerpt)
-        self.assertIn('## Restrictions', excerpt)
-        self.assertLessEqual(len(excerpt), 300)
-
     def test_excerpt_budget_is_respected_including_markers_and_headings(self):
         body = '# DMET\n\n' + ('General information. ' * 150) + '\n\n## Options\n\nUse finite_graph.'
         with patch('computational_study_agent.wiki_retriever.load_wiki_pages',
@@ -267,7 +244,7 @@ class WikiRetrievalTests(unittest.TestCase):
 
 
 class PublishedWikiGuidanceTests(unittest.TestCase):
-    """Exercise the shipped corpus and bounded excerpts, not synthetic pages."""
+    """Check the shipped corpus and its bounded excerpts."""
 
     def evidence(self, query):
         pack = build_wiki_evidence_pack(query)
@@ -305,39 +282,24 @@ class PublishedWikiGuidanceTests(unittest.TestCase):
         self.assertIn('License-Expression: GPL-3.0-only', text)
         self.assertNotIn('python -m pyscf_agent.providers.libdmet2.package_namespace', '\n'.join(pages.values()))
 
-    def test_libdmet2_model_ui_guidance_preserves_defaults_and_loaded_inputs(self):
-        pages = self.evidence(
-            'libdmet2 model Calculation Assistant Study Planner provider selection '
-            'Registry defaults saved settings'
-        )
-        text = pages['LibDMET2 Model DMET Workflow']
-        self.assertIn('provider selection with Registry defaults', text)
-        self.assertIn('preserve loaded settings', text)
-        self.assertIn('Switching away from DMET removes its provider binding', text)
-        self.assertIn('an explicit file takes precedence', text)
-        self.assertIn('not an explicit empty partition', text)
-
-    def test_libdmet2_periodic_reference_boundaries_remain_in_bounded_excerpt(self):
-        pages = self.evidence(
-            'libdmet2 periodic single_point unsmeared reference-HF three-dimensional spin-zero GDF'
-        )
-        text = pages['LibDMET2 Periodic DMET Workflow']
-        self.assertIn('three-dimensional single_point jobs', text)
-        self.assertIn('unsmeared restricted spin-zero HF reference', text)
-        self.assertIn('periodic beta does not authorize reference-HF smearing', text)
-        self.assertIn('Model density-continuation settings', text)
-
-    def test_libdmet2_periodic_form_selection_does_not_grant_approval(self):
-        pages = self.evidence(
-            'libdmet2 periodic Calculation Assistant ordered fragments approved artifact identities '
-            'checksums editing reference localization partition invalidates approval'
-        )
-        text = pages['LibDMET2 Periodic DMET Workflow']
-        self.assertIn('IDs and list order', text)
-        self.assertIn('artifact identities and checksums', text)
-        self.assertIn('fragment partition invalidates approval', text)
-        self.assertIn('Form selection never approves a subspace', text)
-        self.assertIn('Periodic Planner scans remain unsupported', text)
+    def test_libdmet2_excerpts_preserve_provider_and_approval_rules(self):
+        for workflow, query, rules in (
+            ('Model', 'model Calculation Assistant Study Planner provider selection Registry defaults saved settings',
+             ('provider selection with Registry defaults', 'preserve loaded settings',
+              'Switching away from DMET removes its provider binding', 'an explicit file takes precedence',
+              'not an explicit empty partition')),
+            ('Periodic', 'periodic single_point unsmeared reference-HF three-dimensional spin-zero GDF',
+             ('three-dimensional single_point jobs', 'unsmeared restricted spin-zero HF reference',
+              'periodic beta does not authorize reference-HF smearing', 'Model density-continuation settings')),
+            ('Periodic', 'periodic Calculation Assistant ordered fragments approved artifact '
+             'references editing reference localization partition invalidates approval',
+             ('IDs and list order', 'reviewed artifact references', 'fragment partition invalidates approval',
+              'Form selection never approves a subspace', 'Periodic Planner scans remain unsupported')),
+        ):
+            with self.subTest(query=query):
+                excerpt = self.evidence('libdmet2 ' + query)[f'LibDMET2 {workflow} DMET Workflow']
+                for rule in rules:
+                    self.assertIn(rule, excerpt)
 
     def test_optional_payload_guard_guidance_covers_renaming_and_formal_builds(self):
         pages = self.evidence(

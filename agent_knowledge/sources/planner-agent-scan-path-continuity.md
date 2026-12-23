@@ -157,7 +157,7 @@ be presented as exact state labels.
   carrying concrete seed artifacts and deferred adjacent-case references.
 - `adaptive-path-window-restart-validation`: comparison of both restart
   branches and its explicit acceptance decision.
-- `path-restart-approval`: a fingerprinted review contract for endpoint
+- `path-restart-approval`: a saved review contract for endpoint
   validation or cross-method/reference SCF 1RDM reuse.
 - `adaptive-path-refinement-plan`: shared-CAS CASSCF plan for an overlap window
   that remains anomalous or cannot establish a unique continuation branch.

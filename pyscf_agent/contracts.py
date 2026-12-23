@@ -13,6 +13,7 @@ from .timestamps import utc_timestamp as utc_timestamp
 from typing import Any, Dict, List, Optional, Tuple, TypedDict
 
 from .input_validation import boolean, finite_float, integer, integer_list, validate_dataclass_input
+from .model_input import default_model_solver
 from .schema_contracts import TASK_REPORT_SCHEMA, TASK_SPEC_SCHEMA, validate_public_payload
 from .registry.platform import (
     COMMON_XC_FUNCTIONALS as COMMON_XC_FUNCTIONALS,
@@ -35,6 +36,8 @@ from .registry.platform import (
     SUPPORTED_PERIODIC_SMEARING_METHODS as SUPPORTED_PERIODIC_SMEARING_METHODS,
     SUPPORTED_PERIODIC_XC_FUNCTIONALS as SUPPORTED_PERIODIC_XC_FUNCTIONALS,
     SUPPORTED_TASK_TYPES as SUPPORTED_TASK_TYPES,
+    default_registry,
+    periodic_solver_capability,
 )
 REQUEST_HINT_KEYS = (
     'request',
@@ -189,7 +192,7 @@ class PeriodicSystemSpec:
 
 @dataclass
 class SolverSpec:
-    name: str = 'fci'
+    name: str = ''
     options: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -200,8 +203,8 @@ def materialize_block2_state_average_weights(
     """Make block2's documented equal-weight multi-root default explicit."""
 
     normalized = copy.deepcopy(options) if isinstance(options, dict) else {}
-    canonical_solver = str(solver_name or '').strip().lower().replace('-', '_')
-    if canonical_solver not in ('block2', 'block2_dmrg', 'dmrg'):
+    canonical_solver = default_registry().canonical_capability_id(solver_name, namespace='molecular.active_space_solver')
+    if canonical_solver != 'block2_dmrg':
         return normalized
     raw_nroots = normalized.get('nroots')
     if isinstance(raw_nroots, bool):
@@ -378,6 +381,26 @@ class TaskSpec:
     post_cas: PostCASSpec = field(default_factory=PostCASSpec)
     workflow: WorkflowModuleSpec = field(default_factory=WorkflowModuleSpec)
     quality_gates: QualityGateSpec = field(default_factory=QualityGateSpec)
+
+    def __post_init__(self) -> None:
+        # Periodic HF/DFT has no implicit solver. Keep an explicitly requested
+        # FCI distinct from an omitted name through serialization and validation.
+        if self.solver.name or self.task_type == 'periodic':
+            return
+        name = 'fci'
+        if self.task_type == 'model_hamiltonian':
+            if self.method.name and self.method.name != 'hf':
+                name = self.method.name
+            elif self.model_hamiltonian.input_file:
+                # The file may specify a different solver from a stale inline preview.
+                return
+            elif isinstance(self.model_hamiltonian.spec, dict):
+                embedded = self.model_hamiltonian.spec.get('solver')
+                if embedded is not None and not isinstance(embedded, str):
+                    # Keep the original envelope for validation at the input boundary.
+                    return
+                name = (embedded or '').strip() or default_model_solver(self.model_hamiltonian.spec.get('representation'))
+        self.solver = SolverSpec(name=name, options=self.solver.options)
 
 
 @dataclass
@@ -652,15 +675,12 @@ def task_spec_to_dict(task_spec: TaskSpec) -> Dict[str, Any]:
     method_name = str(task_spec.method.name or '').strip().lower()
     solver_applies = (
         task_spec.task_type == 'model_hamiltonian'
+        or (task_spec.task_type == 'periodic' and bool(task_spec.solver.options))
         or (task_spec.task_type == 'molecular' and method_name in ('fci', 'casci', 'casscf'))
-        or (
-            task_spec.task_type == 'periodic'
-            and str(task_spec.solver.name or '').strip().lower().replace('-', '_')
-            in ('gw', 'hf_dmft', 'gw_dmft', 'dmet')
-        )
+        or task_spec.solver.name != ('' if task_spec.task_type == 'periodic' else 'fci')
     )
-    # Keep explicit spin constraints visible until the validator can reject
-    # them on methods that do not implement them.
+    # Only omit the default solver. Unknown names and explicit spin constraints
+    # must reach validation even when the method does not use a solver.
     if not solver_applies and not {'total_spin', 'spin_penalty_shift'}.intersection(task_spec.solver.options):
         payload.pop('solver', None)
     payload['schema'] = TASK_SPEC_SCHEMA
@@ -732,6 +752,17 @@ def task_spec_from_dict(data: Optional[Dict[str, Any]], *, strict: bool = False)
         'band_path_symprec',
     ))
     solver_data = _filter_known_fields(data.get('solver'), ('name', 'options'))
+    if strict and data.get('task_type') == 'model_hamiltonian' and not model_hamiltonian_data.get('input_file'):
+        spec = model_hamiltonian_data.get('spec')
+        embedded = spec.get('solver') if isinstance(spec, dict) else None
+        if not solver_data.get('name') and isinstance(embedded, dict):
+            validate_dataclass_input(embedded, SolverSpec, 'model_hamiltonian.spec.solver')
+            name = embedded.get('name')
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError('model_hamiltonian.spec.solver.name must be a nonempty string')
+            solver_data = {'name': name.strip(), 'options': solver_data.get('options') or embedded.get('options', {})}
+        elif not solver_data.get('name') and embedded is not None and not isinstance(embedded, str):
+            raise ValueError('model_hamiltonian.spec.solver must be a solver name or object')
     orbital_processing_data = _filter_known_fields(data.get('orbital_processing'), (
         'enabled',
         'localization_method',
@@ -873,8 +904,13 @@ def task_spec_from_dict(data: Optional[Dict[str, Any]], *, strict: bool = False)
     if raw_ke_cutoff not in (None, '') and periodic_data['ke_cutoff'] is None:
         periodic_data['ke_cutoff'] = -1.0
     periodic_data['fft_mesh'] = _coerce_optional_positive_int_tuple(periodic_data.get('fft_mesh'))
+    fitting = periodic_data.get('density_fitting_method')
+    if not fitting and data.get('task_type') == 'periodic' and solver_data.get('name'):
+        solver = periodic_solver_capability(solver_data['name'])
+        if solver:
+            fitting = solver.metadata.get('required_density_fitting_method')
     periodic_data['density_fitting_method'] = str(
-        periodic_data.get('density_fitting_method') or 'fft'
+        fitting or PeriodicSystemSpec.density_fitting_method
     ).strip().lower()
     density_fitting_auxbasis = periodic_data.get('density_fitting_auxbasis')
     periodic_data['density_fitting_auxbasis'] = (
@@ -1001,18 +1037,15 @@ def task_spec_from_dict(data: Optional[Dict[str, Any]], *, strict: bool = False)
     active_space_data['avas_openshell_option'] = _coerce_int(active_space_data.get('avas_openshell_option'), 2)
     active_space_data['avas_ncore'] = _coerce_int(active_space_data.get('avas_ncore'), 0)
     active_space_data['initial_mo_coeff'] = copy.deepcopy(active_space_data.get('initial_mo_coeff'))
-    target_method = active_space_data.get('target_method')
-    active_space_data['target_method'] = (
-        str(target_method).strip().lower()
-        if target_method is not None and str(target_method).strip()
-        else None
-    )
-    target_solver = active_space_data.get('target_solver')
-    active_space_data['target_solver'] = (
-        str(target_solver).strip().lower().replace('-', '_')
-        if target_solver is not None and str(target_solver).strip()
-        else None
-    )
+    for key, namespace in (
+        ('target_method', 'molecular.method'),
+        ('target_solver', 'molecular.active_space_solver'),
+    ):
+        name = active_space_data.get(key)
+        active_space_data[key] = (
+            default_registry().canonical_capability_id(name, namespace=namespace) or str(name)
+            if name is not None and str(name).strip() else None
+        )
     target_solver_options = active_space_data.get('target_solver_options')
     active_space_data['target_solver_options'] = (
         copy.deepcopy(target_solver_options)

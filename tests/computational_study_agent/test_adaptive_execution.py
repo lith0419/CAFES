@@ -10,7 +10,7 @@ from computational_study_agent.adaptive.executor import (
     run_adaptive_study,
 )
 from computational_study_agent.postprocessing import suggest_plot_specs
-from computational_study_agent.executor import _case_summary
+from computational_study_agent.case_summary import case_summary
 from tests.computational_study_agent.support import StudyAgentTestCase, hubbard_dimer_spec
 
 
@@ -36,7 +36,7 @@ class AdaptiveExecutionTests(StudyAgentTestCase):
             },
         }
         with tempfile.TemporaryDirectory() as tmpdir:
-            row = _case_summary(case, task_report, ['energy'], Path(tmpdir))
+            row = case_summary(case, task_report, ['energy'], Path(tmpdir))
 
         self.assertEqual(row['final_energy'], '-25.6 a.u.')
         self.assertEqual(row['energy_per_site'], '-0.8 a.u./site')
@@ -68,7 +68,7 @@ class AdaptiveExecutionTests(StudyAgentTestCase):
         }
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            row = _case_summary(case, task_report, ['energy'], Path(tmpdir))
+            row = case_summary(case, task_report, ['energy'], Path(tmpdir))
 
         self.assertEqual(row['quality_status'], 'review_required')
         self.assertFalse(row['publication_eligible'])
@@ -120,7 +120,7 @@ class AdaptiveExecutionTests(StudyAgentTestCase):
             },
         }
         with tempfile.TemporaryDirectory() as tmpdir:
-            row = _case_summary(case, task_report, ['energy'], Path(tmpdir))
+            row = case_summary(case, task_report, ['energy'], Path(tmpdir))
 
         self.assertEqual(row['dmrg_state_count'], 2)
         self.assertEqual(row['first_excitation_energy'], '0.3 a.u.')
@@ -250,41 +250,22 @@ class AdaptiveExecutionTests(StudyAgentTestCase):
             'observables': ['energy'],
         }
         with tempfile.TemporaryDirectory() as tmpdir:
-            first_report = run_adaptive_study(study_spec, work_dir=tmpdir, locale='en')
+            options = {'max_fci_sites': 4}
+            first_report = run_adaptive_study(study_spec, work_dir=tmpdir, locale='en', options=options)
             resumed_report = run_adaptive_study(
-                study_spec,
+                dict(study_spec, adaptive=options),
                 work_dir=tmpdir,
                 locale='en',
                 resume_study_id=first_report['study_id'],
+            )
+            changed_report = run_adaptive_study(
+                dict(study_spec, sweep={'U': [8]}), work_dir=tmpdir, locale='en',
+                options=options, resume_study_id=first_report['study_id'],
             )
 
         self.assertEqual(resumed_report['study_id'], first_report['study_id'])
         self.assertEqual(resumed_report['adaptive']['initial_scan_report']['execution']['counts']['resumed'], 1)
         self.assertEqual(resumed_report['adaptive']['refined_report']['execution']['counts']['resumed'], 1)
-
-    def test_adaptive_study_rejects_resume_directory_for_a_different_request(self):
-        original_spec = {
-            'name': 'adaptive-resume-dimer',
-            'objective': 'reuse only matching adaptive dimer cases',
-            'system_type': 'model_hamiltonian',
-            'base_model_spec': hubbard_dimer_spec(),
-            'base_task': {'solver': 'ccsd'},
-            'sweep': {'U': [0]},
-            'observables': ['energy'],
-        }
-        changed_spec = {
-            **original_spec,
-            'sweep': {'U': [8]},
-        }
-        with tempfile.TemporaryDirectory() as tmpdir:
-            first_report = run_adaptive_study(original_spec, work_dir=tmpdir, locale='en')
-            changed_report = run_adaptive_study(
-                changed_spec,
-                work_dir=tmpdir,
-                locale='en',
-                resume_study_id=first_report['study_id'],
-            )
-
         self.assertNotEqual(changed_report['study_id'], first_report['study_id'])
 
     def test_adaptive_study_stops_when_initial_scan_is_blocked(self):
@@ -324,6 +305,7 @@ class AdaptiveExecutionTests(StudyAgentTestCase):
         self.assertTrue(any('Holstein-Hubbard' in reason for reason in issue['reasons']))
         self.assertTrue(any('initial_scan_blocked' in decision.get('tags', []) for decision in report['adaptive']['initial_scan_decisions']))
         self.assertEqual(report['comparison_table'][0]['status'], 'blocked')
+        self.assertEqual(report['comparison_table'][0]['attempt_count'], 0)
         artifact_kinds = {item['kind'] for item in report['artifacts']}
         self.assertIn('adaptive-initial-scan-plan', artifact_kinds)
         self.assertIn('adaptive-decision-log', artifact_kinds)

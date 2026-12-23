@@ -44,7 +44,7 @@ class TaskInspectionTests(unittest.TestCase):
         self.log = self.run / 'solver-dmet' / 'log-libdmet-output.log'
         self.log.parent.mkdir()
 
-    def test_parser_keeps_active_and_completed_sweeps_separate_and_resets_stage(self):
+    def test_running_view_keeps_complete_sweeps_and_ignores_truncated_log_lines(self):
         parsed = parse_sweep_progress(header(7) + RESULT + header(8))
         self.assertEqual(parsed['observed_sweep']['sweep_index'], 8)
         self.assertEqual(parsed['last_completed_sweep']['sweep_index'], 7)
@@ -53,7 +53,6 @@ class TaskInspectionTests(unittest.TestCase):
         self.assertIsNone(parse_sweep_progress(RESULT))
         self.assertIsNone(parse_sweep_progress('cycle= 2 E= -3 delta_E= 1e-4'))
 
-    def test_running_view_is_bounded_read_only_and_ignores_partial_last_line(self):
         self.log.write_text('x' * (LOG_TAIL_BYTES * 3) + '\n' + header(7) + RESULT + header(8) + RESULT.rstrip())
         before = {p: p.read_bytes() for p in self.run.rglob('*') if p.is_file()}
         with patch.object(self.executor, 'fetch', side_effect=AssertionError('Do not collect')):
@@ -152,7 +151,10 @@ class TaskViewMCPTests(unittest.IsolatedAsyncioTestCase):
 
     @with_client
     async def test_card_resource_fallback_and_reconnect_do_not_submit(self):
+        from mcp import Client
+        from pyscf_agent.mcp_server.server import create_server
         from pyscf_agent.mcp_server.task_view import TASK_VIEW_URI
+
         tools = {tool.name: tool.model_dump(by_alias=True) for tool in (await self.client.list_tools()).tools}
         self.assertEqual(tools['show_task']['_meta']['ui']['resourceUri'], TASK_VIEW_URI)
         self.assertEqual(tools['refresh_task_view']['_meta']['ui']['visibility'], ['app'])
@@ -172,11 +174,7 @@ class TaskViewMCPTests(unittest.IsolatedAsyncioTestCase):
         outside = {**job['handle'], 'work_dir': str(self.root.parent)}
         self.assertTrue((await self.client.call_tool('show_task', {'handle': outside})).is_error)
 
-    @with_client
-    async def test_open_monitor_validates_handle_and_never_submits(self):
-        from mcp import Client
-        from pyscf_agent.mcp_server.server import create_server
-        job = await self.call('submit_task', task_spec=H2, run_id='monitor-open')
+        # Reconnect the same handle with a workbench available.
         workbench = Mock()
         workbench.open_task.return_value = {'url': 'http://127.0.0.1:1234/task-monitor/'}
         server = create_server(self.service, work_dir=self.root, executor_description=self.executor.describe(),

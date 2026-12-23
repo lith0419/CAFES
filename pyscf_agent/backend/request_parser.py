@@ -5,10 +5,12 @@ import re
 from typing import Any, Dict, Optional
 
 from ..registry.platform import molecular_method_request_variant, normalize_molecular_method
+from ..task_input import inferred_task_type
 from ..contracts import (
     BASIS_SET_PATTERN,
     COMMON_XC_FUNCTIONALS,
     REQUEST_HINT_KEYS,
+    SUPPORTED_METHODS,
     SUPPORTED_MODEL_SOLVERS,
 )
 
@@ -42,17 +44,30 @@ def _normalize_method_name(value: Any) -> str:
     return str(normalize_molecular_method(value, default='hf'))
 
 
-def _detect_post_hf_method(text: str) -> Optional[str]:
+_COUPLED_CLUSTER = re.compile(
+    r'\bccsd(?:\s*\(\s*t\s*\)(?!\w)|[-_ ]?t\b|[ \t]+triples\b|\b)', re.IGNORECASE,
+)
+
+
+def _detect_post_hf_method(source: str) -> Optional[str]:
+    # A comparison may name CCSD(T) first and CCSDT later. Preserve any
+    # unsupported choice for validation instead of silently dropping it.
+    coupled_cluster = None
+    for match in _COUPLED_CLUSTER.finditer(source):
+        name = match.group()
+        method = _normalize_method_name(re.sub(r'\s+', '', name) if '(' in name else name)
+        if method not in SUPPORTED_METHODS:
+            return method
+        coupled_cluster = coupled_cluster or method
+    text = source.lower()
     if re.search(r'\bcasscf\b|\bcomplete[- ]active[- ]space[- ]scf\b', text):
         return 'casscf'
     if re.search(r'\bcasci\b|\bcomplete[- ]active[- ]space[- ]ci\b', text):
         return 'casci'
     if re.search(r'\b(?:full[- ]?ci|fullci|fci)\b', text):
         return 'fci'
-    if re.search(r'\bccsd\s*\(\s*t\s*\)(?![a-z0-9])|\bccsd[- ]?t\b|\bccsdt\b|\bccsd triples\b', text):
-        return 'ccsd_t'
-    if re.search(r'\bccsd\b', text):
-        return 'ccsd'
+    if coupled_cluster:
+        return coupled_cluster
     if re.search(r'\bmp2\b', text):
         return 'mp2'
     return None
@@ -69,7 +84,8 @@ _OLD_CHOICE = re.compile(
     re.IGNORECASE,
 )
 _REJECTED_CHOICE = re.compile(
-    r"\b(?:instead\s+of|in\s+place\s+of|rather\s+than|avoid|(?:do\s+not|don['’]t|never)\s+(?:use|choose|run)"
+    r"\b(?:instead\s+of|in\s+place\s+of|rather\s+than|avoid|(?:do\s+not|don['’]t|never)\s+(?:use|choose|run|calculate|compute|include)"
+    r"|(?:omit|skip|exclude|without|(?-i:no))(?=\s+ccsd)"
     # Uppercase NO may be the molecule in "use NO with MP2".
     r"|(?:use|choose|run)\s+(?-i:no)"
     r"|not(?!\s+(?:only|change|modify|alter)\b))\s+"
@@ -84,6 +100,45 @@ def method_choices(text: str) -> tuple[str, str]:
     revised = _OLD_CHOICE.sub(' ', revised)
     rejected = _REJECTED_CHOICE.findall(revised)
     return _REJECTED_CHOICE.sub(' ', revised), ' '.join(rejected)
+
+
+def request_revisions(text: str) -> list[str]:
+    """Read explicit corrections like separate turns, newest first."""
+    return re.split(
+        r'\bactually\b|(?:[.,;]\s*|\bthen\s+)(?=(?:switch|change)\s+to\b)',
+        text, flags=re.IGNORECASE,
+    )[::-1]
+
+
+def _method_hint(source: str) -> tuple[Optional[str], Optional[str], str]:
+    """Select the latest method revision, keeping unrelated hints from the whole request."""
+    for revision in request_revisions(source):
+        preferred, _ = method_choices(revision)
+        text = preferred.lower()
+        method = _detect_post_hf_method(preferred)
+        xc = _extract_xc_from_text(text)
+        if not method:
+            if re.search(r'\b(?:hf|rhf|uhf|hartree-fock|hartree fock)\b', text):
+                method = 'hf'
+            elif xc or re.search(r'\bdft\b', text):
+                method = 'dft'
+        if method:
+            return method, xc, text
+    return None, None, method_choices(source)[0].lower()
+
+
+def unsupported_coupled_cluster_request(text: str) -> Optional[str]:
+    """Check the user's intended method before a planner can substitute another."""
+    if not _COUPLED_CLUSTER.search(text):
+        return None
+    for revision in request_revisions(text):
+        preferred, rejected = method_choices(revision)
+        method = _detect_post_hf_method(preferred)
+        if method:
+            return method if method not in SUPPORTED_METHODS else None
+        if _COUPLED_CLUSTER.search(rejected) or parse_user_request(revision).get('method'):
+            break
+    return None
 
 
 def _extract_basis_from_text(text: str) -> Optional[str]:
@@ -228,34 +283,31 @@ def parse_user_request(user_request: str) -> Dict[str, Any]:
     lower = source.lower()
 
     if 'task_type' not in parsed:
-        if 'model_hamiltonian' in parsed or 'model_hamiltonian_input_file' in parsed:
+        domain = inferred_task_type(parsed, parsed)
+        if domain == 'model_hamiltonian' or parsed.get('model_hamiltonian_input_file') is not None:
             parsed['task_type'] = 'model_hamiltonian'
-        elif 'periodic' in parsed or 'periodic_structure_text' in parsed:
+        elif domain == 'periodic' or 'periodic_structure_text' in parsed:
             parsed['task_type'] = 'periodic'
         elif re.search(r'\b(?:model hamiltonian|hubbard model|hubbard-model)\b', lower):
             parsed['task_type'] = 'model_hamiltonian'
         elif re.search(r'\b(?:periodic|crystal|solid-state|solid state|poscar|cif|k-point|k point)\b', lower):
             parsed['task_type'] = 'periodic'
 
-    preferred, _ = method_choices(source)
-    method_text = preferred.lower()
-    if 'xc' not in parsed:
-        detected_xc = _extract_xc_from_text(method_text)
-        if detected_xc:
-            parsed['xc'] = detected_xc
+    detected_method, detected_xc, method_text = _method_hint(source)
+    method_fields = parsed['method'] if isinstance(parsed.get('method'), dict) else {}
+    if detected_xc and 'xc' not in parsed and 'xc' not in method_fields:
+        parsed['xc'] = detected_xc
 
-    if 'basis' not in parsed:
+    system = parsed['system'] if isinstance(parsed.get('system'), dict) else {}
+    if 'basis' not in parsed and 'basis' not in system:
         detected_basis = _extract_basis_from_text(lower)
         if detected_basis:
             parsed['basis'] = detected_basis
 
-    detected_post_hf = _detect_post_hf_method(method_text)
     if 'method' not in parsed:
-        if detected_post_hf:
-            parsed['method'] = detected_post_hf
-        elif re.search(r'\b(?:hf|rhf|uhf|hartree-fock|hartree fock)\b', method_text):
-            parsed['method'] = 'hf'
-        elif parsed.get('xc') or re.search(r'\bdft\b', method_text):
+        if detected_method:
+            parsed['method'] = detected_method
+        elif parsed.get('xc'):
             parsed['method'] = 'dft'
     elif isinstance(parsed.get('method'), str):
         explicit_method = parsed['method'].strip().lower()
@@ -265,7 +317,7 @@ def parse_user_request(user_request: str) -> Dict[str, Any]:
         else:
             parsed['method'] = _normalize_method_name(parsed['method'])
 
-    if parsed.get('method') == 'hf':
+    if parsed.get('method') == 'hf' and 'restricted' not in parsed:
         if re.search(r'\buhf\b', method_text):
             parsed.update(molecular_method_request_variant('uhf'))
         elif re.search(r'\brhf\b', method_text):

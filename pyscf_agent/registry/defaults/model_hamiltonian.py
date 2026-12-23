@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List
 
+from .task_input import BLOCK2_ALIASES, CCSD_T_ALIASES, FCI_ALIASES
+
 
 def build_model_hamiltonian_families(
     item_factory: Callable[..., Any],
@@ -35,7 +37,7 @@ def build_model_hamiltonian_families(
                 'CCSD(T)',
                 'model_hamiltonian.solver',
                 metadata={
-                    'aliases': ['ccsd(t)', 'ccsd-t', 'ccsdt', 'ccsd triples'],
+                    'aliases': list(CCSD_T_ALIASES),
                     'result_field': 'triples_correction',
                     'result_shape': 'scalar',
                     'unit': 'a.u.',
@@ -48,9 +50,7 @@ def build_model_hamiltonian_families(
                 'model_hamiltonian.solver',
                 metadata={
                     'aliases': [
-                        'full ci',
-                        'full-ci',
-                        'fullci',
+                        *FCI_ALIASES,
                         'exact',
                         'exact diagonalization',
                         'exact-diagonalization',
@@ -77,7 +77,7 @@ def build_model_hamiltonian_families(
                 'model_hamiltonian.solver',
                 required_provider_ids=('provider.block2',),
                 metadata={
-                    'aliases': ['block2', 'block2-dmrg', 'dmrg'],
+                    'aliases': list(BLOCK2_ALIASES),
                     'requires_representation': 'finite_cluster',
                     'optional_dependency': 'block2',
                     'supports_spin_resolved_rdms': True,
@@ -221,12 +221,12 @@ def build_model_hamiltonian_families(
                                 'source_case_id': {'type': 'string'},
                                 'source_run_id': {'type': 'string'},
                                 'path': {'type': 'string'},
-                                'sha256': {'type': 'string'},
+                                'sha256': {'type': 'string', 'meaning': 'Optional and ignored; kept for requests saved before 0.3.1.'},
                                 'allow_beta_change': {'type': 'boolean', 'default': False,
                                     'meaning': 'Explicitly allow a different positive finite beta for a density-only warm start; both source and target must enable Fermi smearing. All other compatibility checks remain strict.'},
                             },
                             'additionalProperties': False,
-                            'meaning': 'Finite-graph or translational warm start from a converged DMET mean-field density in the same execution mode and basis. Specify a Study source_case_id or an absolute artifact path with sha256. Overrides the analytic density seed; target U/V rebuild the physical baseline and the auxiliary correction defaults to zero. Translated sources must preserve the impurity-supercell symmetry; their target HF baseline is projected to the existing cell-local potential.',
+                            'meaning': 'Finite-graph or translational warm start from a converged DMET mean-field density in the same execution mode and basis. Specify a Study source_case_id or an absolute artifact path. Overrides the analytic density seed; target U/V rebuild the physical baseline and the auxiliary correction defaults to zero. Translated sources must preserve the impurity-supercell symmetry; their target HF baseline is projected to the existing cell-local potential.',
                         },
                         'correlation_potential_source': {
                             'type': 'object', 'default': None,

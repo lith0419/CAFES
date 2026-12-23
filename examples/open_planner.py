@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import sys
@@ -19,16 +18,13 @@ from computational_study_agent.example_storage import read_example_json  # noqa:
 
 
 def verify_sources() -> int:
-    """Verify all public source copies without accessing the author's archives."""
+    """Read every bundled source without accessing the author's archives."""
     manifest = json.loads((EXAMPLES / 'manifest.json').read_text())
     verified = set()
     for study in manifest['studies']:
         for source in study['sources']:
             path = (EXAMPLES / source['path']).resolve()
             path.relative_to(EXAMPLES.resolve())
-            data = path.read_bytes()
-            if hashlib.sha256(data).hexdigest() != source['sha256']:
-                raise ValueError(f'Source checksum mismatch: {source["path"]}')
             read_example_json(path)
             verified.add(source['path'])
     return len(verified)
@@ -48,10 +44,10 @@ def main() -> int:
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--no-open-browser', action='store_true')
     parser.add_argument('--verify-sources', action='store_true',
-                        help='Verify bundled source checksums and exit.')
+                        help='Check that every bundled source can be read, then exit.')
     args = parser.parse_args()
     if args.verify_sources:
-        print(f'Verified {verify_sources()} bundled source files.', flush=True)
+        print(f'Read {verify_sources()} bundled source files.', flush=True)
         return 0
     work_dir = args.work_dir.expanduser().resolve()
     ids = prepare(work_dir)

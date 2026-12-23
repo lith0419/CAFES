@@ -11,10 +11,12 @@ from .capabilities import (
     molecular_request_contract_issues,
 )
 from .planner import build_study_plan
-from .schema import StudyPlan, StudySpec, observables_shape_issue
+from .schema import StudyPlan, StudySpec, check_design_fields, observables_shape_issue
 from .transformations import validate_model_parameter_updates
 from .costing import estimate_case_cost
 from .normalization import (
+    canonical_task_input,
+    model_solver_input,
     normalize_study_mode,
     normalize_system_type,
     solver_contract,
@@ -57,8 +59,16 @@ def _validate_sweep(sweep: Dict[str, Any], *, system_type: str, registry: StudyC
             issues.append(_issue('error', 'unsupported_model_parameter', 'Unsupported model Hamiltonian sweep parameter: {0}'.format(parameter), path))
         if system_type == 'molecular' and parameter == 'method':
             for index, method in enumerate(values if isinstance(values, list) else []):
+                method = canonical_task_input({'method': method})['method'].get('name')
                 if not registry.supports_molecular_method(str(method)):
-                    issues.append(_issue('error', 'unsupported_molecular_method', 'Unsupported molecular method: {0}'.format(method), '{0}[{1}]'.format(path, index)))
+                    issues.append(_issue('error', 'unsupported_molecular_method',
+                                         registry.unsupported_method_message(method), f'{path}[{index}]'))
+        if system_type == 'model_hamiltonian' and parameter == 'solver':
+            for index, value in enumerate(values if isinstance(values, list) else []):
+                solver, _ = solver_contract(value)
+                if not registry.supports_model_solver(solver):
+                    issues.append(_issue('error', 'unsupported_model_solver',
+                                         registry.unsupported_solver_message(solver), f'{path}[{index}]'))
     return issues
 
 
@@ -250,7 +260,11 @@ def validate_study_spec(spec: Any, registry: StudyCapabilityView = None) -> List
     capability_registry = registry or default_study_capabilities()
     issues: List[ValidationIssue] = []
     try:
-        study_spec = spec if isinstance(spec, StudySpec) else StudySpec.from_dict(spec)
+        if isinstance(spec, StudySpec):
+            study_spec = spec
+            check_design_fields(spec.case_design, spec.sweep)
+        else:
+            study_spec = StudySpec.from_input(spec)
     except Exception as exc:
         return [_issue('error', 'invalid_study_spec', 'StudySpec is invalid: {0}'.format(exc), '')]
     if study_spec.system_type == 'model_hamiltonian':
@@ -297,45 +311,83 @@ def validate_study_spec(spec: Any, registry: StudyCapabilityView = None) -> List
             issues.append(_issue('error', 'invalid_base_task', 'base_task must be an object', 'base_task'))
         elif not study_spec.sweep and not study_spec.case_design:
             # For scans, each resolved request supplies its own method and functional.
-            method = str(base_task.get('method') or 'hf').lower()
+            try:
+                method_fields = canonical_task_input(base_task).get('method', {})
+            except ValueError as exc:
+                issues.append(_issue('error', 'invalid_task_input', str(exc), 'base_task'))
+                return issues
+            method = str(method_fields.get('name') or 'hf')
             if not capability_registry.supports_molecular_method(method):
-                issues.append(_issue('error', 'unsupported_molecular_method', 'Unsupported molecular method: {0}'.format(method), 'base_task.method'))
-            if method == 'dft' and not base_task.get('xc'):
+                issues.append(_issue('error', 'unsupported_molecular_method',
+                                     capability_registry.unsupported_method_message(method), 'base_task.method'))
+            if method == 'dft' and not method_fields.get('xc'):
                 issues.append(_issue('error', 'missing_xc', 'DFT molecular studies require an xc functional', 'base_task.xc'))
     if system_type == 'model_hamiltonian':
         if not study_spec.base_model_spec and not study_spec.base_model_input_file:
             issues.append(_issue('error', 'missing_model_spec', 'Model Hamiltonian studies require base_model_spec or base_model_input_file', 'base_model_spec'))
+        solver_path = 'base_task.solver'
         base_solver = None
         if isinstance(study_spec.base_task, dict):
-            raw_base_solver, _base_solver_options = solver_contract(study_spec.base_task.get('solver'))
-            if raw_base_solver:
-                base_solver = raw_base_solver.lower()
-        if base_solver is None and (
+            base_solver, _ = solver_contract(model_solver_input(study_spec.base_task))
+            if base_solver and not solver_contract(study_spec.base_task.get('solver'))[0]:
+                solver_path = 'base_task.method'
+        if not base_solver and (
             not study_spec.base_model_input_file
             and isinstance(study_spec.base_model_spec, dict)
         ):
-            raw_base_solver, _base_solver_options = solver_contract(study_spec.base_model_spec.get('solver'))
-            if raw_base_solver:
-                base_solver = raw_base_solver.lower()
+            base_solver, _ = solver_contract(study_spec.base_model_spec.get('solver'))
+            solver_path = 'base_model_spec.solver'
         if size_policy and isinstance(study_spec.base_task, dict) and not study_spec.base_task.get('solver'):
             base_solver = size_check.SOLVER_ID
         has_solver_sweep = isinstance(study_spec.sweep, dict) and isinstance(study_spec.sweep.get('solver'), list) and bool(study_spec.sweep.get('solver'))
-        if base_solver is None and not has_solver_sweep:
+        if not base_solver and not has_solver_sweep:
             issues.append(_issue(
                 'error',
                 'missing_model_solver',
                 'Model Hamiltonian studies require an explicit solver. Recommended: fci for small exact benchmarks, block2_dmrg or dmet for supported larger correlated models, ccsd/ccsd_t for approximate correlated comparisons, or mp2 when explicitly requested.',
                 'base_task.solver',
             ))
-        elif base_solver is not None and not capability_registry.supports_model_solver(base_solver):
-            issues.append(_issue('error', 'unsupported_model_solver', 'Unsupported model Hamiltonian solver: {0}'.format(base_solver), 'base_task.solver'))
+        elif base_solver and not capability_registry.supports_model_solver(base_solver):
+            issues.append(_issue('error', 'unsupported_model_solver',
+                                 capability_registry.unsupported_solver_message(base_solver), solver_path))
         if study_spec.base_model_spec and not study_spec.base_model_input_file:
-            for message in validate_model_hamiltonian_spec(study_spec.base_model_spec, str(base_solver or 'fci')):
+            solver = capability_registry.canonical_model_solver(base_solver) or base_solver or 'fci'
+            for message in validate_model_hamiltonian_spec(study_spec.base_model_spec, solver):
                 issues.append(_issue('error', 'invalid_base_model_spec', message, 'base_model_spec'))
     return issues
 
 
-def validate_study_plan(plan: Any, registry: StudyCapabilityView = None) -> List[ValidationIssue]:
+def _model_task_issues(case, errors, path, registry, dmet_issue_cases):
+    """Keep Study error paths and group identical provider failures across a scan."""
+    issues = []
+    inputs = case.inputs
+    raw_solver = inputs.get('solver', {}).get('name') or 'fci'
+    solver = registry.canonical_model_solver(raw_solver)
+    if not solver:
+        issues.append(_issue('error', 'unsupported_model_solver',
+                             registry.unsupported_solver_message(raw_solver), path + '.solver'))
+    for error in errors:
+        code, message = error['code'], error['message']
+        if code in ('invalid_dmet_model_request', 'unsupported_model_dmet_provider'):
+            if code == 'unsupported_model_dmet_provider':
+                provider = (inputs.get('embedding') or {}).get('provider')
+                message = 'Unsupported model DMET provider: ' + str(provider)
+            dmet_issue_cases.setdefault(message, []).append(case.case_id)
+        elif code == 'invalid_model_hamiltonian':
+            issues.append(_issue('error', 'invalid_case_model_spec', message, path + '.model_hamiltonian.spec'))
+        elif code == 'invalid_kuhf_model_request':
+            issues.append(_issue('error', 'invalid_kuhf_case_request', message, path))
+        elif code == 'unsupported_model_solver':
+            if solver:
+                issues.append(_issue('error', code, message, path + '.solver'))
+        else:
+            issues.append(_issue('error', code, message, path))
+    return issues
+
+
+def validate_study_plan(
+    plan: Any, registry: StudyCapabilityView = None, *, reuse_compiled: bool = False,
+) -> List[ValidationIssue]:
     capability_registry = registry or default_study_capabilities()
     issues: List[ValidationIssue] = []
     try:
@@ -344,6 +396,7 @@ def validate_study_plan(plan: Any, registry: StudyCapabilityView = None) -> List
         return [_issue('error', 'invalid_study_plan', 'StudyPlan is invalid: {0}'.format(exc), '')]
     from computational_study_agent.grid.refinement import validate_plan_contract
     from . import lattice_size_convergence as size_check
+    from .task_input import resolve_study_task
     try:
         validate_plan_contract(study_plan)
     except (ValueError, TypeError) as exc:
@@ -364,67 +417,72 @@ def validate_study_plan(plan: Any, registry: StudyCapabilityView = None) -> List
             issues.append(_issue('error', 'duplicate_case_id', 'Duplicate case_id: {0}'.format(case.case_id), path + '.case_id'))
         seen_case_ids.add(case.case_id)
         if not isinstance(case.request, dict) or not case.request:
+            case.prepared_task = {}
             issues.append(_issue('error', 'invalid_case_request', 'Each case must contain a request object', path + '.request'))
             continue
+        if system_type == 'model_hamiltonian':
+            try:
+                inputs = case.inputs
+            except (TypeError, ValueError) as exc:
+                case.prepared_task = {}
+                issues.append(_issue('error', 'invalid_task_input', str(exc), path + '.request'))
+                continue
+            model_payload = inputs.get('model_hamiltonian')
+            if not isinstance(model_payload, dict) or not isinstance(model_payload.get('spec'), dict):
+                case.prepared_task = {}
+                issues.append(_issue('error', 'missing_case_model_spec', 'Model Hamiltonian case requests require model_hamiltonian.spec', path + '.request.model_hamiltonian.spec'))
+                continue
+            # A task input file takes precedence over the inline model in the
+            # backend. The Study planner already froze base_model_input_file.
+            if model_payload.get('input_file') or 'model_hamiltonian_input_file' in inputs:
+                case.prepared_task = {}
+                issues.append(_issue(
+                    'error', 'invalid_case_model_spec',
+                    'An input file cannot override a planned model. Use base_model_input_file in the StudySpec.',
+                    path + '.request.model_hamiltonian.spec',
+                ))
+                continue
+        resolved = resolve_study_task(
+            case, system_type, deferred_case_ids=seen_case_ids, reuse_compiled=reuse_compiled,
+        )
+        task_errors = resolved.errors
         if system_type == 'molecular':
-            from .task_input import prepare_molecular_task
-
-            _task_spec, task_errors = prepare_molecular_task(
-                case, refresh=True, deferred_case_ids=seen_case_ids - {case.case_id},
-            )
             issues.extend(_issue('error', error['code'], error['message'], path + '.request')
                           for error in task_errors)
-            raw_method = case.request.get('method') or 'hf'
+            # A builder error leaves only the authored shorthand. It cannot
+            # establish which normalized fields are missing for scientific review.
+            reported = {error['code'] for error in task_errors}
+            if resolved.task_spec is None or 'invalid_task_input' in reported:
+                continue
+            task = resolved.task_spec
+            fields = task['method']
+            raw_method = fields.get('name') or 'hf'
             method = capability_registry.canonical_molecular_method(raw_method)
             if not method:
-                issues.append(_issue('error', 'unsupported_molecular_method', 'Unsupported molecular method: {0}'.format(raw_method), path + '.request.method'))
-            if method == 'dft' and not case.request.get('xc'):
+                issues.append(_issue('error', 'unsupported_molecular_method',
+                                     capability_registry.unsupported_method_message(raw_method), path + '.request.method'))
+            if method == 'dft' and not fields.get('xc') and 'missing_xc' not in reported:
                 issues.append(_issue('error', 'missing_xc', 'DFT molecular cases require an xc functional', path + '.request.xc'))
-            issues.extend(_validate_molecular_request_contract(case.request, capability_registry, path + '.request'))
+            issues.extend(issue for issue in _validate_molecular_request_contract(
+                task, capability_registry, path + '.request',
+            ) if issue.code not in reported)
         elif system_type == 'model_hamiltonian':
-            raw_solver = case.request.get('solver') or 'fci'
-            raw_solver_name, _solver_options = solver_contract(raw_solver)
-            solver = capability_registry.canonical_model_solver(raw_solver_name)
-            if not solver:
-                issues.append(_issue('error', 'unsupported_model_solver', 'Unsupported model Hamiltonian solver: {0}'.format(raw_solver_name), path + '.request.solver'))
-                solver = raw_solver_name.lower()
-            model_payload = case.request.get('model_hamiltonian')
-            model_spec = model_payload.get('spec') if isinstance(model_payload, dict) else None
-            if not isinstance(model_spec, dict):
-                issues.append(_issue('error', 'missing_case_model_spec', 'Model Hamiltonian case requests require model_hamiltonian.spec', path + '.request.model_hamiltonian.spec'))
-            else:
-                for message in validate_model_hamiltonian_spec(model_spec, solver):
-                    issues.append(_issue('error', 'invalid_case_model_spec', message, path + '.request.model_hamiltonian.spec'))
-                if solver == 'dmet':
-                    from pyscf_agent.providers.libdmet import validate_dmet_model_request
-                    provider = (case.request.get('embedding') or {}).get('provider', 'libdmet')
-                    if provider == 'libdmet2':
-                        from pyscf_agent.providers.libdmet2.model_contracts import validate_model_dmet_request
-                        dmet_errors, _configuration = validate_model_dmet_request(model_spec, _solver_options)
-                    elif provider == 'libdmet':
-                        dmet_errors, _configuration = validate_dmet_model_request(model_spec, _solver_options)
-                    else:
-                        dmet_errors = ['Unsupported model DMET provider: ' + str(provider)]
-                    for message in dmet_errors:
-                        dmet_issue_cases.setdefault(message, []).append(case.case_id)
-                elif solver == size_check.SOLVER_ID:
-                    from pyscf_agent.backend.model_hamiltonian.kuhf import prepare_kuhf_model
-
-                    try:
-                        prepare_kuhf_model(model_spec, _solver_options)
-                    except (ValueError, TypeError) as exc:
-                        issues.append(_issue('error', 'invalid_kuhf_case_request', str(exc), path + '.request'))
-                estimate = estimate_case_cost(case, system_type)
-                if estimate.get('full_diagonalization') and estimate.get('full_diagonalization_supported') is False:
-                    issues.append(_issue(
-                        'error',
-                        'unsupported_full_fci_diagonalization',
-                        'Full FCI diagonalization for diagnostics requires determinant space no larger than {0:,}; this case has {1:,}.'.format(
-                            int(estimate.get('full_diagonalization_limit') or 0),
-                            int(estimate.get('determinant_count') or 0),
-                        ),
-                        path + '.request.analysis.outputs',
-                    ))
+            issues.extend(_model_task_issues(
+                case, task_errors, path + '.request', capability_registry, dmet_issue_cases,
+            ))
+            if task_errors:
+                continue
+            estimate = estimate_case_cost(case, system_type)
+            if estimate.get('full_diagonalization') and estimate.get('full_diagonalization_supported') is False:
+                issues.append(_issue(
+                    'error',
+                    'unsupported_full_fci_diagonalization',
+                    'Full FCI diagonalization for diagnostics requires determinant space no larger than {0:,}; this case has {1:,}.'.format(
+                        int(estimate.get('full_diagonalization_limit') or 0),
+                        int(estimate.get('determinant_count') or 0),
+                    ),
+                    path + '.request.analysis.outputs',
+                ))
     for message, case_ids in dmet_issue_cases.items():
         affected = (
             'Affects all {0} planned cases.'.format(len(case_ids))
@@ -454,8 +512,17 @@ def validate_study_workflow(spec: Any, registry: StudyCapabilityView = None) -> 
     return issues
 
 
+class StudyPlanValidationError(ValueError):
+    """Retain per-case diagnostics for callers that report a blocked scan."""
+
+    def __init__(self, issues: Iterable[ValidationIssue]):
+        self.errors = tuple(issue for issue in issues if issue.severity == 'error')
+        super().__init__('; '.join(f'{item.path or item.code}: {item.message}' for item in self.errors))
+
+
 def assert_valid_study_plan(plan: Any, registry: StudyCapabilityView = None) -> None:
-    issues = validate_study_plan(plan, registry)
+    # Always check the current plan and its dependencies. An application
+    # service may have just compiled these same cases before calling the runner.
+    issues = validate_study_plan(plan, registry, reuse_compiled=True)
     if has_errors(issues):
-        messages = '; '.join('{0}: {1}'.format(issue.path or issue.code, issue.message) for issue in issues if issue.severity == 'error')
-        raise ValueError(messages)
+        raise StudyPlanValidationError(issues)

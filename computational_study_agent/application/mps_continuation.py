@@ -5,8 +5,13 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 from typing import Any, Dict, Optional
+from pyscf_agent.executors import get_local_executor
+from ..execution_receipts import same_executor
+from ..costing import approve_plan_cost, bind_continuation_budget, same_approval
 from ..gates.presentation import build_report_workflow
 from ..schema import StudyPlan
+from ..study_store import StudyStore
+from .preparation import bind_continuation_resources
 
 
 def run_result_mps_continuation(
@@ -62,47 +67,23 @@ def run_result_mps_continuation(
     source_executor = (
         decisions[0].get('source_executor') if isinstance(decisions[0], dict) else None
     )
-    describe_executor = getattr(self._task_executor, 'describe', None)
-    current_executor = describe_executor() if callable(describe_executor) else None
-    identity_fields = (
-        'executor_id',
-        'execution_mode',
-        'location',
-        'transport',
-        'remote_profile',
-    )
-    if (
-        isinstance(source_executor, dict)
-        and source_executor
-        and isinstance(current_executor, dict)
-    ):
-        source_identity = {
-            key: source_executor.get(key)
-            for key in identity_fields
-            if source_executor.get(key) is not None
-        }
-        current_identity = {
-            key: current_executor.get(key)
-            for key in identity_fields
-            if current_executor.get(key) is not None
-        }
-        if source_identity != current_identity:
-            result.update(
-                {
-                    'status': 'unavailable',
-                    'summary': 'block2 MPS continuation must use the same execution target and remote profile as the source checkpoint.',
-                    'plan': copy.deepcopy(continuation_plan),
-                    'decisions': copy.deepcopy(decisions),
-                    'approval': copy.deepcopy(approval_contract),
-                }
-            )
-            return result
+    if source_executor and not same_executor(source_executor, self._task_executor or get_local_executor()):
+        result.update(
+            {
+                'status': 'unavailable',
+                'summary': 'block2 MPS continuation must use the same execution target and remote profile as the source checkpoint.',
+                'plan': copy.deepcopy(continuation_plan),
+                'decisions': copy.deepcopy(decisions),
+                'approval': copy.deepcopy(approval_contract),
+            }
+        )
+        return result
+    bind_continuation_resources(self, continuation_plan, resource_profile)
+    bind_continuation_budget(approval_contract, {'mps_continuation': continuation_plan})
     supplied = approval if isinstance(approval, dict) else {}
-    expected_token = str(approval_contract.get('approval_token') or '')
-    supplied_token = str(supplied.get('approval_token') or '')
     decision = str(supplied.get('decision') or '').strip().lower()
-    token_matches = bool(supplied_token) and supplied_token == expected_token
-    if decision == 'skip' and token_matches:
+    reviewed = same_approval(adaptive.get('mps_continuation_approval'), approval_contract)
+    if decision == 'skip' and reviewed:
         adaptive = copy.deepcopy(adaptive)
         adaptive['mps_continuation_plan'] = copy.deepcopy(continuation_plan)
         adaptive['mps_continuation_decisions'] = copy.deepcopy(decisions)
@@ -127,7 +108,7 @@ def run_result_mps_continuation(
             }
         )
         return result
-    if decision != 'approve' or not token_matches:
+    if decision != 'approve' or not reviewed:
         adaptive = copy.deepcopy(adaptive)
         adaptive['mps_continuation_plan'] = copy.deepcopy(continuation_plan)
         adaptive['mps_continuation_decisions'] = copy.deepcopy(decisions)
@@ -148,6 +129,7 @@ def run_result_mps_continuation(
         )
         return result
 
+    approve_plan_cost(continuation_plan, require_preview_match=True, stage='mps_continuation')
     refinement_lifecycle = self._begin_approved_refinement(
         report_payload,
         source='mps_continuation_review',
@@ -178,8 +160,9 @@ def run_result_mps_continuation(
         'task_executor': self._task_executor,
         'batch_independent': False,
     }
-    if resource_profile:
-        runner_kwargs['resource_profile'] = resource_profile
+    profile = continuation_plan['resource_policy'].get('resource_profile')
+    if profile:
+        runner_kwargs['resource_profile'] = profile
     continuation_report = self._study_runner(
         StudyPlan.from_dict(
             self._attach_parent_lifecycle(
@@ -217,7 +200,7 @@ def run_result_mps_continuation(
     )
     merged['artifacts'] = list(merged.get('artifacts') or []) + [plan_artifact]
     self._write_result_analysis_artifact(
-        Path(work_dir).expanduser().resolve() / 'adaptive-study-report.json',
+        StudyStore(Path(work_dir).expanduser().resolve()).adaptive_report_path,
         merged,
         kind='adaptive-study-report',
         description='Adaptive study report updated after block2 MPS continuation',

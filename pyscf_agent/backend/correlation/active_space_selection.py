@@ -4,6 +4,8 @@ import copy
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from ...registry import default_registry
+
 
 ESSENTIAL_NATURAL_OCCUPATION_FRACTIONALITY = 0.10
 ESSENTIAL_T2_AMPLITUDE = 0.10
@@ -188,6 +190,7 @@ def evaluate_active_space_candidates(
     target_solver: Optional[str],
 ) -> List[Dict[str, Any]]:
     baseline = {int(index) for index in chemical_baseline_indices}
+    solver = default_registry().canonical_capability_id(target_solver, namespace='molecular.active_space_solver')
     evaluated = []
     for raw_candidate in candidates:
         candidate = copy.deepcopy(raw_candidate)
@@ -201,12 +204,11 @@ def evaluate_active_space_candidates(
             risk_flags.append('active_electron_count_unavailable')
         if baseline and not baseline.issubset(indices):
             risk_flags.append('chemical_valence_manifold_incomplete')
-        solver = str(target_solver or '').strip().lower().replace('-', '_')
         if sector_dimension is None:
             route = 'review_required'
         elif sector_dimension <= 4096:
             route = 'small_exact_sector'
-        elif solver in ('block2', 'block2_dmrg', 'dmrg'):
+        elif solver == 'block2_dmrg':
             route = 'dmrg'
         else:
             route = 'large_active_space'

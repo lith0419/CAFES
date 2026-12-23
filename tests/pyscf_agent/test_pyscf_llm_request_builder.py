@@ -42,7 +42,7 @@ class LLMRequestBuilderTests(unittest.TestCase):
         support.start()
         self.addCleanup(support.stop)
 
-    def test_json_extraction_handles_braces_and_escapes_inside_strings(self):
+    def test_json_extraction_requires_a_valid_outer_object(self):
         from pyscf_agent.request_builder.llm import _extract_json_object
 
         for note in ['literal }', 'literal {', 'quoted "} with a \\ path', '${U}']:
@@ -50,9 +50,6 @@ class LLMRequestBuilderTests(unittest.TestCase):
                 payload = {'notes': note, 'nested': {'value': 4}}
                 text = 'Here is the draft:\n```json\n' + json.dumps(payload) + '\n```'
                 self.assertEqual(_extract_json_object(text), payload)
-
-    def test_json_extraction_rejects_invalid_outer_object(self):
-        from pyscf_agent.request_builder.llm import _extract_json_object
 
         for text in ['No draft yet.', '', '{"name":', '{bad: {"name": "nested"}}']:
             with self.subTest(text=text), self.assertRaises(ValueError):
@@ -159,19 +156,13 @@ class LLMRequestBuilderTests(unittest.TestCase):
             user_payload['supported_workflow_modules'],
         )
 
-    def test_build_prepared_request_uses_structured_seed_without_messages(self):
-        prepared = build_prepared_request([], task_spec={
-            'atom': 'H 0 0 0; H 0 0 0.74',
-            'basis': 'sto-3g',
-            'method': 'hf',
-        })
-
+    def test_structured_seed_requires_geometry_and_basis(self):
+        complete_seed = {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g', 'method': 'hf'}
+        prepared = build_prepared_request([], task_spec=complete_seed)
         self.assertEqual(prepared['status'], 'ready')
         self.assertEqual(prepared['source'], 'structured_seed')
         self.assertIn('"basis": "sto-3g"', prepared['request_text'])
 
-    def test_incomplete_structured_seed_requires_clarification(self):
-        complete_seed = {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g', 'method': 'hf'}
         for missing_field in ('atom', 'basis'):
             with self.subTest(missing_field=missing_field):
                 seed = {key: value for key, value in complete_seed.items() if key != missing_field}
@@ -201,27 +192,30 @@ class LLMRequestBuilderTests(unittest.TestCase):
         self.assertNotIn('method', prepared['structured_request'])
         self.assertFalse(prepared['execution_request_text'])
 
-    def test_missing_explicit_method_does_not_use_unspecified_method_default(self):
-        draft = {
-            'atom': 'H 0 0 0; H 0 0 0.74',
-            'basis': 'sto-3g',
-        }
+    def test_draft_cannot_default_an_explicit_method_functional_or_reference(self):
+        h2 = {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g'}
         prompt = 'Calculate the single-point energy for H 0 0 0; H 0 0 0.74 with STO-3G.'
-        explicit = build_prepared_request(
-            [{'role': 'user', 'content': prompt + ' Use MP2.'}],
-            http_post=_draft_post(draft),
-        )
         unspecified = build_prepared_request(
-            [{'role': 'user', 'content': prompt}],
-            http_post=_draft_post(draft),
+            [{'role': 'user', 'content': prompt}], http_post=_draft_post(h2),
         )
-
-        self.assertEqual(explicit['status'], 'needs_clarification')
-        self.assertEqual(explicit['missing_fields'], ['method'])
-        self.assertNotIn('method', explicit['structured_request'])
-        self.assertFalse(explicit['execution_request_text'])
         self.assertEqual(unspecified['status'], 'ready')
         self.assertEqual(unspecified['structured_request']['method'], 'hf')
+
+        for message, seed, draft, missing in (
+            (prompt + ' Use MP2.', None, h2, 'method'),
+            ('Use PBE for the single-point energy.', dict(h2, basis='6-31g', method='dft'),
+             {'method': 'dft'}, 'xc'),
+            ('Use UHF for the single-point energy.', h2, {'method': 'hf'}, None),
+        ):
+            with self.subTest(message=message):
+                prepared = build_prepared_request(
+                    [{'role': 'user', 'content': message}], task_spec=seed, http_post=_draft_post(draft),
+                )
+                self.assertEqual(prepared['status'], 'needs_clarification')
+                self.assertFalse(prepared['execution_request_text'])
+                if missing:
+                    self.assertEqual(prepared['missing_fields'], [missing])
+                    self.assertNotIn(missing, prepared['structured_request'])
 
     def test_explicit_method_must_match_the_seed_when_the_draft_omits_it(self):
         seed = {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': '6-31g'}
@@ -241,20 +235,6 @@ class LLMRequestBuilderTests(unittest.TestCase):
         self.assertEqual(matching['status'], 'ready')
         self.assertEqual(matching['structured_request']['method'], 'dft')
         self.assertEqual(matching['structured_request']['xc'], 'b3lyp')
-
-    def test_omitted_explicit_functional_does_not_default_to_b3lyp(self):
-        prepared = build_prepared_request(
-            [{'role': 'user', 'content': 'Use PBE for the single-point energy.'}],
-            task_spec={'atom': 'H 0 0 0; H 0 0 0.74', 'basis': '6-31g', 'method': 'dft'},
-            http_post=_draft_post({
-                'method': 'dft',
-            }),
-        )
-
-        self.assertEqual(prepared['status'], 'needs_clarification')
-        self.assertEqual(prepared['missing_fields'], ['xc'])
-        self.assertNotIn('xc', prepared['structured_request'])
-        self.assertFalse(prepared['execution_request_text'])
 
     def test_revision_requires_the_requested_replacement(self):
         seed = {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': '6-31g', 'method': 'dft', 'xc': 'b3lyp'}
@@ -298,63 +278,34 @@ class LLMRequestBuilderTests(unittest.TestCase):
                 self.assertIn(field, prepared['missing_fields'])
                 self.assertFalse(prepared['execution_request_text'])
 
-    def test_omitted_uhf_reference_does_not_default_to_restricted(self):
-        prepared = build_prepared_request(
-            [{'role': 'user', 'content': 'Use UHF for the single-point energy.'}],
-            task_spec={'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g'},
-            http_post=_draft_post({
-                'method': 'hf',
-            }),
-        )
-
-        self.assertEqual(prepared['status'], 'needs_clarification')
-        self.assertFalse(prepared['execution_request_text'])
-
-    def test_build_prepared_request_materializes_qh9_md_defaults(self):
-        prepared = build_prepared_request(
-            [{'role': 'user', 'content': 'Run QH9-compatible MD for this molecule.'}],
-            task_spec={'atom': 'H 0 0 0; H 0 0 0.74'},
-            http_post=_draft_post({
-                'job': 'molecular_dynamics',
-                'molecular_dynamics': {'profile': 'qh9_relaxed_scf'},
-                'request_summary': 'QH9-compatible H2 molecular dynamics',
-                'request': 'Run QH9-compatible MD for this molecule.',
-            }),
-        )
-
-        request = prepared['structured_request']
-        self.assertEqual(prepared['status'], 'ready')
-        self.assertEqual(request['job'], 'molecular_dynamics')
-        self.assertEqual(request['method'], 'dft')
-        self.assertEqual(request['xc'], 'b3lyp')
-        self.assertEqual(request['basis'], 'def2-svp')
-        self.assertEqual(request['outputs'], ['trajectory'])
-        self.assertEqual(request['conv_tol'], 1e-8)
-        self.assertEqual(request['conv_tol_grad'], 3.16e-5)
-        self.assertEqual(request['grid_level'], 3)
-        self.assertEqual(request['diis_space'], 8)
-        self.assertEqual(request['molecular_dynamics']['sample_offset'], 9)
-        self.assertEqual(request['molecular_dynamics']['sample_stride'], 10)
-
-    def test_build_prepared_request_preserves_strict_qh9_and_full_sampling(self):
-        prepared = build_prepared_request(
-            [{'role': 'user', 'content': 'Use QH9 SCF tolerance 1e-13 and save all 100 frames.'}],
-            task_spec={'atom': 'H 0 0 0; H 0 0 0.74'},
-            http_post=_draft_post({
-                'job': 'molecular_dynamics',
-                'molecular_dynamics': {
-                    'profile': 'qh9', 'steps': 100, 'sample_stride': 1, 'sample_offset': 0,
-                },
-                'request_summary': 'Strict QH9 H2 molecular dynamics',
-                'request': 'Use QH9 SCF tolerance 1e-13 and save all 100 frames.',
-            }),
-        )
-        self.assertEqual(prepared['status'], 'ready')
-        request = prepared['structured_request']
-        self.assertEqual(request['conv_tol'], 1e-13)
-        self.assertEqual(request['molecular_dynamics']['profile'], 'qh9')
-        self.assertEqual(request['molecular_dynamics']['sample_stride'], 1)
-        self.assertEqual(request['molecular_dynamics']['sample_offset'], 0)
+    def test_qh9_profiles_keep_their_scf_and_sampling_settings(self):
+        for prompt, settings, tolerance, stride, offset in (
+            ('Run QH9-compatible MD for this molecule.', {'profile': 'qh9_relaxed_scf'}, 1e-8, 10, 9),
+            ('Use QH9 SCF tolerance 1e-13 and save all 100 frames.',
+             {'profile': 'qh9', 'steps': 100, 'sample_stride': 1, 'sample_offset': 0}, 1e-13, 1, 0),
+        ):
+            with self.subTest(profile=settings['profile']):
+                prepared = build_prepared_request(
+                    [{'role': 'user', 'content': prompt}],
+                    task_spec={'atom': 'H 0 0 0; H 0 0 0.74'},
+                    http_post=_draft_post({
+                        'job': 'molecular_dynamics', 'molecular_dynamics': settings,
+                        'request_summary': 'QH9 H2 molecular dynamics', 'request': prompt,
+                    }),
+                )
+                self.assertEqual(prepared['status'], 'ready')
+                request = prepared['structured_request']
+                self.assertEqual(request['conv_tol'], tolerance)
+                md = request['molecular_dynamics']
+                self.assertEqual(md['profile'], settings['profile'])
+                self.assertEqual((md['sample_stride'], md['sample_offset']), (stride, offset))
+                if settings['profile'] == 'qh9_relaxed_scf':
+                    for key, expected in {
+                        'job': 'molecular_dynamics', 'method': 'dft', 'xc': 'b3lyp',
+                        'basis': 'def2-svp', 'outputs': ['trajectory'], 'conv_tol_grad': 3.16e-5,
+                        'grid_level': 3, 'diis_space': 8,
+                    }.items():
+                        self.assertEqual(request[key], expected, key)
 
     def test_llm_draft_supports_json_text_and_parsed_responses(self):
         summary = 'Calculate the B3LYP/6-31G single-point energy of water.'
@@ -389,46 +340,47 @@ class LLMRequestBuilderTests(unittest.TestCase):
                 self.assertEqual(prepared['structured_request']['request_summary'], summary)
                 self.assertEqual(prepared['approval']['type'], 'structure')
 
-    def test_cc_basis_does_not_override_method_to_ccsd(self):
-        prepared = build_prepared_request(
-            [{'role': 'user', 'content': 'calculate H2 with cc-pvdz'}],
-            task_spec={
-                'atom': 'H 0 0 0; H 0 0 0.74',
-                'method': 'hf',
-            },
-            http_post=_draft_post({
-                'atom': 'H 0 0 0; H 0 0 0.74',
-                'basis': 'cc-pvdz',
-                'method': 'hf',
-                'xc': None,
-                'job': 'single_point',
-                'outputs': ['energy'],
-                'request_summary': 'H2 single point with cc-pVDZ',
-                'request': 'calculate H2 with cc-pvdz',
-            }),
-        )
+    def test_coupled_cluster_method_is_distinct_from_a_cc_basis(self):
+        atom = 'H 0 0 0; H 0 0 0.74'
+        for prompt, seed, method, basis in (
+            ('calculate H2 with cc-pvdz', {'method': 'hf'}, 'hf', 'cc-pvdz'),
+            ('calculate H2 with CCSD(T)', {'basis': 'sto-3g'}, 'ccsd_t', 'sto-3g'),
+            ('Use CCSD(T), not CCSDT.', {'basis': 'sto-3g'}, 'ccsd_t', 'sto-3g'),
+            ('Use CCSDT. Actually use CCSD(T).', {'basis': 'sto-3g', 'method': 'CCSDT'}, 'ccsd_t', 'sto-3g'),
+        ):
+            with self.subTest(prompt=prompt):
+                prepared = build_prepared_request(
+                    [{'role': 'user', 'content': prompt}], task_spec={'atom': atom, **seed},
+                    http_post=_draft_post({
+                        'atom': atom, 'basis': basis, 'method': method, 'xc': None,
+                        'job': 'single_point', 'outputs': ['energy'],
+                    }),
+                )
+                self.assertEqual(prepared['structured_request']['basis'], basis)
+                self.assertEqual(prepared['structured_request']['method'], method)
+                self.assertEqual(prepared['status'], 'ready')
 
-        self.assertEqual(prepared['structured_request']['basis'], 'cc-pvdz')
-        self.assertEqual(prepared['structured_request']['method'], 'hf')
+        for prompt in ('Calculate H2 with CCSDT.', 'Compare CCSD(T), FCI and CCSDT.', 'Use CCSDT instead of CCSD(T).'):
+            with self.subTest(prompt=prompt):
+                post = _draft_post({'method': 'ccsd_t'})
+                prepared = build_prepared_request(
+                    [], request=prompt, task_spec={'atom': atom, 'basis': 'sto-3g'}, http_post=post,
+                )
+                post.assert_not_called()
+                self.assertEqual(prepared['status'], 'needs_clarification')
+                self.assertEqual(prepared['structured_request']['method'], 'CCSDT')
+                self.assertIn('Unsupported method "CCSDT"', prepared['clarification_questions'][0])
+                self.assertFalse(prepared['execution_request_text'])
 
-    def test_structured_ccsd_t_revision_is_preserved(self):
-        prepared = build_prepared_request(
-            [{'role': 'user', 'content': 'calculate H2 with CCSD(T)'}],
-            task_spec={
-                'atom': 'H 0 0 0; H 0 0 0.74',
-                'basis': 'sto-3g',
-            },
-            http_post=_draft_post({
-                'atom': 'H 0 0 0; H 0 0 0.74',
-                'basis': 'sto-3g',
-                'method': 'ccsd_t',
-                'xc': None,
-                'job': 'single_point',
-                'outputs': ['energy'],
-            }),
-        )
-
-        self.assertEqual(prepared['structured_request']['method'], 'ccsd_t')
+        for method, history in (('CCSDT', []), ({'name': 'CCSDT'}, [{'role': 'user', 'content': 'Use CCSD(T).'}])):
+            with self.subTest(seed_method=method):
+                post = _draft_post({'method': 'ccsd_t', 'max_cycle': 80})
+                seed = {'atom': atom, 'basis': 'sto-3g', 'method': method}
+                result = build_prepared_request(history, request='Set max_cycle to 80.', task_spec=seed, http_post=post)
+                post.assert_not_called()
+                self.assertEqual(result['status'], 'needs_clarification')
+                self.assertEqual(result['structured_request']['method'], method)
+                self.assertFalse(result['execution_request_text'])
 
     def test_dmrg_casscf_routes_through_active_space_probe(self):
         prepared = build_prepared_request(
@@ -577,12 +529,12 @@ class LLMRequestBuilderTests(unittest.TestCase):
         self.assertEqual(probe['active_space']['target_solver'], 'block2_dmrg')
 
     def test_structured_casscf_seed_without_active_space_builds_probe(self):
-        prepared = build_prepared_request([], task_spec={
+        seed = {
             'atom': 'H 0 0 0; H 0 0 0.74',
             'basis': 'sto-3g',
             'method': 'casscf',
-        })
-
+        }
+        prepared = build_prepared_request([], task_spec=seed)
         request = prepared['structured_request']
         probe = prepared['probe_request']
         self.assertEqual(request['method'], 'casscf')
@@ -593,6 +545,26 @@ class LLMRequestBuilderTests(unittest.TestCase):
         self.assertEqual(probe['active_space']['selection_method'], 'occupation_window')
         self.assertEqual(probe['active_space']['target_method'], 'casscf')
         self.assertEqual(probe['active_space']['target_solver'], 'fci')
+
+        for alias, expected in (('Full CI', 'fci'), ('DMRG', 'block2_dmrg')):
+            with self.subTest(alias=alias):
+                result = build_prepared_request([], task_spec={**seed, 'method': {'name': 'CAS-SCF'}, 'solver': alias})
+                self.assertEqual(result['probe_request']['active_space']['target_solver'], expected)
+        for field in ('method', 'solver'):
+            with self.subTest(field=field):
+                invalid = build_prepared_request([], task_spec={**seed, field: 'CCSDT'})
+                self.assertEqual(invalid['status'], 'needs_clarification')
+                self.assertIn(field, invalid['missing_fields'])
+                self.assertEqual(invalid['structured_request'][field], 'CCSDT')
+                self.assertFalse(invalid['execution_request_text'])
+
+        invalid_seed = {**seed, 'solver': {'name': 'UnknownSolver'}}
+        post = _draft_post({'solver': {'name': 'fci'}})
+        unchanged = build_prepared_request([], request='Set max_cycle to 80.', task_spec=invalid_seed, http_post=post)
+        post.assert_not_called()
+        self.assertIn('solver', unchanged['missing_fields'])
+        corrected = build_prepared_request([], request='Use FCI as the solver.', task_spec=invalid_seed, http_post=post)
+        self.assertEqual(corrected['probe_request']['active_space']['target_solver'], 'fci')
 
     def test_structured_casscf_seed_with_unapproved_contract_opens_active_space_review(self):
         prepared = build_prepared_request([], task_spec={
@@ -862,48 +834,30 @@ class LLMRequestBuilderTests(unittest.TestCase):
         applied_fields = {item['field'] for item in prepared['applied_defaults']}
         self.assertTrue({'symmetry', 'conv_tol'} <= applied_fields)
 
-    def test_authorization_alone_cannot_supply_missing_geometry_or_basis(self):
-        cases = (
-            ('methane', 'Generate everything for me.', [
-                'Please provide atomic coordinates for methane.',
-                'Please specify the basis set.',
-            ]),
-            ('ethane', 'Generate everything using standard bond lengths.', [
-                'Could not generate a structure. Please provide ethane coordinates in XYZ format.',
-            ]),
-        )
-        for molecule, instruction, questions in cases:
-            with self.subTest(molecule=molecule):
+    def test_missing_geometry_and_basis_require_clarification(self):
+        for instruction, molecule, questions, use_seed in (
+            ('Generate everything for me.', 'methane',
+             ['Please provide atomic coordinates for methane.', 'Please specify the basis set.'], True),
+            ('Generate everything using standard bond lengths.', 'ethane',
+             ['Could not generate a structure. Please provide ethane coordinates in XYZ format.'], True),
+            ('Please calculate the properties of ethane.', 'ethane',
+             ['Please provide atomic coordinates for ethane (e.g., in XYZ format).'], False),
+        ):
+            with self.subTest(instruction=instruction):
                 summary = f'Calculate the properties of {molecule}.'
                 prepared = build_prepared_request(
                     [{'role': 'user', 'content': instruction}],
-                    task_spec={'request_summary': summary},
+                    task_spec={'request_summary': summary} if use_seed else None,
                     http_post=_draft_post({
-                        'request': summary,
-                        'request_summary': summary,
-                        'missing_fields': ['atom', 'basis'],
-                        'clarification_questions': questions,
+                        'request': summary, 'request_summary': summary,
+                        'missing_fields': ['atom', 'basis'], 'clarification_questions': questions,
                     }),
                 )
                 self.assertEqual(prepared['status'], 'needs_clarification')
                 self.assertNotIn('atom', prepared['structured_request'])
                 self.assertNotIn('basis', prepared['structured_request'])
-
-    def test_incomplete_clarification_preserves_coordinates_question_and_adds_basis(self):
-        question = 'Please provide atomic coordinates for ethane (e.g., in XYZ format).'
-        prepared = build_prepared_request(
-            [{'role': 'user', 'content': 'Please calculate the properties of ethane.'}],
-            http_post=_draft_post({
-                'request': 'Calculate the properties of ethane.',
-                'request_summary': 'Calculate the properties of ethane.',
-                'missing_fields': ['atom', 'basis'],
-                'clarification_questions': [question],
-            }),
-        )
-
-        self.assertEqual(prepared['status'], 'needs_clarification')
-        self.assertIn(question, prepared['clarification_questions'])
-        self.assertTrue(any('basis set' in item for item in prepared['clarification_questions']))
+                self.assertIn(questions[0], prepared['clarification_questions'])
+                self.assertTrue(any('basis set' in q for q in prepared['clarification_questions']))
 
     def test_generated_structure_still_requires_approval_and_a_basis_set(self):
         prepared = build_prepared_request(
@@ -1035,51 +989,26 @@ class LLMRequestBuilderTests(unittest.TestCase):
                 if 'restricted' in update:
                     self.assertIs(request['restricted'], update['restricted'])
 
-    def test_build_prepared_request_keeps_method_change_when_structure_needs_approval(self):
-        prepared = build_prepared_request(
-            [{'role': 'user', 'content': 'Generate a water structure and change the method to Hartree-Fock.'}],
-            task_spec={
-                'basis': '6-31g',
-                'method': 'dft',
-                'xc': 'b3lyp',
-                'outputs': ['energy'],
-            },
-            http_post=_draft_post({
-                'atom': 'O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587',
-                'method': 'hartree-fock',
-                'request': 'Generate a water structure and use Hartree-Fock.',
-            }),
-        )
-
-        self.assertEqual(prepared['status'], 'awaiting_approval')
-        self.assertEqual(prepared['structured_request']['method'], 'hf')
-        self.assertNotIn('xc', prepared['structured_request'])
-        self.assertEqual(prepared['approved_structured_request']['method'], 'hf')
-        self.assertEqual(prepared['approval']['structured_request']['method'], 'hf')
-
-    def test_structured_method_and_basis_survive_structure_approval(self):
-        prepared = build_prepared_request(
-            [{'role': 'user', 'content': 'calculate the energy of benzene, using Hartree-fock and cc-pvdz'}],
-            task_spec={
-                'basis': 'sto-3g',
-                'method': 'dft',
-                'xc': 'b3lyp',
-                'outputs': ['energy'],
-            },
-            http_post=_draft_post({
-                'atom': 'C 1.397 0 0; C 0.699 1.210 0; C -0.699 1.210 0; C -1.397 0 0; C -0.699 -1.210 0; C 0.699 -1.210 0; H 2.481 0 0; H 1.241 2.149 0; H -1.241 2.149 0; H -2.481 0 0; H -1.241 -2.149 0; H 1.241 -2.149 0',
-                'basis': 'cc-pvdz',
-                'method': 'hf',
-                'request': 'calculate benzene energy',
-            }),
-        )
-
-        self.assertEqual(prepared['status'], 'awaiting_approval')
-        self.assertEqual(prepared['structured_request']['method'], 'hf')
-        self.assertEqual(prepared['structured_request']['basis'], 'cc-pvdz')
-        self.assertNotIn('xc', prepared['structured_request'])
-        self.assertEqual(prepared['approved_structured_request']['method'], 'hf')
-        self.assertEqual(prepared['approved_structured_request']['basis'], 'cc-pvdz')
+    def test_method_and_basis_revisions_survive_structure_approval(self):
+        for prompt, atom, initial_basis, changes in (
+            ('Generate a water structure and change the method to Hartree-Fock.',
+             'O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587', '6-31g', {'method': 'hartree-fock'}),
+            ('calculate the energy of benzene, using Hartree-fock and cc-pvdz',
+             'C 1.397 0 0; C 0.699 1.210 0; C -0.699 1.210 0; C -1.397 0 0; C -0.699 -1.210 0; C 0.699 -1.210 0; H 2.481 0 0; H 1.241 2.149 0; H -1.241 2.149 0; H -2.481 0 0; H -1.241 -2.149 0; H 1.241 -2.149 0',
+             'sto-3g', {'basis': 'cc-pvdz', 'method': 'hf'}),
+        ):
+            with self.subTest(prompt=prompt):
+                prepared = build_prepared_request(
+                    [{'role': 'user', 'content': prompt}],
+                    task_spec={'basis': initial_basis, 'method': 'dft', 'xc': 'b3lyp', 'outputs': ['energy']},
+                    http_post=_draft_post({'atom': atom, 'request': prompt, **changes}),
+                )
+                self.assertEqual(prepared['status'], 'awaiting_approval')
+                self.assertNotIn('xc', prepared['structured_request'])
+                self.assertEqual(prepared['approval']['structured_request']['method'], 'hf')
+                for key in ('structured_request', 'approved_structured_request'):
+                    self.assertEqual(prepared[key]['method'], 'hf')
+                    self.assertEqual(prepared[key]['basis'], changes.get('basis', initial_basis))
 
     def test_build_execution_feedback_returns_assistant_message(self):
         post = mock.Mock(return_value=_chat_response(

@@ -156,7 +156,6 @@ class SequenceTests(unittest.TestCase):
         first = resolve(case, policy, state['convergence_retry_overrides']['target'])
         source = first.request['solver']['options']['reference_density_source']
         self.assertEqual(source['source_run_id'], 'far-qualified')
-        self.assertEqual(source['sha256'], 'a'*64)
         target['task_report']['run_id'] = 'target-retry-1'
         self.assertTrue(advance(plan, report, state, cp, ['target']))
         second = resolve(case, policy, state['convergence_retry_overrides']['target'])

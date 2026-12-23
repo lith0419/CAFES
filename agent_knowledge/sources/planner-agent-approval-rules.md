@@ -46,13 +46,13 @@ recovery planner runs.
   review actions. Display the complete window, unchanged target method, branch
   order, concrete seed artifacts, deferred adjacent-task sources, source
   methods, and mean-field references. Approval applies only to that
-  fingerprinted continuation plan. Approval prepares the plan but does not
+  displayed continuation plan. Approval prepares the plan but does not
   execute it; the user launches the approved retry with Run Plan. Skipping
   proceeds to method review without running a continuation calculation.
 - An MPS continuation proposal is also a scientific review action. Show each
   target case, source case, checkpoint or manifest, normalized parameter
   distance, executor identity, orbital ordering, and quantum-sector
-  compatibility. Approval is fingerprinted to those sources. Approved MPS
+  compatibility. Approval covers only those sources. Approved MPS
   retries run sequentially and merge automatically because they resolve failed
   results rather than replacing already successful scan points. Skipping leaves
   ordinary path and method review available.

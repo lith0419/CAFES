@@ -43,7 +43,6 @@ class DensityExecutor(_RecordingBatchExecutor):
                 {
                     'kind': 'dmet_mean_field_state',
                     'path': f'/shared/{task_id}/density.npz',
-                    'sha256': 'a' * 64,
                 }
             ],
         )
@@ -75,7 +74,6 @@ class DmetContinuationTests(unittest.TestCase):
                     {
                         'kind': 'dmet_mean_field_state',
                         'path': f'/shared/{task_id}/density.npz',
-                        'sha256': 'a' * 64,
                     }
                 ]
                 return report
@@ -94,7 +92,7 @@ class DmetContinuationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             before = service.run_study(original, work_dir=directory).to_dict()
             action = dict(
-                service.retry_context(original.study_id, work_dir=directory),
+                study_id=original.study_id,
                 case_ids=['case-0003'],
                 case_overrides={
                     'case-0003': {
@@ -122,7 +120,6 @@ class DmetContinuationTests(unittest.TestCase):
             source = request['solver']['options']['reference_density_source']
             self.assertEqual(source['source_run_id'], 'case-0001')
             self.assertEqual(source['path'], '/shared/case-0001/density.npz')
-            self.assertEqual(source['sha256'], 'a' * 64)
 
     def test_chain_resolves_donor_runs_and_resume_does_not_resubmit(self):
         executor = DensityExecutor()
@@ -140,7 +137,6 @@ class DmetContinuationTests(unittest.TestCase):
         for index, request in enumerate(executor.requests, 1):
             source = request['solver']['options']['reference_density_source']
             self.assertEqual(source['source_run_id'], f'case-{index:04d}')
-            self.assertEqual(source['sha256'], 'a' * 64)
         self.assertNotIn(
             'path',
             original.cases[1].request['solver']['options']['reference_density_source'],
@@ -156,16 +152,14 @@ class DmetContinuationTests(unittest.TestCase):
             ['unconverged', 'blocked', 'blocked'],
         )
 
-    def test_legacy_missing_hash_wrong_run_and_self_reference_block(self):
+    def test_missing_density_wrong_run_and_self_reference_block(self):
         case = plan().cases[1]
         donor = DensityExecutor()._report('case-0001')
-        for failure in ('legacy', 'hash', 'run', 'unconverged', 'self'):
+        for failure in ('legacy', 'run', 'unconverged', 'self'):
             target = copy.deepcopy(case)
             report = copy.deepcopy(donor)
             if failure == 'legacy':
                 report['artifacts'] = []
-            elif failure == 'hash':
-                report['artifacts'][0].pop('sha256')
             elif failure == 'run':
                 target.request['solver']['options']['reference_density_source'][
                     'source_run_id'
@@ -190,7 +184,6 @@ class DmetContinuationTests(unittest.TestCase):
             {
                 'study_id': original.study_id,
                 'case_ids': ['case-0003'],
-                'base_study_fingerprint': 'revision',
                 'case_overrides': {
                     'case-0003': {
                         'solver.options.reference_density_source': {
@@ -211,13 +204,13 @@ class DmetContinuationTests(unittest.TestCase):
         source = retried.cases[0].request['solver']['options'][
             'reference_density_source'
         ]
-        source.update(path='/shared/density.npz', sha256='a' * 64)
+        source.update(path='/shared/density.npz')
         self.assertEqual(live_dependencies(retried.cases[0]), set())
 
     def test_retry_includes_deferred_dependents_and_rejects_unknown_donor(self):
         original = plan()
         action = RetryAction(
-            original.study_id, ['case-0001'], {}, 'revision', include_dependents=True
+            original.study_id, ['case-0001'], {}, include_dependents=True
         )
         subset, _, dependents = compile_retry(original, action)
         self.assertEqual(len(subset.cases), 3)

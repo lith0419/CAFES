@@ -8,20 +8,20 @@ import copy
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from ..case_runs import is_pending
 from ..gates.review_actions import _plan_kind
 from ..executor import (
     AWAITING_RESULTS_SUMMARY,
     collect_study as _backend_collect_study,
     reconcile_study_execution,
 )
-from ..study_state import read_json
+from ..study_state import case_index, read_json
+from ..study_store import StudyStore
 from ..adaptive.executor import (
     collect_adaptive_study as _backend_collect_adaptive_study,
 )
 from ..execution_receipts import inspect_execution_tree
-from ..schema import StudyPlan, StudyReport
-from pyscf_agent.artifacts import default_artifact_repository
-
+from ..schema import StudyPlan, StudyReport, StudySpec, study_options
 
 
 def run_study(
@@ -50,7 +50,12 @@ def run_study(
         self._raise_for_issues('study_plan', issues)
     else:
         plan = self.build_plan(plan_or_spec, resource_profile=resource_profile)
+    resource_profile = resource_profile or plan.resource_policy.get('resource_profile')
+    preview = plan.cost_estimate
     plan = self._bind_plan_resources(plan, resource_profile)
+    if retry_guard is not None:
+        from ..costing import check_retry_budget
+        check_retry_budget(preview, plan.cost_estimate)
     if isinstance(plan.workflow_provenance.get('direct_active_space_probe'), dict):
         study_report = None
     runner_kwargs = {
@@ -93,13 +98,7 @@ def _finish_probe_review(self, plan: StudyPlan, report: StudyReport) -> StudyRep
     if isinstance(review, dict) and isinstance(review.get('report'), dict):
         report = StudyReport.from_dict(review['report'])
         report.workflow = copy.deepcopy(report.adaptive['workflow'])
-        directory = Path(report.work_dir)
-        path = directory / 'study-report.json'
-        if (directory / 'adaptive-study-report.json').exists():
-            path = directory / 'adaptive-study-report.json'
-        default_artifact_repository().write_json(
-            path, report.to_dict(), kind=path.stem, atomic=True
-        )
+        StudyStore(Path(report.work_dir)).save_report(report.to_dict())
     return report
 
 
@@ -115,7 +114,13 @@ def run_adaptive_study(
     resource_profile: Optional[str] = None,
     lifecycle: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    study_spec = self._bind_spec_resources(self._coerce_spec(spec), resource_profile)
+    options = study_options(spec, options)
+    original = self._coerce_spec(spec)
+    study_spec = self._bind_spec_resources(original, resource_profile)
+    if (resume_study_id and original.resource_policy.get('memory_limit_source') == 'slurm_profile'
+            and study_spec.resource_policy != original.resource_policy):
+        raise ValueError('Adaptive Study resource profile changed; prepare a new Study')
+    resource_profile = resource_profile or study_spec.resource_policy.get('resource_profile')
     self.build_adaptive_plan(
         study_spec,
         options=options,
@@ -135,11 +140,27 @@ def run_adaptive_study(
     return self._adaptive_runner(study_spec, **runner_kwargs)
 
 
+def _collection_plan(service, value: Any, work_dir) -> StudyPlan:
+    """Check saved identities and shapes without applying current submission rules."""
+    if isinstance(value, dict):
+        if not value.get('study_id'):
+            raise ValueError('Missing study_id in execution plan')
+        case_index(value.get('cases'), 'Execution plan')
+    plan = service._coerce_plan(value)
+    service._study_directory(plan.study_id, work_dir)
+    if plan.system_type not in ('molecular', 'model_hamiltonian') or not plan.cases:
+        raise ValueError('Invalid study system or empty execution plan')
+    if not isinstance(value, dict):
+        case_index([{'case_id': case.case_id} for case in plan.cases], 'Execution plan')
+    if any(not isinstance(case.request, dict) for case in plan.cases):
+        raise ValueError('Invalid execution case request')
+    return plan
+
+
 def reconcile_execution(
     self, plan_or_spec: Any, *, submission_path: str, work_dir=None, receipt_file=None
 ) -> Dict[str, Any]:
-    plan, issues = self.validate_plan(plan_or_spec)
-    self._raise_for_issues('study_plan', issues)
+    plan = _collection_plan(self, plan_or_spec, work_dir)
     return reconcile_study_execution(
         plan,
         submission_path=submission_path,
@@ -156,8 +177,7 @@ def collect_study(
     if isinstance(plan_or_spec, str):
         work_dir = str(self._study_directory(plan_or_spec, work_dir).parent)
         plan_or_spec = self.load_plan(plan_or_spec, work_dir=work_dir)
-    plan, issues = self.validate_plan(plan_or_spec)
-    self._raise_for_issues('study_plan', issues)
+    plan = _collection_plan(self, plan_or_spec, work_dir)
     report = _backend_collect_study(
         plan, work_dir=work_dir, locale=locale, task_executor=self._task_executor
     )
@@ -175,7 +195,8 @@ def collect_adaptive_study(
     resource_profile=None,
     lifecycle=None,
 ):
-    study_spec = self._bind_spec_resources(self._coerce_spec(spec), resource_profile)
+    options = study_options(spec, options)
+    study_spec = StudySpec.from_dict(spec) if isinstance(spec, dict) else self._coerce_spec(spec)
     return _backend_collect_adaptive_study(
         study_spec,
         study_id=study_id,
@@ -241,7 +262,8 @@ def inspect_execution(
     result['executor'] = (
         self._task_executor.describe() if self._task_executor is not None else {}
     )
-    if (study_root / 'study-plan.json').is_file():
+    store = StudyStore(study_root)
+    if store.plan_path.is_file():
         plan = self.load_plan(normalized_study_id, work_dir=work_dir)
         state_path = study_root / 'study-state.json'
         state = read_json(state_path) if state_path.is_file() else {}
@@ -250,7 +272,7 @@ def inspect_execution(
             checkpoint = (state.get('cases') or {}).get(case['case_id'], {})
             status = (
                 'pending'
-                if (checkpoint.get('execution') or {}).get('pending')
+                if is_pending(checkpoint)
                 else (
                     checkpoint.get('task_summary')
                     or checkpoint.get('task_report')
@@ -280,21 +302,15 @@ def inspect_execution(
             if grid:
                 grid.update(status='running', sampling_satisfied=False)
         elif (invocation['error'] or invocation['interrupted']) and not _collected_after(
-                invocation, result, study_root / 'study-report.json'):
+                invocation, result, store.report_path()):
             result['status'] = (
                 'review_required'
                 if (invocation.get('error') or {}).get('code') == 'CostApprovalRequired'
                 else 'interrupted'
             )
     if not invocation or not invocation['running']:
-        adaptive_report = study_root / 'adaptive-study-report.json'
-        report_path = (
-            adaptive_report
-            if adaptive_report.exists()
-            else study_root / 'study-report.json'
-        )
-        if report_path.is_file():
-            report = read_json(report_path)
+        if store.report_path().is_file():
+            report = store.load_report(normalized_study_id, allow_legacy_review=True)
             result['study_status'] = report.get('status')
             if report.get('pending_review'):
                 from .retries import refresh_pending_retry
@@ -316,12 +332,12 @@ def inspect_execution(
             ).get('workflow')
             if invocation and invocation['finished_at'] and not invocation['error']:
                 result.update(status='results_available', can_collect=True)
-        elif (study_root / 'adaptive-study-request.json').exists() and not invocation:
+        elif store.request_path.is_file() and not invocation:
             result['status'] = 'prepared'
     if invocation and invocation.get('cancelled') and not invocation['running']:
         result['status'] = 'cancelled'
         if (invocation['mode'] == 'adaptive' and not (study_root / 'study-state.json').is_file()
-                and not (study_root / 'adaptive-study-report.json').is_file()):
+                and not store.adaptive_report_path.is_file()):
             result['can_collect'] = False
     active_jobs = any(
         (receipt.get('summary', {}).get('terminal', 0)

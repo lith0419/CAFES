@@ -22,6 +22,7 @@ from ...registry.platform import (
     SUPPORTED_PERIODIC_PSEUDOPOTENTIALS,
     SUPPORTED_PERIODIC_SMEARING_METHODS,
     SUPPORTED_PERIODIC_XC_FUNCTIONALS,
+    periodic_solver_capability,
 )
 from ...contracts import TaskSpec
 
@@ -31,6 +32,7 @@ MAX_PERIODIC_ATOMS = 2000
 MAX_PERIODIC_KPOINTS = 512
 MAX_PERIODIC_FFT_GRID_POINTS = 250_000_000
 MAX_PERIODIC_BAND_PATH_POINTS = 400
+BAND_EDGE_TOLERANCE_HARTREE = 1e-6
 MIN_SEEKPATH_REFERENCE_DISTANCE = 0.005
 MAX_SEEKPATH_REFERENCE_DISTANCE = 0.5
 MIN_SEEKPATH_SYMPREC = 1e-8
@@ -764,7 +766,21 @@ def compatible_periodic_pseudopotentials(elements: Sequence[str]) -> List[str]:
     return _compatible_periodic_resources(elements, SUPPORTED_PERIODIC_PSEUDOPOTENTIALS, pbc_pseudo.load)
 
 
+def periodic_solver_error(task_spec: TaskSpec) -> Optional[str]:
+    name = task_spec.solver.name
+    if name and periodic_solver_capability(name) is None:
+        return f'Unsupported periodic solver: {name}. Omit solver for a periodic HF or DFT calculation.'
+    if not name and task_spec.solver.options.keys() - {'total_spin', 'spin_penalty_shift'}:
+        return 'Periodic solver options require a supported periodic solver name.'
+    return None
+
+
 def validate_periodic_task(task_spec: TaskSpec) -> List[str]:
+    solver_error = periodic_solver_error(task_spec)
+    return ([solver_error] if solver_error else []) + validate_periodic_settings(task_spec)
+
+
+def validate_periodic_settings(task_spec: TaskSpec) -> List[str]:
     errors: List[str] = []
     periodic = task_spec.periodic
     solver_name = str(task_spec.solver.name or '').strip().lower().replace('-', '_')
@@ -1251,7 +1267,7 @@ def _periodic_electronic_structure(
                 if conduction_record is None or local_conduction['energy'] < conduction_record['energy']:
                     conduction_record = local_conduction
             if local_valence is not None and local_conduction is not None:
-                candidate_gap = max(0.0, local_conduction['energy'] - local_valence['energy'])
+                candidate_gap = local_conduction['energy'] - local_valence['energy']
                 if direct_gap_record is None or candidate_gap < direct_gap_record['gap']:
                     direct_gap_record = {
                         'gap': float(candidate_gap),
@@ -1266,7 +1282,7 @@ def _periodic_electronic_structure(
         fundamental_gap = max(0.0, conduction_record['energy'] - valence_record['energy'])
     is_metal = bool(
         has_fractional_occupations
-        or (fundamental_gap is not None and fundamental_gap <= 1e-6)
+        or (fundamental_gap is not None and fundamental_gap <= BAND_EDGE_TOLERANCE_HARTREE)
     )
 
     fermi_by_spin: Dict[str, float] = {}
@@ -1299,15 +1315,18 @@ def _periodic_electronic_structure(
             'energies': [[float(value) for value in row] for row in channel['energies']],
             'occupations': [[float(value) for value in row] for row in channel['occupations']],
         })
-    direct_gap = direct_gap_record['gap'] if direct_gap_record is not None else None
+    direct_gap = None
     gap_type = None
-    if fundamental_gap is not None and valence_record is not None and conduction_record is not None:
-        gap_type = (
-            'direct'
-            if valence_record['kpoint_index'] == conduction_record['kpoint_index']
-            and valence_record['spin'] == conduction_record['spin']
-            else 'indirect'
-        )
+    if valence_record is not None and conduction_record is not None:
+        # Any same-spin, same-k transition attaining the fundamental gap
+        # suffices. The first tied VBM and CBM need not form such a pair.
+        gap_type = 'indirect'
+        if direct_gap_record is not None:
+            separation = conduction_record['energy'] - valence_record['energy']
+            if direct_gap_record['gap'] - separation <= BAND_EDGE_TOLERANCE_HARTREE:
+                gap_type = 'direct'
+            direct_gap = max(0.0, direct_gap_record['gap'])
+            direct_gap_record['gap'] = direct_gap
 
     def attach_kpoint(record: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         if record is None:
@@ -1491,6 +1510,9 @@ def run_periodic_task(
     *,
     deferred_modules: Tuple[str, ...] = (),
 ) -> Dict[str, Any]:
+    solver_error = periodic_solver_error(task_spec)
+    if solver_error:
+        raise ValueError(solver_error)
     from pyscf.pbc import dft as pbc_dft  # pylint: disable=import-outside-toplevel
     from pyscf.pbc import scf as pbc_scf  # pylint: disable=import-outside-toplevel
 

@@ -26,7 +26,7 @@ from computational_study_agent.datasets.hamiltonian.contracts import (
     HamiltonianDatasetSpec,
     MolecularGeometry,
 )
-from .schema import StudyPlan, StudyReport, StudySpec
+from .schema import StudyPlan, StudyReport, StudySpec, study_options
 from .validation import _issue, issue_dicts
 
 
@@ -112,11 +112,16 @@ def _resource_profile_from_payload(payload: Dict[str, Any]) -> Optional[str]:
     return None if not value or value.lower() == 'auto' else value
 
 
-def _study_spec_from_payload(payload: Dict[str, Any]) -> StudySpec:
+def _study_spec_from_payload(payload: Dict[str, Any], *, controls=()) -> StudySpec:
     study_spec = payload.get('study_spec')
     if isinstance(study_spec, dict):
-        return StudySpec.from_dict(study_spec)
-    return StudySpec.from_dict(payload)
+        return StudySpec.from_input(study_spec)
+    # Legacy clients may send the spec directly beside HTTP execution options.
+    envelope = {
+        'execution_target', 'resource_profile', 'work_dir', 'locale', 'planner_template',
+        'mode', 'studyMode', *controls,
+    }
+    return StudySpec.from_input({key: value for key, value in payload.items() if key not in envelope})
 
 
 def _is_hamiltonian_dataset_request(payload: Dict[str, Any]) -> bool:
@@ -153,11 +158,11 @@ def _adaptive_options_from_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     study_spec = payload.get('study_spec')
     if isinstance(study_spec, dict) and normalize_system_type(study_spec.get('system_type')) == 'model_hamiltonian':
         return {}
-    options = payload.get('adaptive')
-    if isinstance(options, dict):
-        return options if options else normalize_adaptive_options({})
-    if isinstance(study_spec, dict) and isinstance(study_spec.get('adaptive'), dict):
-        return study_spec['adaptive'] if study_spec['adaptive'] else normalize_adaptive_options({})
+    options = study_options(study_spec, payload.get('adaptive'))
+    if options:
+        return options
+    if 'adaptive' in payload or isinstance(study_spec, dict) and 'adaptive' in study_spec:
+        return normalize_adaptive_options({})
     mode = payload.get('study_mode', payload.get('mode', payload.get('studyMode')))
     if isinstance(mode, str) and mode.strip().lower() in ('adaptive', 'adaptive_scan'):
         return normalize_adaptive_options({})
@@ -365,7 +370,10 @@ def handle_study_run_request(request_body: bytes) -> JsonResponse:
         return _json_error(HTTPStatus.BAD_REQUEST, str(exc))
     try:
         plan_payload = payload.get('plan')
-        plan_or_spec = plan_payload if isinstance(plan_payload, dict) else _study_spec_from_payload(payload)
+        plan_or_spec = plan_payload if isinstance(plan_payload, dict) else _study_spec_from_payload(
+            payload, controls=('postprocess', 'postprocess_specs', 'resume', 'rerun_case_ids',
+                               'rerun_statuses', 'max_case_attempts', 'study_report'),
+        )
         report = service.run_study(
             plan_or_spec,
             work_dir=work_dir,
@@ -475,8 +483,6 @@ def handle_saved_study_request(request_body: bytes, *, action: str) -> JsonRespo
             raise ValueError('study_id must be a non-empty string')
         if action == 'open':
             result = service.open_study(study_id, work_dir=work_dir)
-        elif action == 'retry-context':
-            result = service.retry_context(study_id, work_dir=work_dir)
         elif action == 'dmet-branches-analyze':
             result = service.analyze_dmet_branches(study_id, policy=payload.get('policy'), work_dir=work_dir)
         elif action == 'dmet-continuation-prepare':
@@ -528,7 +534,6 @@ def handle_study_review_action_request(request_body: bytes) -> JsonResponse:
     study_state = payload.get('study_state')
     plan = payload.get('plan')
     case_ids = payload.get('case_ids')
-    approval_token = payload.get('approval_token')
     plan_kind = payload.get('plan_kind')
     if study_state is not None and not isinstance(study_state, dict):
         return _json_error(HTTPStatus.BAD_REQUEST, 'study_state must be an object when provided')
@@ -536,13 +541,11 @@ def handle_study_review_action_request(request_body: bytes) -> JsonResponse:
         return _json_error(HTTPStatus.BAD_REQUEST, 'plan must be an object when provided')
     if case_ids is not None and not isinstance(case_ids, list):
         return _json_error(HTTPStatus.BAD_REQUEST, 'case_ids must be a list when provided')
-    if approval_token is not None and not isinstance(approval_token, str):
-        return _json_error(HTTPStatus.BAD_REQUEST, 'approval_token must be a string when provided')
     if plan_kind is not None and not isinstance(plan_kind, str):
         return _json_error(HTTPStatus.BAD_REQUEST, 'plan_kind must be a string when provided')
     try:
         service = get_study_application_service(payload.get('execution_target'))
-        review_kwargs = dict(case_ids=case_ids, approval_token=approval_token, plan_kind=plan_kind)
+        review_kwargs = dict(case_ids=case_ids, plan_kind=plan_kind)
         if payload.get('study_id'):
             result = service.review_study(payload['study_id'], action_id,
                                           work_dir=payload.get('work_dir'), **review_kwargs)
@@ -574,7 +577,9 @@ def handle_study_adaptive_run_request(request_body: bytes) -> JsonResponse:
     except ValueError as exc:
         return _json_error(HTTPStatus.BAD_REQUEST, str(exc))
     try:
-        study_spec = _study_spec_from_payload(payload)
+        study_spec = _study_spec_from_payload(
+            payload, controls=('resume_study_id', 'requested_study_id', 'lifecycle'),
+        )
         report = service.run_adaptive_study(
             study_spec,
             options=_adaptive_options_from_payload(payload),
@@ -663,7 +668,7 @@ def handle_study_execution_collect_request(request_body: bytes) -> JsonResponse:
         if payload.get('saved_study'):
             report = service.collect_saved_study(study_id, work_dir=work_dir)
         elif mode == 'adaptive':
-            study_spec = _study_spec_from_payload(payload)
+            study_spec = _study_spec_from_payload(payload, controls=('study_id', 'saved_study', 'lifecycle'))
             report = service.collect_adaptive_study(
                 study_spec,
                 options=_adaptive_options_from_payload(payload),
@@ -867,7 +872,13 @@ def handle_study_llm_draft_request(request_body: bytes) -> JsonResponse:
             if intent['intent'] in ('retry_cases', 'analyze') or intent.get('needs_input'):
                 return _json_response(HTTPStatus.OK, intent)
         seed_spec = _draft_seed(payload)
-        llm_result = build_study_spec_from_goal_with_evidence(str(goal or ''), seed_spec=seed_spec)
+        try:
+            llm_result = build_study_spec_from_goal_with_evidence(str(goal or ''), seed_spec=seed_spec)
+        except StudyApplicationValidationError as exc:
+            return _json_response(HTTPStatus.OK, {
+                'status': 'needs_input', 'message': str(exc), 'study_spec': seed_spec or {},
+                'validation_issues': issue_dicts(exc.issues),
+            })
         adaptive_options = _adaptive_options_from_payload(payload)
         draft_spec = _inherit_seed_model_context(llm_result.get('study_spec') or {}, seed_spec)
         # The planner returns a complete StudySpec. Transport adapters must not

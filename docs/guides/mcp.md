@@ -71,7 +71,7 @@ requests and CAFES validates and runs them.
 | `get_study_status`, `collect_study` | Runner status; rebuilt Study summary and report |
 | `cancel_study` | Stop the local Study coordinator and active workers while keeping completed results |
 | `review_study` | Save a review decision (subset, cost approval, continuation); runs nothing |
-| `get_retry_context`, `prepare_retry`, `start_retry` | Preview a selected retry against a saved revision and start it by action ID |
+| `prepare_retry`, `start_retry` | Preview a selected retry of the saved Study and start it by action ID |
 | `analyze_study` | Diagnostics, continuation proposals and plots; no LLM, no calculations |
 | `analyze_dmet_branches` | Compare saved DMET candidates and write branch analysis artifacts |
 | `prepare_dmet_continuation`, `start_dmet_continuation` | Preview and start a density-only continuation sweep |
@@ -204,13 +204,12 @@ Whole-Study cancellation is local only. Direct Slurm and SSH reject it.
 
 ### Selected retries
 
-1. Collect the saved results and call `get_retry_context(study_id)` to obtain
-   `base_study_fingerprint`.
-2. Call `prepare_retry` with that fingerprint, the Study ID and a nonempty list
-   of `case_ids`. Optionally supply request changes such as
-   `{"case_overrides":{"case-0001":{"runtime.max_cycle":100}}}`. A stale
-   fingerprint requires a fresh preview. Preparation saves a pending action
-   without running it.
+1. Collect the saved results.
+2. Call `prepare_retry` with the Study ID and a nonempty list of `case_ids`.
+   Optionally supply request changes such as
+   `{"case_overrides":{"case-0001":{"runtime.max_cycle":100}}}`. Preparation
+   saves a pending action without running it. If the selected cases change
+   before the start, preview again.
 3. Check `execution_case_ids`, `dependent_case_ids`, `changes` and `cost_estimate`.
    Use `start_retry(study_id, action_id)` with the returned ID. Set
    `approve_cost=true` only for explicit approval of this estimate. Starting a

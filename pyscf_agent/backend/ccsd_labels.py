@@ -130,7 +130,6 @@ def capture_ccsd_labels(task_spec: Any, mf: Any, solver: Any) -> Dict[str, Any]:
 
 
 def write_ccsd_labels(state: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]:
-    import hashlib
     import json
     import numpy as np
 
@@ -152,10 +151,10 @@ def write_ccsd_labels(state: Dict[str, Any], payload: Dict[str, Any]) -> Dict[st
     )
     if not ref:
         raise RuntimeError('Required CCSD label archive was not saved.')
-    manifest = dict(metadata, data_artifact=ref, artifact_sha256=hashlib.sha256(archive).hexdigest())
+    manifest = dict(metadata, data_artifact=ref)
     write_json_artifact(
         state, 'ccsd_label_manifest',
         retry_artifact_filename('result-ccsd-labels', 'json', state.get('retry_count', 0)),
-        manifest, description='CCSD label definitions, numerical checks and archive checksum',
+        manifest, description='CCSD label definitions, and numerical checks',
     )
     return manifest

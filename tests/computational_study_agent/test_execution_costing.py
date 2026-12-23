@@ -11,6 +11,7 @@ from computational_study_agent.executor import run_study
 from computational_study_agent.gates.presentation import build_initial_plan_workflow, build_report_workflow
 from computational_study_agent.costing import (
     CostApprovalRequired,
+    approve_plan_cost,
     ensure_plan_cost_estimate,
     estimate_plan_cost,
     require_plan_cost_approval,
@@ -47,18 +48,25 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
                 'atom': 'H 0 0 0; H 0 0 1',
                 'basis': 'sto-3g',
                 'method': 'casci',
-                'solver': {
-                    'name': 'block2_dmrg',
-                    'options': {
-                        'bond_dimensions': [100, 250],
-                        'sweeps': 8,
-                        'nroots': 2,
-                    },
-                },
+                'solver': {'name': 'block2_dmrg', 'options': {'bond_dimensions': [100]}},
                 'active_space': {'ncas': 18, 'nelecas': 18},
             },
         )
 
+        # Work alone only requires approval when the policy explicitly asks for it.
+        default_estimate = estimate_plan_cost([case], 'molecular')
+        reviewed_estimate = estimate_plan_cost(
+            [case],
+            'molecular',
+            {'total_work_review_threshold': 1, 'review_work_estimates': True},
+        )
+
+        self.assertGreater(default_estimate['totals']['work_units'], 10_000_000)
+        self.assertFalse(default_estimate['approval_required'])
+        self.assertTrue(default_estimate['can_execute'])
+        self.assertTrue(reviewed_estimate['approval_required'])
+
+        case.request['solver']['options'] = {'bond_dimensions': [100, 250], 'sweeps': 8, 'nroots': 2}
         estimate = estimate_plan_cost([case], 'molecular')
         item = estimate['cases'][0]
         self.assertEqual(item['solver'], 'block2_dmrg')
@@ -69,6 +77,17 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
         self.assertEqual(item['nroots'], 2)
         self.assertGreater(item['work_units'], 0)
         self.assertGreater(item['memory_mb'], 0)
+
+        # The Study shorthand and the executable solver must produce the
+        # same estimate, including the schedule and the hard memory gate.
+        solver = case.request.pop('solver')
+        case.request.update(active_space_solver='block2', active_space_solver_options=solver['options'])
+        case.request['active_space']['audit'] = {'reviewed': True}
+        alias = estimate_plan_cost([case], 'molecular', {'memory_limit_mb': 128})
+        self.assertEqual(alias['cases'][0], item)
+        self.assertTrue(alias['resource_limit_exceeded'])
+        self.assertNotIn('solver', case.request)
+        self.assertIn('audit', case.request['active_space'])
 
     def test_dmet_block2_cost_uses_embedded_impurity_dimensions(self):
         model_spec = {
@@ -111,32 +130,6 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
         self.assertEqual(item['bond_dimension'], 200)
         self.assertGreater(item['memory_mb'], 0)
 
-    def test_block2_work_proxy_is_informational_unless_policy_enables_it(self):
-        case = StudyCase(
-            case_id='case-dmrg',
-            label='DMRG CAS(18, 18)',
-            request={
-                'task_type': 'molecular',
-                'atom': 'H 0 0 0; H 0 0 1',
-                'basis': 'sto-3g',
-                'method': 'casci',
-                'solver': {'name': 'block2_dmrg', 'options': {'bond_dimensions': [100]}},
-                'active_space': {'ncas': 18, 'nelecas': 18},
-            },
-        )
-
-        default_estimate = estimate_plan_cost([case], 'molecular')
-        reviewed_estimate = estimate_plan_cost(
-            [case],
-            'molecular',
-            {'total_work_review_threshold': 1, 'review_work_estimates': True},
-        )
-
-        self.assertGreater(default_estimate['totals']['work_units'], 10_000_000)
-        self.assertFalse(default_estimate['approval_required'])
-        self.assertTrue(default_estimate['can_execute'])
-        self.assertTrue(reviewed_estimate['approval_required'])
-
     def test_slurm_memory_limit_is_a_hard_gate(self):
         case = StudyCase(
             case_id='case-dmrg',
@@ -171,8 +164,8 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
 
     def test_active_space_approval_does_not_invalidate_cost_approval(self):
         plan = StudyPlan(
-            study_id='cas-cost-fingerprint',
-            name='cas-cost-fingerprint',
+            study_id='cas-cost',
+            name='cas-cost',
             objective='keep scientific and resource approvals independent',
             system_type='molecular',
             cases=[StudyCase(
@@ -190,11 +183,11 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
         )
         first = ensure_plan_cost_estimate(plan)
         self.assertTrue(first['approval_required'])
-        first['approved'] = True
-        first['policy']['approved'] = True
-        plan.resource_policy['approved'] = True
-
-        plan.cases[0].request['active_space']['approved'] = True
+        approve_plan_cost(plan, require_preview_match=True)
+        request = plan.cases[0].request
+        request['active_space']['approved'] = True
+        self.assertTrue(ensure_plan_cost_estimate(plan)['approved'])
+        request['active_space_approved'] = request['active_space'].pop('approved')
         refreshed = ensure_plan_cost_estimate(plan)
 
         self.assertTrue(refreshed['approved'])
@@ -232,6 +225,8 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
     def test_study_resolves_adjacent_case_1rdm_before_execution(self):
         plan = self._resumable_molecular_plan(method='ccsd')
         plan.study_id = 'adjacent-1rdm-continuation'
+        # The donor's implicit closed-shell reference and explicit RHF must match.
+        plan.cases[1].request['restricted'] = True
         plan.cases[1].request['initial_state'] = {
             'mode': 'projected_1rdm',
             'source_case_id': 'case-0001',
@@ -249,11 +244,11 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
         def execute_task(request_text, **kwargs):
             request = json.loads(request_text)
             run_id = kwargs['run_id']
-            if run_id == 'case-0001':
+            if run_id.startswith('case-0001'):
                 self.assertEqual(request['initial_state']['mode'], 'none')
                 artifact = {
                     'kind': 'one_particle_state',
-                    'path': '/tmp/generated-case-0001.npz',
+                    'path': '/tmp/generated-' + run_id + '.npz',
                 }
             else:
                 initial_state = request['initial_state']
@@ -285,8 +280,36 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
                 work_dir=tmpdir,
                 task_executor=executor,
             )
+            self.assertEqual(executor.execute_task.call_count, 2)
+            from tests.computational_study_agent.test_study_background import inline_launcher
 
-        self.assertEqual(executor.execute_task.call_count, 2)
+            service = StudyApplicationService(task_executor=executor, execution_config={'execution_target': 'local'})
+            service._study_launcher = inline_launcher(service)
+            for selected in ('case-0002', 'case-0001'):
+                action = dict(study_id=plan.study_id,
+                              case_ids=[selected], case_overrides={})
+                preview = service.prepare_retry(action, work_dir=tmpdir)
+                self.assertEqual(preview['execution_case_ids'], [selected])
+                service.start_retry(plan.study_id, preview['action_id'], work_dir=tmpdir)
+            # Collect the child from its actual donor, even after a new parent Run.
+            collected = service.collect_study(plan.study_id, work_dir=tmpdir)
+            self.assertEqual([case['attempt_count'] for case in collected.cases], [2, 2])
+            pinned = collected.cases[1]['request']['initial_state']['source_artifact']
+            self.assertEqual(pinned['source_run_id'], 'case-0001')
+            self.assertEqual(pinned['path'], '/tmp/generated-case-0001.npz')
+            saved_path = Path(tmpdir) / plan.study_id / 'study-plan.json'
+            saved = json.loads(saved_path.read_text())
+            for edit, reason in (({'restricted': False}, 'reference policy'), ({'basis': '6-31g'}, 'same molecular basis')):
+                with self.subTest(edit=edit):
+                    changed = json.loads(json.dumps(saved))
+                    changed['cases'][1]['request'].update(edit)
+                    saved_path.write_text(json.dumps(changed))
+                    action = dict(study_id=plan.study_id,
+                                  case_ids=['case-0002'], case_overrides={})
+                    with self.assertRaisesRegex(ValueError, 'case-0001.*' + reason):
+                        service.prepare_retry(action, work_dir=tmpdir)
+
+        self.assertEqual(executor.execute_task.call_count, 4)
         self.assertEqual(report.status, 'succeeded')
         resolved_state = report.cases[1]['request']['initial_state']
         self.assertEqual(
@@ -375,6 +398,12 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
         self.assertGreater(supported_cost['memory_mb'], 512)
         self.assertTrue(supported_estimate['approval_required'])
 
+        supported_case.request.update(analysis={'outputs': ['energy']}, outputs='gap')
+        supported_case.request.pop('solver')
+        for alias in ('model', 'model-hamiltonian'):
+            with self.subTest(alias=alias):
+                self.assertEqual(estimate_plan_cost([supported_case], alias)['cases'][0], supported_cost)
+
         unsupported_plan = StudyPlan(
             study_id='full-diag-limit',
             name='full-diag-limit',
@@ -395,7 +424,7 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
         issues = validate_study_plan(unsupported_plan)
         self.assertTrue(any(issue.code == 'unsupported_full_fci_diagonalization' for issue in issues))
 
-    def test_cost_approval_is_invalidated_when_executable_plan_changes(self):
+    def test_cost_approval_is_invalidated_when_the_cost_changes(self):
         model_spec = {
             'model': 'hubbard',
             'nelec': [4, 4],
@@ -403,8 +432,8 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
             'bonds': [],
         }
         plan = StudyPlan(
-            study_id='cost-fingerprint',
-            name='cost-fingerprint',
+            study_id='cost-approval',
+            name='cost-approval',
             objective='verify cost approval binding',
             system_type='model_hamiltonian',
             cases=[StudyCase(
@@ -421,12 +450,14 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
         )
         first = ensure_plan_cost_estimate(plan)
         self.assertTrue(first['approval_required'])
-        first['approved'] = True
-        first['policy']['approved'] = True
-        plan.resource_policy['approved'] = True
+        approve_plan_cost(plan, require_preview_match=True)
         self.assertTrue(ensure_plan_cost_estimate(plan)['approved'])
 
-        plan.cases[0].request['model_hamiltonian']['spec']['sites'][0]['U'] = 8
+        with tempfile.TemporaryDirectory() as tmpdir, self.assertRaises(CostApprovalRequired):
+            run_study(plan, work_dir=tmpdir, resource_profile='other')
+
+        spec = plan.cases[0].request['model_hamiltonian']['spec']
+        spec['sites'].append({'id': 8, 'x': 8, 'y': 0, 'U': 4})
 
         refreshed = ensure_plan_cost_estimate(plan)
         self.assertTrue(refreshed['approval_invalidated'])

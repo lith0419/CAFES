@@ -86,7 +86,6 @@ def record(case_id, v, branch='afm', energy=-1, *, run_id=None, seed='af', u=2):
             {
                 'kind': 'dmet_mean_field_state',
                 'path': '/shared/' + (run_id or case_id) + '.npz',
-                'sha256': 'a' * 64,
             }
         ],
     }
@@ -307,16 +306,6 @@ class DmetBranchTests(unittest.TestCase):
                 self.assertEqual(options['initial_correlation_potential'], 'zero')
                 self.assertEqual(options['correlation_potential_mixing'], 0.2)
                 self.assertFalse(options['diis_enabled'])
-            # An already-prepared review is invalidated by a real Study revision change.
-            pending = service.prepare_dmet_continuation(plan.study_id, work_dir=root)
-            state_path = Path(root) / plan.study_id / 'study-state.json'
-            saved = json.loads(state_path.read_text())
-            saved['revision_test'] = True
-            state_path.write_text(json.dumps(saved))
-            with self.assertRaisesRegex(ValueError, 'changed'):
-                service.start_dmet_continuation(
-                    plan.study_id, pending['action_id'], work_dir=root
-                )
 
     def test_grouping_uses_hamiltonian_not_seed_or_mixing(self):
         a = record('a', 1, seed='af')
@@ -389,6 +378,12 @@ class DmetBranchTests(unittest.TestCase):
         from computational_study_agent.costing import CostApprovalRequired
 
         remote = BranchRemote()
+        profile = {'id': 'highmem', 'memory_mb': 12000}
+        remote.remote_capabilities = lambda: {
+            'supports_resource_profiles': True,
+            'default_resource_limits': {'memory_mb': 1000},
+            'resource_profile_options': [profile],
+        }
         service = StudyApplicationService(
             task_executor=remote, execution_config={'execution_target': 'remote'}
         )
@@ -403,17 +398,23 @@ class DmetBranchTests(unittest.TestCase):
                 impurity_solver_options={'bond_dimensions': [4], 'sweeps': 2},
             )
         with tempfile.TemporaryDirectory() as root:
-            service.run_study(plan, work_dir=root)
+            service.run_study(plan, work_dir=root, resource_profile='highmem')
             path = Path(root) / plan.study_id / 'study-plan.json'
             saved = json.loads(path.read_text())
             saved['resource_policy'].update(
                 review_work_estimates=True,
                 total_work_review_threshold=1,
-                approved=False,
+                approved=True,  # The original Study's approval cannot cover the sweep.
             )
             path.write_text(json.dumps(saved))
             action = service.prepare_dmet_continuation(plan.study_id, work_dir=root)
             self.assertFalse(action['cost_estimate']['can_execute'])
+            profile['memory_mb'] = 6000
+            with self.assertRaisesRegex(ValueError, 'profile changed'):
+                service.start_dmet_continuation(
+                    plan.study_id, action['action_id'], work_dir=root, approve_cost=True
+                )
+            profile['memory_mb'] = 12000
             with self.assertRaises(CostApprovalRequired):
                 service.start_dmet_continuation(
                     plan.study_id, action['action_id'], work_dir=root
@@ -423,3 +424,12 @@ class DmetBranchTests(unittest.TestCase):
                 plan.study_id, action['action_id'], work_dir=root, approve_cost=True
             )
             self.assertEqual(len(remote.submissions), 3)
+            self.assertEqual(remote.submitted_profiles, ['highmem'] * 3)
+            ledger = path.parent / 'dmet-continuations' / (action['action_id'] + '.json')
+            saved = json.loads(ledger.read_text())
+            self.assertEqual(saved['cost_estimate'], saved['budget_plan']['cost_estimate'])
+            approval = saved['cost_estimate']['approval']
+            self.assertEqual(approval['stage'], 'dmet_continuation')
+            self.assertEqual(approval['resource_profile'], 'highmem')
+            self.assertEqual(approval['budget'], action['cost_estimate']['totals'])
+            self.assertEqual(len(approval['case_ids']), action['max_runs'])

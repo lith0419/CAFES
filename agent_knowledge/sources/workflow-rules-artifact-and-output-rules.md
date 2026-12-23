@@ -39,16 +39,16 @@ outside version control.
   The matrix itself remains in the run directory and is not copied into
   `TaskReport` context, planner prompts, or LLM messages.
 - `study-state.json` checkpoint for every multi-case study, including case
-  fingerprints, status, attempt count, and reusable `TaskReport` payloads.
-- `execution-receipt.json` for submitted scheduler work, including plan/task
-  fingerprints, executor identity, and reusable batch/job handles. It must be
+  requests, status, attempt count, and reusable `TaskReport` payloads.
+- `execution-receipt.json` for submitted scheduler work, including the Study and
+  task IDs, executor identity, and reusable batch/job handles. It must be
   written as intent before submission; acknowledged handles are added before
   polling or result collection. An unknown acknowledgement blocks resubmission.
 - Local supervised jobs retain `job-process.json`,
   `job-calculation-process.json`, and `job-cancel.json` beside `job-state.json`.
   These are executor control records; they do not replace TaskReport authority.
 - SSH batch submissions retain server-owned `submission.json` evidence with
-  original request fingerprints and acknowledged handles. Explicit recovery may
+  original requests and acknowledged handles. Explicit recovery may
   associate matching pending attempts without submitting calculations.
 - Adaptive initial/refined/recovery plans, decision log, and final adaptive
   study report. Normal execution stores a deferred `scan-path-diagnostics`

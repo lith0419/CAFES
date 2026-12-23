@@ -1,4 +1,4 @@
-"""The reviewed molecular plan must be executable by the same task runtime."""
+"""The reviewed Study plan must be executable by the same task runtime."""
 from __future__ import annotations
 
 import importlib.util
@@ -11,15 +11,19 @@ from unittest.mock import patch
 
 from computational_study_agent.application.service import StudyApplicationService
 from computational_study_agent.executor import run_study
-from computational_study_agent.llm_planner import STUDY_SPEC_JSON_SCHEMA, _build_payload
+from computational_study_agent.llm_planner import STUDY_SPEC_JSON_SCHEMA, _build_contract_repair_payload
 from computational_study_agent.planner import build_study_plan
 from computational_study_agent.schema import StudyPlan
-from computational_study_agent.task_input import ACTIVE_SPACE_REVIEW_FIELDS, prepare_molecular_task
+from computational_study_agent.task_input import (
+    ACTIVE_SPACE_REVIEW_FIELDS, cached_task_spec, prepare_molecular_task, prepare_study_task,
+)
 from computational_study_agent.validation import validate_study_plan
 from computational_study_agent.web_api import handle_study_plan_request, handle_study_llm_draft_request
 from pyscf_agent.backend.parsing import task_spec_from_partial
 from pyscf_agent.backend.request_parser import parse_user_request
-from pyscf_agent.registry.platform import default_registry, task_input_fields
+from pyscf_agent.registry.platform import (
+    default_registry, preferred_task_input_fields, preferred_task_input_map, task_input_alias_map, task_input_fields,
+)
 from pyscf_agent.backend.state import default_state
 from pyscf_agent.backend.workflow import run_workflow_sequential
 from pyscf_agent.executors import LocalProcessExecutor
@@ -42,6 +46,59 @@ def h2_spec():
 
 
 class StudyTaskInputBoundaryTests(unittest.TestCase):
+    def test_model_validation_reports_each_invalid_task_before_any_submission(self):
+        from tests.computational_study_agent.test_batch_execution import _plan, _RecordingBatchExecutor
+
+        plan = _plan(6)
+        plan.cases[0].request.pop('task_type')  # Older inline model requests infer their type.
+        plan.cases[1].request['runtime'] = {'max_cycle': -3}
+        plan.cases[2].request['runtime'] = {'conv_toll': 1e-8}
+        plan.cases[3].request['solver'] = {'name': 'fci', 'options': {'total_spin': 0}}
+        plan.cases[4].request['workflow'] = {'modules': ['unknown.module']}
+        plan.cases[5].request['model_hamiltonian']['input_file'] = 'replacement.py'
+        issues = validate_study_plan(plan)
+        self.assertEqual([(issue.path, issue.code) for issue in issues], [
+            ('cases[1].request', 'invalid_max_cycle'),
+            ('cases[2].request', 'invalid_task_input'),
+            ('cases[3].request', 'total_spin_requires_restricted_fci_cas'),
+            ('cases[4].request', 'workflow_invalid'),
+            ('cases[5].request.model_hamiltonian.spec', 'invalid_case_model_spec'),
+        ])
+        self.assertIn('conv_toll', issues[1].message)
+        self.assertEqual(plan.cases[0].prepared_task['task_spec']['task_type'], 'model_hamiltonian')
+        self.assertFalse(any(case.prepared_task for case in plan.cases[1:]))
+        executor = _RecordingBatchExecutor()
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, 'conv_toll'):
+            run_study(plan, task_executor=executor, work_dir=tmp, batch_independent=False)
+        self.assertFalse(executor.single_calls)
+
+    def test_model_grid_submits_canonical_tasks_and_resumes_without_the_cache(self):
+        from tests.computational_study_agent.test_grid_refinement import FunctionExecutor, grid_spec
+
+        spec = grid_spec()
+        spec['base_task']['runtime'] = {'max_cycle': '17'}
+        plan = StudyApplicationService().build_plan(spec)
+        saved = StudyPlan.from_dict(json.loads(json.dumps(plan.to_dict())))
+        case = saved.cases[0]
+        self.assertEqual(case.request['solver'], 'fci')
+        task, errors = prepare_study_task(case, saved.system_type)
+        self.assertFalse(errors)
+        self.assertEqual(task['solver']['name'], 'fci')
+        self.assertEqual(task['runtime']['max_cycle'], 17)
+        case.prepared_task['task_spec'] = None
+        rebuilt, errors = prepare_study_task(case, saved.system_type)
+        self.assertFalse(errors)
+        self.assertEqual(rebuilt, task)
+        executor = FunctionExecutor(lambda model: model['sites'][0]['U'])
+        with tempfile.TemporaryDirectory() as tmp:
+            run_study(saved, work_dir=tmp, task_executor=executor)
+            self.assertEqual(executor.calls[0], json.loads(json.dumps(task)))
+            for point in saved.cases:
+                point.prepared_task = {}
+            count = len(executor.calls)
+            run_study(saved, work_dir=tmp, task_executor=executor)
+            self.assertEqual(len(executor.calls), count)
+
     def test_absolute_n2_scan_draft_reaches_validated_plan_without_variable_leakage(self):
         goal = 'Scan N2 bond length from 0.8 Å to 2.4 Å, with a step of 0.2 Å, use sto-3g'
         lengths = [0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4]
@@ -164,15 +221,26 @@ class StudyTaskInputBoundaryTests(unittest.TestCase):
         self.assertTrue(any('approv' in error['message'].lower() for error in errors))
 
     def test_unknown_and_malformed_fields_are_blocked_for_every_case(self):
-        for update in ({'reference': 'rhf'}, {'conv_toll': 1e-8},
-                       {'runtime': {'max_cycle': 'invalid'}}, {'spin': True}):
-            with self.subTest(update=update):
+        for layer, update in (
+            ('base_task', {'reference': 'rhf'}),
+            ('base_task', {'conv_toll': 1e-8}),
+            ('base_task', {'runtime': {'max_cycle': 'invalid'}}),
+            ('base_task', {'spin': True}),
+            ('template', {'runtime': {'conv_toll': 1e-8}}),
+        ):
+            with self.subTest(layer=layer, update=update):
                 spec = h2_spec()
-                spec['base_task'].update(update)
+                if layer == 'template':
+                    spec['case_design']['template']['request_updates'].update(update)
+                else:
+                    spec['base_task'].update(update)
                 plan = build_study_plan(spec)
                 issues = validate_study_plan(plan)
                 self.assertEqual({issue.path for issue in issues},
                                  {'cases[{0}].request'.format(i) for i in range(4)})
+                if layer == 'template':
+                    self.assertEqual(len(issues), 4)
+                    self.assertTrue(all('conv_toll' in issue.message for issue in issues))
                 self.assertTrue(all(not case.prepared_task for case in plan.cases))
                 with tempfile.TemporaryDirectory() as tmp, patch(
                     'computational_study_agent.executor._execute_contexts'
@@ -180,13 +248,6 @@ class StudyTaskInputBoundaryTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         run_study(plan, work_dir=tmp)
                     execute.assert_not_called()
-
-    def test_template_override_is_validated_after_expansion(self):
-        spec = h2_spec()
-        spec['case_design']['template']['request_updates']['runtime'] = {'conv_toll': 1e-8}
-        issues = validate_study_plan(build_study_plan(spec))
-        self.assertEqual(len(issues), 4)
-        self.assertTrue(all('conv_toll' in issue.message for issue in issues))
 
     def test_nonfinite_modified_request_returns_a_validation_issue(self):
         plan = StudyApplicationService().prepare_plan(h2_spec()).plan
@@ -212,13 +273,15 @@ class StudyTaskInputBoundaryTests(unittest.TestCase):
         plan = service.prepare_plan(h2_spec()).plan
         saved = StudyPlan.from_dict(json.loads(json.dumps(plan.to_dict())))
         case = saved.cases[0]
+        self.assertIsNone(cached_task_spec(case))
+        live = plan.cases[0]
+        self.assertIsNotNone(cached_task_spec(live))
+        live.prepared_task['task_spec']['runtime']['max_cycle'] = 1234
+        self.assertIsNone(cached_task_spec(live))
+        self.assertNotEqual(prepare_molecular_task(live)[0]['runtime']['max_cycle'], 1234)
         self.assertEqual(case.prepared_task['task_spec']['method']['name'], 'hf')
         self.assertTrue(case.prepared_task['task_spec']['method']['restricted'])
         self.assertEqual(case.prepared_task['task_spec']['system']['atom'], case.request['atom'])
-        with patch('computational_study_agent.task_input.CalculationApplicationService') as validator:
-            task, errors = prepare_molecular_task(case)
-            self.assertFalse(errors)
-            validator.assert_not_called()
         case.request['atom'] = 'H 0 0 0; H 0 0 1.2'
         task, errors = prepare_molecular_task(case)
         self.assertFalse(errors)
@@ -229,27 +292,52 @@ class StudyTaskInputBoundaryTests(unittest.TestCase):
         self.assertIn('reference', errors[0]['message'])
         self.assertFalse(case.prepared_task)
 
-    def test_planner_fields_come_from_execution_contract(self):
+    def test_registry_owns_planner_vocabulary_and_reference_variants(self):
         schema = STUDY_SPEC_JSON_SCHEMA['schema']['properties']['base_task']
-        self.assertEqual(set(schema['properties']), set(task_input_fields()))
+        fields = set(schema['properties'])
+        self.assertEqual(fields, set(preferred_task_input_fields()))
+        self.assertTrue({'method', 'xc', 'basis', 'max_cycle', 'outputs', 'solver', 'active_space'} <= fields)
+        self.assertFalse(fields.intersection({'system', 'runtime', 'analysis', 'df', 'active_orbitals'}))
+        preferred = preferred_task_input_map()
+        for alias, path in task_input_alias_map().items():
+            self.assertIn(alias, task_input_fields())
+            self.assertIn(preferred[path].split('.')[0], fields)
         self.assertFalse(schema['additionalProperties'])
         self.assertNotIn('reference', schema['properties'])
 
-    def test_registry_owns_planner_vocabulary_and_reference_variants(self):
         registry = default_registry()
         contract = registry.capability('shorthand', namespace='task.input')
         self.assertEqual(tuple(contract.metadata['fields']), task_input_fields())
-        payload = _build_payload('Compare RHF and Full CI', seed_spec=None,
-                                 structured_output=True)
-        context = json.loads(payload['messages'][1]['content'])['registry_contracts']
+        seed = {'base_task': {
+            'method': {'name': 'Kohn-Sham', 'xc': 'pbe'}, 'system': {'basis': 'sto-3g'},
+            'runtime': {'max_cycle': 30}, 'df': True,
+        }}
+        payload = _build_contract_repair_payload(
+            'Compare RHF and Full CI', seed_spec=seed, structured_output=True, wiki_evidence={},
+            invalid_payload={'base_task': {'max_cyle': 30}},
+            validation_error=ValueError('Unknown field base_task.max_cyle'),
+        )
+        repair = json.loads(payload['messages'][-1]['content'])
+        self.assertIn('max_cyle', repair['validation_error'])
+        self.assertEqual(set(repair['preferred_task_input_fields']), fields)
+        context = json.loads(payload['messages'][1]['content'])
+        self.assertEqual(context['seed_study_spec']['base_task'], {
+            'method': 'dft', 'xc': 'pbe', 'basis': 'sto-3g', 'max_cycle': 30,
+            'density_fitting': {'enabled': True},
+        })
+        self.assertIn('df', seed['base_task'])
+        context = context['registry_contracts']
         methods = {entry['id']: entry for entry in context['molecular.method']}
-        self.assertIn('full ci', methods['fci']['aliases'])
+        self.assertEqual(registry.canonical_capability_id('full ci', namespace='molecular.method'), 'fci')
+        self.assertNotIn('"aliases"', json.dumps(context))
+        self.assertIn("keep the user's name", payload['messages'][0]['content'])
         variants = methods['hf']['contract']['metadata']['request_variants']
         for name, settings in variants.items():
             request = parse_user_request(json.dumps({'method': name}))
             self.assertEqual(request['method'], 'hf')
             self.assertEqual(request['restricted'], settings['restricted'])
-        self.assertNotIn('reference', context['task.input'][0]['contract']['metadata']['fields'])
+        self.assertEqual(context['task.input'][0]['contract']['metadata'],
+                         {'fields': list(preferred_task_input_fields())})
         with self.assertRaisesRegex(ValueError, 'reference'):
             task_spec_from_partial({'method': 'hf', 'reference': 'rhf'})
 

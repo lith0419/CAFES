@@ -21,15 +21,16 @@ class OrbitalProjectionTests(unittest.TestCase):
         cls.mf = scf.RHF(cls.source).run()
         cls.addClassCleanup(close_temporary_scf_checkpoint, cls.mf)
 
-    def test_identity_preserves_every_column_and_frozen_partition(self):
-        mo, info = project_partitioned_orbitals(self.source, self.source, self.mf.mo_coeff,
-                                               ncore=1, ncas=2, frozen_indices=[0])
-        np.testing.assert_allclose(mo, self.mf.mo_coeff, atol=1e-12)
+    def test_frozen_partition_follows_nuclei_and_is_unchanged_at_identity(self):
+        def project(target):
+            return project_partitioned_orbitals(self.source, target, self.mf.mo_coeff,
+                                                ncore=1, ncas=2, frozen_indices=[0])
+
+        identity, info = project(self.source)
+        np.testing.assert_allclose(identity, self.mf.mo_coeff, atol=1e-12)
         self.assertEqual([p['dimension'] for p in info['partitions']], [1, 0, 2, 8])
 
-    def test_cross_geometry_carries_coefficients_with_nuclei_and_keeps_partition_ranks(self):
-        mo, info = project_partitioned_orbitals(self.source, self.target, self.mf.mo_coeff,
-                                               ncore=1, ncas=2, frozen_indices=[0])
+        mo, info = project(self.target)
         overlap = self.target.intor_symmetric('int1e_ovlp')
         np.testing.assert_allclose(mo.T @ overlap @ mo, np.eye(11), atol=1e-12)
         raw_error = np.max(np.abs(self.mf.mo_coeff.T @ overlap @ self.mf.mo_coeff - np.eye(11)))
@@ -159,8 +160,6 @@ class GeneralOrbitalBlockProjectionTests(unittest.TestCase):
             self.assertEqual(info['continuation_policy'], 'target_scf_core')
             np.testing.assert_allclose(mo[:, 0], self.mf.mo_coeff[:, 0], atol=1e-12)
 
-    def test_target_scf_policy_rejects_frozen_active_or_external_columns(self):
-        mc = mcscf.CASSCF(self.mf, 2, 2)
         for frozen in ([4], [6], [0, 0], [True]):
             with self.subTest(frozen=frozen), self.assertRaisesRegex(ValueError, 'inactive SCF'):
                 project_casscf_active_guess(self.source, mc, self.mf.mo_coeff, frozen_indices=frozen)

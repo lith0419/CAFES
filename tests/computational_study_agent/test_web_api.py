@@ -54,7 +54,7 @@ class PlannerWebApiTests(StudyAgentTestCase):
         self.assertEqual(len(payload['plan']['cases']), 2)
         self.assertIn('validation_issues', payload)
 
-    def test_study_plan_api_accepts_hamiltonian_dataset_preset(self):
+    def test_hamiltonian_dataset_plan_requires_the_requested_seed_count(self):
         seeds = [
             {
                 'molecule_id': 'mol-{0:03d}'.format(index),
@@ -65,7 +65,7 @@ class PlannerWebApiTests(StudyAgentTestCase):
             }
             for index in range(2)
         ]
-        status, _headers, body = handle_study_plan_request(json_dumps({
+        request = {
             'planner_template': 'hamiltonian_dataset',
             'dataset_spec': {
                 'dataset_id': 'web-dataset',
@@ -73,7 +73,8 @@ class PlannerWebApiTests(StudyAgentTestCase):
                 'target_molecule_count': 2,
             },
             'seed_geometries': seeds,
-        }))
+        }
+        status, _headers, body = handle_study_plan_request(json_dumps(request))
 
         payload = json_loads(body)
         self.assertEqual(status.value, 200)
@@ -87,21 +88,8 @@ class PlannerWebApiTests(StudyAgentTestCase):
             payload['plan']['workflow_configuration']['execution_order'],
         )
 
-    def test_study_plan_api_rejects_wrong_dataset_seed_count(self):
-        status, _headers, body = handle_study_plan_request(json_dumps({
-            'planner_template': 'hamiltonian_dataset',
-            'dataset_spec': {
-                'dataset_id': 'web-dataset',
-                'name': 'Web dataset',
-                'target_molecule_count': 2,
-            },
-            'seed_geometries': [{
-                'molecule_id': 'mol-001',
-                'geometry_id': 'seed',
-                'atomic_numbers': [1, 1],
-                'positions': [[0.0, 0.0, 0.0], [0.0, 0.0, 0.74]],
-            }],
-        }))
+        request['seed_geometries'] = seeds[1:]
+        status, _headers, body = handle_study_plan_request(json_dumps(request))
 
         self.assertEqual(status.value, 400)
         self.assertIn('Expected exactly 2 seed geometries', json_loads(body)['error'])
@@ -226,18 +214,20 @@ class PlannerWebApiTests(StudyAgentTestCase):
         }
         service = unittest.mock.Mock(spec=StudyApplicationService)
         service.run_study.return_value = report
-        with unittest.mock.patch(
-            'computational_study_agent.web_api.get_study_application_service', return_value=service,
-        ) as get_service:
-            status, _headers, body = handle_study_run_request(json_dumps({
-                'plan': {**plan.to_dict(), '_review_kind': 'path_refinement'},
-                'execution_target': 'cluster', **controls,
-            }))
-        self.assertEqual(status.value, 200)
-        self.assertEqual(json_loads(body)['report']['study_id'], plan.study_id)
-        get_service.assert_called_once_with('cluster')
-        forwarded = service.run_study.call_args.kwargs
-        self.assertEqual({key: forwarded[key] for key in controls}, controls)
+        spec = {'system_type': 'molecular', 'base_task': plan.cases[0].request}
+        for payload in ({'plan': {**plan.to_dict(), '_review_kind': 'path_refinement'}},
+                        {'study_spec': spec}, spec):
+            with self.subTest(keys=list(payload)), unittest.mock.patch(
+                'computational_study_agent.web_api.get_study_application_service', return_value=service,
+            ) as get_service:
+                status, _headers, body = handle_study_run_request(json_dumps({
+                    **payload, 'execution_target': 'cluster', **controls,
+                }))
+                self.assertEqual(status.value, 200)
+                self.assertEqual(json_loads(body)['report']['study_id'], plan.study_id)
+                get_service.assert_called_once_with('cluster')
+                forwarded = service.run_study.call_args.kwargs
+                self.assertEqual({key: forwarded[key] for key in controls}, controls)
 
     def test_study_run_api_returns_probe_review_from_application_service(self):
         plan = self._resumable_molecular_plan()

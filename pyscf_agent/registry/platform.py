@@ -863,6 +863,47 @@ def task_input_fields() -> Tuple[str, ...]:
     return tuple(contract.metadata['fields'])
 
 
+def unsupported_active_space_solver_message(name: Any) -> str:
+    choices = default_registry().capabilities(namespace='molecular.active_space_solver', backend_allowed=True)
+    return f'Unsupported active-space solver: {name}. Supported solvers: {", ".join(c.id for c in choices)}.'
+
+
+def periodic_solver_capability(name: Any) -> Optional[CapabilityContract]:
+    """Periodic solvers include embedding methods with a periodic reference."""
+    solver = default_registry().capability(name, namespace='periodic.solver')
+    if solver is None:
+        solver = default_registry().capability(name, namespace='embedding.method')
+        if not solver or not solver.metadata.get('reference_method', '').startswith('periodic_'):
+            return None
+    return solver if solver.backend_allowed else None
+
+
+def task_input_alias_map() -> Mapping[str, str]:
+    """Map scalar and flat input spellings to their registered TaskSpec paths."""
+    contract = default_registry().capability('shorthand', namespace='task.input')
+    aliases = dict(contract.metadata['scalar_aliases'])
+    for path, names in contract.metadata['field_aliases'].items():
+        aliases.update(dict.fromkeys(names, path))
+    return aliases
+
+
+def preferred_task_input_map() -> Mapping[str, str]:
+    """Return a single planner spelling for each registered task input path."""
+    contract = default_registry().capability('shorthand', namespace='task.input')
+    return dict(contract.metadata['preferred_names'])
+
+
+def preferred_task_input_fields() -> Tuple[str, ...]:
+    """Return the planner's top-level keys, without request wrapper fields."""
+    return tuple(dict.fromkeys(path.partition('.')[0] for path in preferred_task_input_map().values()))
+
+
+def study_input_aliases(target: str) -> Tuple[str, ...]:
+    """Legacy Study spellings outside the standalone TaskSpec vocabulary."""
+    contract = default_registry().capability('shorthand', namespace='task.input')
+    return tuple(name for name, path in contract.metadata['study_aliases'].items() if path == target)
+
+
 def task_input_aliases(target: str) -> Tuple[str, ...]:
     contract = default_registry().capability('shorthand', namespace='task.input')
     return tuple(contract.metadata['field_aliases'].get(target, ()))
@@ -888,7 +929,7 @@ def normalize_molecular_method(value: Any, *, default: Optional[str] = None) -> 
     )
     if canonical is not None:
         return canonical
-    return str(value).strip().lower().replace('-', '_').replace(' ', '_')
+    return str(value)
 
 
 def _capability_ids(

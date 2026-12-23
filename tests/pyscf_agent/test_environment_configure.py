@@ -44,27 +44,27 @@ class EnvironmentConfigureTests(unittest.TestCase):
             (Path(prefix) / 'conda-meta').mkdir()
             self.assertTrue(configure.is_conda_environment(prefix=prefix))
 
-    def test_builds_conda_binary_then_editable_install_commands(self):
-        commands = configure.install_commands(
-            conda_mode=True,
-            conda_command='/opt/conda/bin/conda',
-            conda_packages=('pillow', 'spglib', 'h5py'),
-        )
-
-        self.assertEqual(commands[0][:2], (
-            '/opt/conda/bin/conda',
-            'install',
-        ))
-        self.assertIn('pillow', commands[0])
-        self.assertIn('spglib', commands[0])
-        self.assertIn('h5py', commands[0])
-        self.assertIn('--freeze-installed', commands[0])
-        self.assertIn('--strict-channel-priority', commands[0])
-        self.assertIn('--override-channels', commands[0])
-        self.assertIn('current_repodata.json', commands[0])
-        self.assertIn('--no-deps', commands[-1])
-        self.assertIn('--no-build-isolation', commands[-1])
-        self.assertIn('-e', commands[-1])
+    def test_conda_installs_only_missing_binary_dependencies_before_editable_install(self):
+        packages = ('pillow', 'spglib', 'h5py')
+        conda = '/opt/conda/bin/conda'
+        for missing, one_by_one, count in ((packages, False, 1), ((), False, 0), (packages, True, 3)):
+            with self.subTest(missing=missing, one_by_one=one_by_one):
+                commands = configure.install_commands(
+                    conda_mode=True, conda_command=conda, conda_packages=missing, one_by_one=one_by_one,
+                )
+                self.assertEqual(len(commands), count + 2)
+                self.assertEqual(commands[count][1:4], ('-m', 'pip', 'install'))
+                for command in commands[:count]:
+                    self.assertEqual(command[:2], (conda, 'install'))
+                    for option in ('--freeze-installed', '--strict-channel-priority',
+                                   '--override-channels', 'current_repodata.json'):
+                        self.assertIn(option, command)
+                if one_by_one:
+                    self.assertEqual(tuple(cmd[-1] for cmd in commands[:count]), packages)
+                elif missing:
+                    self.assertLessEqual(set(missing), set(commands[0]))
+                for option in ('--no-deps', '--no-build-isolation', '-e'):
+                    self.assertIn(option, commands[-1])
 
     def test_non_conda_install_prefers_binary_dependencies(self):
         commands = configure.install_commands(conda_mode=False)
@@ -74,64 +74,21 @@ class EnvironmentConfigureTests(unittest.TestCase):
         self.assertIn('-e', commands[0])
         self.assertNotIn('--no-deps', commands[0])
 
-    def test_skips_conda_solver_when_binary_dependencies_exist(self):
-        commands = configure.install_commands(
-            conda_mode=True,
-            conda_command='/opt/conda/bin/conda',
-            conda_packages=(),
-        )
-
-        self.assertEqual(len(commands), 2)
-        self.assertEqual(commands[0][1:4], ('-m', 'pip', 'install'))
-
-    def test_can_install_missing_conda_packages_one_by_one(self):
-        commands = configure.install_commands(
-            conda_mode=True,
-            conda_command='/opt/conda/bin/conda',
-            conda_packages=('pillow', 'spglib', 'h5py'),
-            one_by_one=True,
-        )
-
-        self.assertEqual(len(commands), 5)
-        self.assertEqual(commands[0][-1], 'pillow')
-        self.assertEqual(commands[1][-1], 'spglib')
-        self.assertEqual(commands[2][-1], 'h5py')
-
-    def test_cli_uses_one_by_one_conda_installs_by_default(self):
+    def test_cli_configuration_and_install_options(self):
         parser = configure.build_parser()
-
-        default_args = parser.parse_args(('install',))
-        batch_args = parser.parse_args(('install', '--batch'))
-
-        self.assertTrue(default_args.one_by_one)
-        self.assertFalse(batch_args.one_by_one)
-
-    def test_cli_supports_local_and_server_roles(self):
-        parser = configure.build_parser()
-
-        local_args = parser.parse_args(('check', '--role', 'local'))
-        server_args = parser.parse_args(('install', '--role', 'server', '--dry-run'))
-
-        self.assertEqual(local_args.role, 'local')
-        self.assertEqual(server_args.role, 'server')
-
-    def test_cli_initializes_llm_environment_in_current_directory(self):
-        args = configure.build_parser().parse_args(('init-llm',))
-
-        self.assertEqual(args.command, 'init-llm')
-        self.assertEqual(args.output, 'llm.env')
-
-    def test_cli_initializes_packaged_remote_configuration(self):
-        args = configure.build_parser().parse_args((
-            'init-config',
-            'remote',
-            '--output',
-            'remote.ini',
-        ))
-
-        self.assertEqual(args.command, 'init-config')
-        self.assertEqual(args.kind, 'remote')
-        self.assertEqual(args.output, 'remote.ini')
+        for arguments, expected in (
+            (('install',), {'one_by_one': True}),
+            (('install', '--batch'), {'one_by_one': False}),
+            (('check', '--role', 'local'), {'role': 'local'}),
+            (('install', '--role', 'server', '--dry-run'), {'role': 'server'}),
+            (('init-llm',), {'command': 'init-llm', 'output': 'llm.env'}),
+            (('init-config', 'remote', '--output', 'remote.ini'),
+             {'command': 'init-config', 'kind': 'remote', 'output': 'remote.ini'}),
+        ):
+            with self.subTest(arguments=arguments):
+                args = parser.parse_args(arguments)
+                for key, value in expected.items():
+                    self.assertEqual(getattr(args, key), value)
 
     def test_packaged_templates_are_available_without_source_config_directory(self):
         with tempfile.TemporaryDirectory() as directory:

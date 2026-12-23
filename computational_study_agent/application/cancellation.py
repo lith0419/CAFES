@@ -11,6 +11,7 @@ from pyscf_agent.executors import JobHandle
 from ..execution_receipts import discover_receipts, jobs_from_receipt, load_receipt
 from ..locking import study_is_locked, study_lock
 from ..study_state import read_json
+from ..study_store import StudyStore
 from .background import INVOCATION_FILENAME, _now, _write
 
 
@@ -165,10 +166,10 @@ def stop_study(self, study_id, *, work_dir=None, expected_started_at=None):
         # advancing refinement or retrying any case.
         if not errors:
             try:
+                store = StudyStore(directory)
                 if (directory / 'study-state.json').is_file():
                     self.collect_study(study_id, work_dir=str(directory.parent))
-                elif ((directory / 'adaptive-study-request.json').is_file()
-                      and any((directory / 'initial-scan').glob('*/study-state.json'))):
+                elif store.request_path.is_file() and store.has_initial_checkpoint():
                     # The initial scan has a child checkpoint before the parent
                     # has a report. Collect only stages that already started.
                     prepared = self.load_study_preparation(study_id, work_dir=str(directory.parent))

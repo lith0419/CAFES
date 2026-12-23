@@ -138,14 +138,24 @@ class WorkflowModuleCompilerTests(unittest.TestCase):
         self.assertEqual(result.provenance['status'], 'compiled')
         self.assertTrue(result.workflow_id.startswith('workflow-'))
 
-    def test_every_default_module_resolves_to_a_runtime_adapter(self):
-        configuration = compile_task_workflow(self._spec(), self.registry.modules_for(scope='task')).to_dict()
+        configuration = result.to_dict()
         runtime_registry = get_default_runtime_registry()
         self.assertEqual(validate_runtime_configuration(configuration, runtime_registry), ())
         self.assertTrue(all(
             runtime_registry.resolve(node['runtime_id']) is not None
             for node in configuration['nodes']
         ))
+
+        reversed_modules = list(reversed(self.registry.modules_for(scope='task')))
+        second = compile_task_workflow(self._spec(), reversed_modules)
+        self.assertNotEqual(result.workflow_id, second.workflow_id)
+        self.assertEqual(result.execution_order, second.execution_order)
+        self.assertNotIn('registry_sha256', configuration)
+        self.assertNotIn('task_spec_sha256', configuration)
+
+        configuration['nodes'][0]['runtime_id'] = 'missing.runtime'
+        issues = validate_runtime_configuration(configuration, runtime_registry)
+        self.assertIn('unknown_runtime_adapter', [issue.code for issue in issues])
 
     def test_numerical_modules_use_independent_runtime_handlers(self):
         runtime_registry = get_default_runtime_registry()
@@ -277,12 +287,20 @@ class WorkflowModuleCompilerTests(unittest.TestCase):
         self.assertIn('run_workflow_sequential', script)
         self.assertNotIn('_run_pyscf_task', script)
 
-    def test_active_space_probe_refines_only_ambiguous_candidates(self):
-        for flags in ([], ['orbital_mapping_ambiguous']):
-            with self.subTest(flags=flags):
+    def test_active_space_probe_refinement_uses_candidate_and_scf_risks(self):
+        risks = {
+            'scf_stability': {'status': 'completed', 'stable': False},
+            'frontier_orbital_degeneracy': {'status': 'available', 'score': 0.5},
+            'molecular_correlation_risk': {'overall_score': 0.36},
+        }
+        for flags, diagnostics, reasons in (
+            ([], None, []),
+            (['orbital_mapping_ambiguous'], None, ['orbital_mapping_ambiguous']),
+            ([], risks, ['scf_instability', 'frontier_orbital_degeneracy', 'near_correlation_decision_boundary']),
+        ):
+            with self.subTest(reasons=reasons):
                 decision = active_space_probe_refinement_decision({
-                    'ncas': 6,
-                    'nelecas': 6,
+                    'ncas': 6, 'nelecas': 6,
                     'audit': {
                         'selected_candidate_method': 'chemical_valence',
                         'candidate_active_spaces': [{
@@ -292,119 +310,56 @@ class WorkflowModuleCompilerTests(unittest.TestCase):
                         'ncas_nelecas_consistency': {'consistent': True},
                     },
                     'audit_summary': None if flags else {'selection_confidence': 'high'},
-                })
-                self.assertEqual(decision['refinement_required'], bool(flags))
-                if flags:
-                    self.assertIn(flags[0], decision['reasons'])
-                else:
+                }, diagnostics=diagnostics)
+                self.assertEqual(decision['refinement_required'], bool(reasons))
+                for reason in reasons:
+                    self.assertIn(reason, decision['reasons'])
+                if not reasons:
                     self.assertEqual(decision['status'], 'review_ready')
 
-    def test_active_space_probe_refines_review_ready_candidate_for_risky_scf_diagnostics(self):
-        active_space = {
-            'ncas': 6,
-            'nelecas': 6,
-            'audit': {
-                'selected_candidate_method': 'chemical_valence',
-                'candidate_active_spaces': [{
-                    'method': 'chemical_valence',
-                    'status': 'available',
-                    'evaluation': {'risk_flags': []},
-                }],
-                'ncas_nelecas_consistency': {'consistent': True},
-            },
-            'audit_summary': {'selection_confidence': 'high'},
-        }
-        decision = active_space_probe_refinement_decision(
-            active_space,
-            diagnostics={
-                'scf_stability': {'status': 'completed', 'stable': False},
-                'frontier_orbital_degeneracy': {
-                    'status': 'available',
-                    'score': 0.5,
-                },
-                'molecular_correlation_risk': {'overall_score': 0.36},
-            },
-        )
-
-        self.assertTrue(decision['refinement_required'])
-        self.assertIn('scf_instability', decision['reasons'])
-        self.assertIn('frontier_orbital_degeneracy', decision['reasons'])
-        self.assertIn('near_correlation_decision_boundary', decision['reasons'])
-
     def test_active_space_probe_runtime_records_target_without_loading_solver(self):
-        spec = self._spec({
-            'task_type': 'molecular',
-            'system': {
-                'atom': 'H 0 0 0; H 0 0 0.74',
-                'basis': 'sto-3g',
-            },
-            'method': {'name': 'mp2', 'restricted': False},
-            'active_space': {
-                'enabled': True,
-                'selection_method': 'occupation_window',
-                'target_method': 'casscf',
-                'target_solver': 'block2_dmrg',
-                'target_solver_options': {'nroots': 2},
-            },
-            'workflow': {'modules': ['molecular.active_space_probe']},
-        })
-        workflow = compile_task_workflow(spec, self.registry.modules_for(scope='task'))
-        with tempfile.TemporaryDirectory() as work_dir:
-            state = default_state('{}', work_dir=work_dir, run_id='probe-runtime')
-            state['task_spec'] = spec
-            state['workflow_configuration'] = workflow.to_dict()
-
-            result = get_default_runtime_dispatcher().run_stage(state, 'task.prepare')
-            reported = task_reporter(result)
-
-        self.assertNotIn('solver_provider', result)
-        self.assertEqual(result['calculation_role'], 'active_space_probe')
-        self.assertEqual(result['active_space_probe']['probe_method'], 'mp2')
-        self.assertEqual(result['active_space_probe']['target_method'], 'casscf')
-        self.assertEqual(result['active_space_probe']['target_solver'], 'block2_dmrg')
-        self.assertEqual(reported['task_report']['calculation_role'], 'active_space_probe')
-        self.assertEqual(reported['task_report']['task_spec']['method']['name'], 'mp2')
-        observation = next(
-            item for item in result['module_runtime_observations']
-            if item.get('module_id') == 'molecular.active_space_probe'
-        )
-        self.assertEqual(observation['role'], 'active_space_probe')
-        self.assertEqual(observation['status'], 'completed')
-
-    def test_fci_active_space_probe_runtime_preserves_requested_strategy(self):
-        spec = self._spec({
-            'task_type': 'molecular',
-            'system': {
-                'atom': 'H 0 0 0; H 0 0 0.74',
-                'basis': 'sto-3g',
-            },
-            'method': {'name': 'fci', 'restricted': False},
-            'active_space': {
-                'enabled': True,
-                'selection_method': 'occupation_window',
-                'target_method': 'casscf',
-                'target_solver': 'fci',
-            },
-            'workflow': {
-                'modules': ['molecular.active_space_probe'],
-                'module_config': {
-                    'molecular.active_space_probe': {
-                        'requested_strategy': 'fci',
-                        'probe_method': 'fci',
+        module = 'molecular.active_space_probe'
+        for method, solver in (('mp2', 'block2_dmrg'), ('fci', 'fci')):
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as work_dir:
+                workflow = {'modules': [module]}
+                space = {
+                    'enabled': True, 'selection_method': 'occupation_window',
+                    'target_method': 'casscf', 'target_solver': solver,
+                }
+                if method == 'fci':
+                    workflow['module_config'] = {module: {
+                        'requested_strategy': 'fci', 'probe_method': 'fci',
                         'occupation_window': [0.02, 1.98],
-                    },
-                },
-            },
-        })
-        workflow = compile_task_workflow(spec, self.registry.modules_for(scope='task'))
-        with tempfile.TemporaryDirectory() as work_dir:
-            state = default_state('{}', work_dir=work_dir, run_id='fci-probe-runtime')
-            state['task_spec'] = spec
-            state['workflow_configuration'] = workflow.to_dict()
-            result = get_default_runtime_dispatcher().run_stage(state, 'task.prepare')
-
-        self.assertEqual(result['active_space_probe']['requested_strategy'], 'fci')
-        self.assertEqual(result['active_space_probe']['probe_method'], 'fci')
+                    }}
+                else:
+                    space['target_solver_options'] = {'nroots': 2}
+                spec = self._spec({
+                    'task_type': 'molecular',
+                    'system': {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g'},
+                    'method': {'name': method, 'restricted': False},
+                    'active_space': space, 'workflow': workflow,
+                })
+                state = default_state('{}', work_dir=work_dir, run_id='probe-runtime')
+                state['task_spec'] = spec
+                state['workflow_configuration'] = compile_task_workflow(
+                    spec, self.registry.modules_for(scope='task'),
+                ).to_dict()
+                result = get_default_runtime_dispatcher().run_stage(state, 'task.prepare')
+                probe = result['active_space_probe']
+                self.assertEqual(probe['probe_method'], method)
+                self.assertEqual(probe['target_method'], 'casscf')
+                self.assertEqual(probe['target_solver'], solver)
+                if method == 'fci':
+                    self.assertEqual(probe['requested_strategy'], 'fci')
+                self.assertNotIn('solver_provider', result)
+                self.assertEqual(result['calculation_role'], 'active_space_probe')
+                report = task_reporter(result)['task_report']
+                self.assertEqual(report['calculation_role'], 'active_space_probe')
+                self.assertEqual(report['task_spec']['method']['name'], method)
+                observation = next(item for item in result['module_runtime_observations']
+                                   if item.get('module_id') == module)
+                self.assertEqual(observation['role'], 'active_space_probe')
+                self.assertEqual(observation['status'], 'completed')
 
     def test_rewriting_artifact_path_replaces_stale_provenance(self):
         with tempfile.TemporaryDirectory() as work_dir:
@@ -414,12 +369,6 @@ class WorkflowModuleCompilerTests(unittest.TestCase):
             matching = [item for item in state['artifacts'] if Path(item['path']).name == 'result.json']
             self.assertEqual(len(matching), 1)
             self.assertEqual(matching[0]['size_bytes'], len('second'))
-
-    def test_runtime_validation_rejects_unavailable_adapter(self):
-        configuration = compile_task_workflow(self._spec(), self.registry.modules_for(scope='task')).to_dict()
-        configuration['nodes'][0]['runtime_id'] = 'missing.runtime'
-        issues = validate_runtime_configuration(configuration, get_default_runtime_registry())
-        self.assertIn('unknown_runtime_adapter', [issue.code for issue in issues])
 
     def test_dispatcher_invokes_compiled_hook_order_and_records_trace(self):
         calls = []
@@ -498,64 +447,40 @@ class WorkflowModuleCompilerTests(unittest.TestCase):
         def fail(_state, _invocation):
             raise ValueError('invalid provider option')
 
-        runtime_registry = ModuleRuntimeRegistry([
-            ModuleRuntimeAdapter('tests.failure', fail, ('task.prepare',)),
-        ])
-        configuration = {
-            'workflow_id': 'workflow-test',
-            'nodes': [{
-                'module_id': 'module.failure',
-                'runtime_id': 'tests.failure',
-                'stage': 'task.prepare',
-                'configuration': {'nroots': 4},
-            }],
-            'hooks': {'task.prepare': ['module.failure']},
-            'execution_order': ['module.failure'],
-        }
-
-        with self.assertRaises(WorkflowRuntimeError) as caught:
-            WorkflowRuntimeDispatcher(runtime_registry).run_stage(
-                {'workflow_configuration': configuration, 'module_execution_trace': []},
-                'task.prepare',
+        def structured(state, _invocation):
+            raise WorkflowRuntimeError(
+                (RuntimeIssue('provider_failed', 'provider retained diagnostic output'),),
+                state=dict(state, provider_failure_artifact='/tmp/provider.log'),
             )
 
-        self.assertEqual(caught.exception.issues[0].module_id, 'module.failure')
-        self.assertEqual(caught.exception.state['module_execution_trace'][0]['status'], 'failed')
-        self.assertIn('invalid provider option', caught.exception.state['module_execution_trace'][0]['error'])
-
-    def test_dispatcher_preserves_state_attached_to_structured_runtime_error(self):
-        def fail(state, _invocation):
-            state = dict(state)
-            state['provider_failure_artifact'] = '/tmp/provider.log'
-            raise WorkflowRuntimeError((RuntimeIssue(
-                'provider_failed',
-                'provider retained diagnostic output',
-            ),), state=state)
-
-        runtime_registry = ModuleRuntimeRegistry([
-            ModuleRuntimeAdapter('tests.structured_failure', fail, ('task.execute',)),
-        ])
-        configuration = {
-            'workflow_id': 'workflow-test',
-            'nodes': [{
-                'module_id': 'module.failure',
-                'runtime_id': 'tests.structured_failure',
-                'stage': 'task.execute',
-                'configuration': {},
-            }],
-            'hooks': {'task.execute': ['module.failure']},
-            'execution_order': ['module.failure'],
-        }
-
-        with self.assertRaises(WorkflowRuntimeError) as caught:
-            WorkflowRuntimeDispatcher(runtime_registry).run_stage(
-                {'workflow_configuration': configuration, 'module_execution_trace': []},
-                'task.execute',
-            )
-
-        self.assertEqual(caught.exception.state['provider_failure_artifact'], '/tmp/provider.log')
-        self.assertEqual(caught.exception.issues[0].module_id, 'module.failure')
-        self.assertEqual(caught.exception.state['module_execution_trace'][0]['status'], 'failed')
+        for stage, handler, options in (
+            ('task.prepare', fail, {'nroots': 4}),
+            ('task.execute', structured, {}),
+        ):
+            with self.subTest(stage=stage):
+                runtime_registry = ModuleRuntimeRegistry([
+                    ModuleRuntimeAdapter('tests.failure', handler, (stage,)),
+                ])
+                configuration = {
+                    'workflow_id': 'workflow-test',
+                    'nodes': [{
+                        'module_id': 'module.failure', 'runtime_id': 'tests.failure',
+                        'stage': stage, 'configuration': options,
+                    }],
+                    'hooks': {stage: ['module.failure']},
+                    'execution_order': ['module.failure'],
+                }
+                with self.assertRaises(WorkflowRuntimeError) as caught:
+                    WorkflowRuntimeDispatcher(runtime_registry).run_stage(
+                        {'workflow_configuration': configuration, 'module_execution_trace': []}, stage,
+                    )
+                self.assertEqual(caught.exception.issues[0].module_id, 'module.failure')
+                state = caught.exception.state
+                self.assertEqual(state['module_execution_trace'][0]['status'], 'failed')
+                if handler is structured:
+                    self.assertEqual(state['provider_failure_artifact'], '/tmp/provider.log')
+                else:
+                    self.assertIn('invalid provider option', state['module_execution_trace'][0]['error'])
 
     def test_explicit_module_configuration_is_merged_and_validated(self):
         spec = self._spec({
@@ -585,112 +510,57 @@ class WorkflowModuleCompilerTests(unittest.TestCase):
         provider = next(item for item in result.provenance['selected_modules'] if item['module_id'] == 'provider')
         self.assertIn('data_dependency:consumer:data.x', provider['selection_reasons'])
 
-    def test_strict_mode_rejects_missing_input(self):
-        contracts = [_module('consumer', required=('data.missing',), always=False)]
-        spec = self._spec({'workflow': {'modules': ['consumer'], 'dependency_policy': 'strict'}})
-        with self.assertRaises(WorkflowCompilationError) as caught:
-            compile_task_workflow(spec, contracts)
-        self.assertIn('missing_input', [item.code for item in caught.exception.issues])
-
-    def test_incompatible_method_is_rejected(self):
-        contracts = [_module(
-            'casscf.only',
-            compatibility=ModuleCompatibility(task_types=('molecular',), methods=('casscf',)),
-        )]
-        with self.assertRaises(WorkflowCompilationError) as caught:
-            compile_task_workflow(self._spec(), contracts)
-        self.assertIn('incompatible_method', [item.code for item in caught.exception.issues])
-
-    def test_casscf_accepts_state_averaged_excited_state_module(self):
-        module_id = 'solver.block2.excited_states'
-        spec = self._spec({
-            'task_type': 'molecular',
-            'method': {'name': 'casscf'},
-            'solver': {'name': 'block2_dmrg'},
-            'active_space': {'enabled': True},
-            'workflow': {
-                'modules': [module_id],
-                'module_config': {
-                    module_id: {
-                        'nroots': 3,
-                        'excited_state_mode': 'state_averaged',
-                        'state_average_weights': [0.5, 0.3, 0.2],
-                    },
-                },
-            },
-        })
-
-        workflow = compile_task_workflow(spec, self.registry.modules_for(scope='task'))
-        node = next(item for item in workflow.nodes if item['module_id'] == module_id)
-        self.assertEqual(node['configuration']['nroots'], 3)
-        self.assertEqual(node['configuration']['excited_state_mode'], 'state_averaged')
-        self.assertEqual(node['configuration']['state_average_weights'], [0.5, 0.3, 0.2])
-
-    def test_casscf_accepts_joint_block2_continuation_module(self):
-        spec = self._spec({
-            'task_type': 'molecular',
-            'method': {'name': 'casscf'},
-            'solver': {
-                'name': 'block2_dmrg',
-                'options': {
-                    'restart_manifest': {
-                        'checkpoint_components': ['mps', 'optimized_orbitals'],
-                    },
-                },
-            },
-            'active_space': {'enabled': True},
-            'workflow': {'modules': ['solver.block2.mps_continuation']},
-        })
-
-        workflow = compile_task_workflow(spec, self.registry.modules_for(scope='task'))
-
-        self.assertIn('solver.block2.mps_continuation', workflow.execution_order)
-
-    def test_conflicting_modules_are_rejected(self):
-        contracts = [
-            _module('choice.a', conflicts_with=('choice.b',)),
-            _module('choice.b'),
-        ]
-        with self.assertRaises(WorkflowCompilationError) as caught:
-            compile_task_workflow(self._spec(), contracts)
-        self.assertIn('module_conflict', [item.code for item in caught.exception.issues])
-
-    def test_dependency_cycle_is_rejected(self):
-        contracts = [
-            _module('cycle.a', required=('data.b',), provided=('data.a',)),
-            _module('cycle.b', required=('data.a',), provided=('data.b',)),
-        ]
-        with self.assertRaises(WorkflowCompilationError) as caught:
-            compile_task_workflow(self._spec(), contracts)
-        self.assertIn('module_dependency_cycle', [item.code for item in caught.exception.issues])
-
-    def test_invalid_hook_is_rejected(self):
-        contract = ResolvedModuleContract(
-            module_id='bad.hook',
-            version='1.0',
-            permitted_stages=('task.execute',),
-            default_stage='task.diagnose',
-            always_select=True,
-            provider_id='provider.tests',
-            runtime_id='tests.bad.hook',
+    def test_workflow_compilation_reports_specific_contract_errors(self):
+        strict = {'workflow': {'modules': ['consumer'], 'dependency_policy': 'strict'}}
+        cases = (
+            ('missing_input', strict, [_module('consumer', required=('data.missing',), always=False)]),
+            ('incompatible_method', None, [_module(
+                'casscf.only',
+                compatibility=ModuleCompatibility(task_types=('molecular',), methods=('casscf',)),
+            )]),
+            ('module_conflict', None, [
+                _module('choice.a', conflicts_with=('choice.b',)),
+                _module('choice.b'),
+            ]),
+            ('module_dependency_cycle', None, [
+                _module('cycle.a', required=('data.b',), provided=('data.a',)),
+                _module('cycle.b', required=('data.a',), provided=('data.b',)),
+            ]),
+            ('invalid_module_stage', None, [ResolvedModuleContract(
+                module_id='bad.hook', version='1.0', permitted_stages=('task.execute',),
+                default_stage='task.diagnose', always_select=True,
+                provider_id='provider.tests', runtime_id='tests.bad.hook',
+            )]),
+            ('duplicate_module_id', None, [_module('duplicate'), _module('duplicate')]),
         )
-        with self.assertRaises(WorkflowCompilationError) as caught:
-            compile_task_workflow(self._spec(), [contract])
-        self.assertIn('invalid_module_stage', [item.code for item in caught.exception.issues])
+        for code, payload, contracts in cases:
+            with self.subTest(code=code):
+                with self.assertRaises(WorkflowCompilationError) as caught:
+                    compile_task_workflow(self._spec(payload), contracts)
+                self.assertIn(code, [item.code for item in caught.exception.issues])
 
-    def test_duplicate_module_ids_are_rejected(self):
-        contracts = [_module('duplicate'), _module('duplicate')]
-        with self.assertRaises(WorkflowCompilationError) as caught:
-            compile_task_workflow(self._spec(), contracts)
-        self.assertIn('duplicate_module_id', [item.code for item in caught.exception.issues])
-
-    def test_compilation_order_is_deterministic_without_content_hashes(self):
-        first = compile_task_workflow(self._spec(), self.registry.modules_for(scope='task'))
-        second = compile_task_workflow(self._spec(), list(reversed(self.registry.modules_for(scope='task'))))
-        self.assertNotEqual(first.workflow_id, second.workflow_id)
-        self.assertEqual(first.execution_order, second.execution_order)
-        self.assertNotIn('registry_sha256', first.to_dict())
-        self.assertNotIn('task_spec_sha256', first.to_dict())
+    def test_casscf_compiles_block2_modules_with_requested_options(self):
+        excited = {
+            'nroots': 3, 'excited_state_mode': 'state_averaged',
+            'state_average_weights': [0.5, 0.3, 0.2],
+        }
+        restart = {'restart_manifest': {'checkpoint_components': ['mps', 'optimized_orbitals']}}
+        for module, options, config in (
+            ('solver.block2.excited_states', {}, excited),
+            ('solver.block2.mps_continuation', restart, {}),
+        ):
+            with self.subTest(module=module):
+                spec = self._spec({
+                    'task_type': 'molecular', 'method': {'name': 'casscf'},
+                    'solver': {'name': 'block2_dmrg', 'options': options},
+                    'active_space': {'enabled': True},
+                    'workflow': {'modules': [module], 'module_config': {module: config}},
+                })
+                workflow = compile_task_workflow(spec, self.registry.modules_for(scope='task'))
+                self.assertIn(module, workflow.execution_order)
+                node = next(item for item in workflow.nodes if item['module_id'] == module)
+                for key, value in config.items():
+                    self.assertEqual(node['configuration'][key], value)
 
     def test_task_spec_round_trip_preserves_workflow_request(self):
         task_spec = task_spec_from_dict({
@@ -744,50 +614,11 @@ class WorkflowModuleCompilerTests(unittest.TestCase):
             for case in plan.cases
         ))
 
-    def test_static_study_workflow_is_compiled_into_plan(self):
-        spec = StudySpec.from_dict({
-            'name': 'static-workflow',
-            'objective': 'compare two charges',
-            'system_type': 'molecular',
-            'base_task': {
-                'atom': 'H 0 0 0; H 0 0 0.74',
-                'basis': 'sto-3g',
-                'method': 'hf',
-            },
-            'sweep': {'charge': [0, 1]},
-        })
-        plan = build_study_plan(spec)
         order = plan.workflow_configuration['execution_order']
         self.assertEqual(plan.workflow_configuration['schema'], 'pyscf-agent.study-workflow-configuration.v1')
         self.assertIn('study.static_execution', order)
         self.assertNotIn('study.initial_scan', order)
         self.assertEqual(plan.workflow_provenance['status'], 'compiled')
-
-    def test_every_study_module_has_an_explicit_orchestrator_owner(self):
-        configuration = compile_study_workflow(
-            {
-                'name': 'runtime-study',
-                'objective': 'validate study adapters',
-                'system_type': 'molecular',
-                'study_mode': 'adaptive',
-                'base_task': {'method': 'mp2'},
-                'study_workflow': {'modules': ['study.path_continuity']},
-            },
-            self.registry.modules_for(scope='study'),
-        ).to_dict()
-        runtime_registry = get_study_module_runtime_registry()
-        self.assertEqual(validate_runtime_configuration(configuration, runtime_registry), ())
-        self.assertTrue(all(
-            runtime_registry.resolve(node['runtime_id']).owner.endswith('StudyApplicationService')
-            for node in configuration['nodes']
-        ))
-        self.assertTrue(all(
-            hasattr(
-                StudyApplicationService,
-                runtime_registry.resolve(node['runtime_id']).operation,
-            )
-            for node in configuration['nodes']
-        ))
 
     def test_adaptive_study_workflow_compiles_routing_and_recovery(self):
         spec = {
@@ -815,6 +646,15 @@ class WorkflowModuleCompilerTests(unittest.TestCase):
         self.assertLess(order.index('study.initial_scan'), order.index('study.correlation_routing'))
         self.assertLess(order.index('study.method_refinement'), order.index('study.adaptive_execution'))
         self.assertLess(order.index('study.adaptive_execution'), order.index('study.recovery'))
+
+        nodes = configuration.to_dict()
+        runtime_registry = get_study_module_runtime_registry()
+        self.assertEqual(validate_runtime_configuration(nodes, runtime_registry), ())
+        for node in nodes['nodes']:
+            with self.subTest(runtime=node['runtime_id']):
+                adapter = runtime_registry.resolve(node['runtime_id'])
+                self.assertTrue(adapter.owner.endswith('StudyApplicationService'))
+                self.assertTrue(hasattr(StudyApplicationService, adapter.operation))
 
     def test_study_application_service_compiles_without_execution(self):
         configuration = StudyApplicationService().compile_study_spec({

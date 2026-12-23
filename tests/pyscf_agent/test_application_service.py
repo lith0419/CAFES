@@ -103,33 +103,21 @@ class CalculationApplicationServiceTests(unittest.TestCase):
         )
 
     def test_task_review_approval_uses_the_authoritative_lifecycle(self):
-        lifecycle = task_lifecycle_for_preparation('awaiting_approval', entity_id='cas-task')
-
-        approved = CalculationApplicationService.apply_review_action(
-            lifecycle,
-            'approve',
-            review_type='active_space',
-        )
-
-        self.assertEqual(approved['stage'], 'retry_ready')
-        self.assertEqual(approved['history'][-1]['event'], 'approval_granted')
-        self.assertEqual(approved['history'][-1]['details']['review_type'], 'active_space')
-
-    def test_invalid_lifecycle_is_rejected_before_executor_submission(self):
         backend = _Backend()
         service = CalculationApplicationService(
             task_executor=LocalExecutor(request_runner=backend.execute_request),
         )
         lifecycle = task_lifecycle_for_preparation('awaiting_approval', entity_id='cas-task')
-
         with self.assertRaises(ValueError):
             service.submit_request_with_lifecycle(
-                '{"task_type":"molecular"}',
-                lifecycle=lifecycle,
-                run_id='must-not-run',
+                '{"task_type":"molecular"}', lifecycle=lifecycle, run_id='must-not-run',
             )
-
         self.assertEqual(backend.calls, [])
+
+        approved = service.apply_review_action(lifecycle, 'approve', review_type='active_space')
+        self.assertEqual(approved['stage'], 'retry_ready')
+        self.assertEqual(approved['history'][-1]['event'], 'approval_granted')
+        self.assertEqual(approved['history'][-1]['details']['review_type'], 'active_space')
 
     def test_prepare_execute_and_analyze_share_one_protocol_neutral_boundary(self):
         backend = _Backend()

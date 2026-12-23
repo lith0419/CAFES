@@ -5,7 +5,7 @@
 `pyscf_agent.serialization.json_default` writes NumPy booleans, integers,
 floats and arrays as plain JSON; `Path` and dates become strings. Complex
 numbers, bytes, sets and unknown objects raise `TypeError`, and NaN or infinity
-is rejected in inputs, contracts and fingerprints.
+is rejected in inputs and contracts.
 
 In result artifacts and the final TaskReport, NaN and ±infinity are written as
 `null` with a `nonfinite_result` warning that names the value and gives a JSON
@@ -14,8 +14,7 @@ therefore does not prevent a finished energy from being saved. In-memory
 results, NPY/NPZ arrays and convergence decisions are unchanged.
 
 Artifact writes are atomic by default; a failed write leaves the old file in
-place. Study, receipt and retry fingerprints use canonical JSON, so existing
-inputs keep their hashes.
+place. Saved requests, approvals and retries are compared by value, not by hash.
 
 ## Remote commands and HTTP errors
 

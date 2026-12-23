@@ -44,7 +44,7 @@ class ModelProviderPropagationTests(unittest.TestCase):
         self.assertEqual(plan.cases[0].request['embedding'], {'provider': 'libdmet2', 'enabled': False})
         self.assertEqual(plan.cases[1].request['embedding']['provider'], 'libdmet')
 
-    def test_selected_retry_and_runtime_recovery_keep_provider(self):
+    def test_retry_recovery_and_refinement_keep_the_selected_provider(self):
         plan = build_study_plan(study_spec())
         case = plan.cases[0]
         action = RetryAction(plan.study_id, [case.case_id],
@@ -56,8 +56,6 @@ class ModelProviderPropagationTests(unittest.TestCase):
         self.assertEqual(recovered['embedding']['provider'], 'libdmet2')
         self.assertEqual(case.request['embedding']['provider'], 'libdmet2')
 
-    def test_refined_request_copy_does_not_lose_provider(self):
-        plan = build_study_plan(study_spec())
         options = {'method_policy': {'weak': 'dmet'},
                    'model_solver_options': {'dmet': copy.deepcopy(plan.cases[0].request['solver']['options'])}}
         result = _build_model_refined_plan_from_decisions(plan, [

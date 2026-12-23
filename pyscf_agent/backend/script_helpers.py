@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Optional, Sequence, Tuple, TypedDict
+
+from .correlation.scoring import molecular_diagnostic_thresholds
 
 
 def _compose_raw_stdout(raw_scf_output: str, analysis_text: str = '') -> str:
@@ -15,24 +17,81 @@ def _compose_raw_stdout(raw_scf_output: str, analysis_text: str = '') -> str:
     return ''.join(sections)
 
 
-def _extract_homo_lumo(mo_energy: Any, mo_occ: Any) -> Tuple[Optional[float], Optional[float]]:
-    try:
-        occ_ndim = mo_occ.ndim
-    except AttributeError:
-        occ_ndim = None
+class _FrontierPair(TypedDict):
+    homo: float | None
+    lumo: float | None
+    gap: float | None
 
-    if occ_ndim == 2:
-        alpha_occ = mo_occ[0]
-        alpha_energy = mo_energy[0]
-        occupied = [float(energy) for energy, occ in zip(alpha_energy, alpha_occ) if occ > 0]
-        virtual = [float(energy) for energy, occ in zip(alpha_energy, alpha_occ) if occ == 0]
+
+class SpinChannel(_FrontierPair, total=False):
+    homo_indices: list[int]
+    lumo_indices: list[int]
+    homo_degeneracy: int
+    lumo_degeneracy: int
+
+
+class FrontierOrbitals(TypedDict):
+    spin_channels: dict[str, SpinChannel]
+    selected_channel: str | None
+    gap_policy: str
+
+
+def _frontier_orbitals(mo_energy: Any, mo_occ: Any, *, tolerance: Optional[float] = None) -> FrontierOrbitals:
+    """Choose an intact SCF frontier pair for display and correlation screening.
+
+    Use the smallest available same-spin gap, with alpha first on ties.
+    Keep partial channels visible without borrowing an edge from another spin.
+    """
+    energies = _safe_to_list(mo_energy) or []
+    occupations = _safe_to_list(mo_occ) or []
+    channels: Iterable[tuple[str, Sequence[float], Sequence[float]]]
+    if energies and isinstance(energies[0], list):
+        channels = zip(('alpha', 'beta'), energies, occupations)
     else:
-        occupied = [float(energy) for energy, occ in zip(mo_energy, mo_occ) if occ > 0]
-        virtual = [float(energy) for energy, occ in zip(mo_energy, mo_occ) if occ == 0]
+        channels = [('restricted', energies, occupations)]
+    epsilon = molecular_diagnostic_thresholds()['frontier_occupation_epsilon']
+    summaries: dict[str, SpinChannel] = {}
+    for spin, values, occs in channels:
+        occupied: list[tuple[float, int]] = []
+        virtual: list[tuple[float, int]] = []
+        for index, (value, occ) in enumerate(zip(values, occs)):
+            if value is not None and occ is not None:
+                group = occupied if float(occ) > epsilon else virtual
+                group.append((float(value), index))
+        if not (occupied or virtual):
+            continue
+        homo = max(occupied)[0] if occupied else None
+        lumo = min(virtual)[0] if virtual else None
+        summary: SpinChannel = {
+            'homo': homo, 'lumo': lumo,
+            'gap': None if homo is None or lumo is None else lumo - homo,
+        }
+        if tolerance is not None:
+            summary['homo_indices'] = [i for e, i in sorted(occupied) if homo is not None and abs(e - homo) <= tolerance]
+            summary['lumo_indices'] = [i for e, i in sorted(virtual) if lumo is not None and abs(e - lumo) <= tolerance]
+            summary['homo_degeneracy'] = len(summary['homo_indices'])
+            summary['lumo_degeneracy'] = len(summary['lumo_indices'])
+        summaries[spin] = summary
 
-    homo = occupied[-1] if occupied else None
-    lumo = virtual[0] if virtual else None
-    return homo, lumo
+    def gap_order(spin: str) -> float:
+        gap = summaries[spin]['gap']
+        return gap if gap is not None else float('inf')
+
+    selected = min(summaries, key=gap_order, default=None)
+    return {
+        'spin_channels': summaries,
+        'selected_channel': selected,
+        'gap_policy': 'minimum_available_same_spin',
+    }
+
+
+def _extract_homo_lumo(mo_energy: Any, mo_occ: Any) -> Tuple[Optional[float], Optional[float]]:
+    frontier = _frontier_orbitals(mo_energy, mo_occ)
+    selected = frontier['selected_channel']
+    if selected is None:
+        return None, None
+    edges = frontier['spin_channels'][selected]
+    return edges['homo'], edges['lumo']
 
 
 def _safe_to_list(value: Any) -> Any:
@@ -62,16 +121,18 @@ def _collect_result_payload(
     if 'homo_lumo' in outputs:
         mo_occ = mf.mo_occ
         mo_energy = mf.mo_energy
-        homo, lumo = _extract_homo_lumo(mo_energy, mo_occ)
-        result['homo'] = homo
-        result['lumo'] = lumo
-        result['gap'] = None if homo is None or lumo is None else lumo - homo
+        frontier = _frontier_orbitals(mo_energy, mo_occ)
+        result['frontier_orbitals'] = frontier
+        selected = frontier['selected_channel']
+        if selected is not None:
+            result.update(frontier['spin_channels'][selected])
         result['mo_energy'] = _safe_to_list(mo_energy)
         result['mo_occ'] = _safe_to_list(mo_occ)
 
     if 'dipole' in outputs:
         dm = mf.make_rdm1()
         result['dipole'] = _safe_to_list(mf.dip_moment(mol, dm))
+        result['dipole_source'] = 'scf_reference_1rdm'
 
     if analysis_text:
         result['analysis_text'] = analysis_text

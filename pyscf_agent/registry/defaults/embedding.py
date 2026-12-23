@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List
 
+from .task_input import BLOCK2_ALIASES
+
 
 def build_embedding_families(
     item_factory: Callable[..., Any],
@@ -396,6 +398,7 @@ def build_embedding_families(
                 required_provider_ids=('provider.fcdmft',),
                 metadata={
                     'reference_method': 'periodic_dft',
+                    'required_density_fitting_method': 'gdf',
                     'result_schema': 'pyscf-agent.periodic-gw-result.v1',
                     'energy_available': False,
                     'artifact_kinds': [
@@ -460,6 +463,7 @@ def build_embedding_families(
                 required_provider_ids=('provider.fcdmft',),
                 metadata={
                     'reference_method': 'periodic_dft_gw',
+                    'required_density_fitting_method': 'gdf',
                     'result_schema': 'pyscf-agent.gw-dmft-result.v1',
                     'energy_available': False,
                     'impurity_solvers': ['cc', 'fci'],
@@ -535,6 +539,7 @@ def build_embedding_families(
                     'MPS continuation is internal to consecutive impurity iterations and cannot be supplied manually.',
                 ],
                 metadata={
+                    'aliases': list(BLOCK2_ALIASES),
                     'result_schema': 'pyscf-agent.dmet-block2-impurity.v1',
                     'supported_references': ['restricted', 'unrestricted'],
                     'unrestricted_integral_order': ['alpha_alpha', 'alpha_beta', 'beta_beta'],

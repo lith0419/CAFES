@@ -15,7 +15,6 @@ from pyscf_agent.backend import execution as backend_execution
 from pyscf_agent.backend import parsing as backend_parsing
 from pyscf_agent.backend import state as backend_state
 from pyscf_agent.backend import workflow as backend_workflow
-from pyscf_agent.registry import platform as capability_registry
 
 
 class DummyWorkflow:
@@ -44,51 +43,18 @@ class BackendWorkflowTests(unittest.TestCase):
 
     def test_run_workflow_invokes_supplied_workflow(self):
         workflow = DummyWorkflow()
-        initial_state = backend_state.default_state('atom: H 0 0 0', channel='test')
+        initial_state = backend_state.default_state(
+            'atom: H 0 0 0', channel='test',
+            work_dir='/tmp/pyscf-agent-work/builder-run', run_id='builder-run',
+        )
+        self.assertEqual(initial_state['work_dir'], os.path.abspath('/tmp/pyscf-agent-work'))
+        self.assertEqual(initial_state['run_id'], 'builder-run')
 
         result = backend_workflow.run_workflow(initial_state, workflow=workflow)
 
         self.assertEqual(result['execution_status'], 'stubbed')
         self.assertEqual(len(workflow.calls), 1)
         self.assertEqual(workflow.calls[0]['channel'], 'test')
-
-    def test_capability_registry_is_backend_fact_source(self):
-        registry = capability_registry.default_registry()
-        payload = capability_registry.public_registry_payload(registry)
-        model_status = {
-            item['local_id']: item['contract']['status']
-            for item in payload['entries']
-            if item['namespace'] == 'model_hamiltonian.model'
-        }
-
-        self.assertEqual(tuple(
-            item.id for item in registry.capabilities(
-                namespace='molecular.method', backend_allowed=True
-            )
-        ), capability_registry.SUPPORTED_METHODS)
-        self.assertEqual(tuple(
-            item.id for item in registry.capabilities(
-                namespace='model_hamiltonian.solver', backend_allowed=True
-            )
-        ), capability_registry.SUPPORTED_MODEL_SOLVERS)
-        self.assertEqual(model_status['hubbard'], 'executable')
-        self.assertEqual(model_status['holstein_hubbard'], 'design_only')
-        self.assertNotIn('holstein_hubbard', [
-            item.id for item in registry.capabilities(
-                namespace='model_hamiltonian.model', backend_allowed=True
-            )
-        ])
-
-    def test_default_state_treats_run_directory_as_parent_work_dir(self):
-        state = backend_state.default_state(
-            'atom: H 0 0 0',
-            channel='test',
-            work_dir='/tmp/pyscf-agent-work/builder-run',
-            run_id='builder-run',
-        )
-
-        self.assertEqual(state['work_dir'], os.path.abspath('/tmp/pyscf-agent-work'))
-        self.assertEqual(state['run_id'], 'builder-run')
 
     def test_execute_request_uses_cached_langgraph_workflow_by_default(self):
         workflow = DummyWorkflow()
@@ -108,16 +74,6 @@ class BackendWorkflowTests(unittest.TestCase):
         self.assertEqual(result['execution_status'], 'blocked')
         self.assertIn('Missing molecular geometry', result['raw_stderr'])
         self.assertIn('task_report', result)
-
-    def test_task_report_uses_a_versioned_contract(self):
-        report = contracts.TaskReport(
-            run_id='single-task',
-            execution_status='succeeded',
-            task_spec={'task_type': 'molecular'},
-        ).to_dict()
-
-        self.assertEqual(report['schema'], contracts.TASK_REPORT_SCHEMA)
-        self.assertEqual(report['execution_status'], 'succeeded')
 
     def test_missing_geometry_blocks_execution_and_requests_clarification(self):
         report = backend_workflow.execute_request('{"method": "dft"}', channel='web')['task_report']
@@ -162,6 +118,7 @@ class BackendWorkflowTests(unittest.TestCase):
         self.assertIsInstance(results['lumo'], float)
         self.assertIsInstance(results['gap'], float)
         self.assertIsInstance(results['dipole'], list)
+        self.assertEqual(results['dipole_source'], 'scf_reference_1rdm')
         self.assertEqual(
             [entry['module_id'] for entry in report['module_execution_trace']],
             list(report['workflow_configuration']['execution_order']),
@@ -327,6 +284,9 @@ class BackendWorkflowTests(unittest.TestCase):
         })
 
     def test_molecular_projected_1rdm_restart_is_saved_and_reused(self):
+        for restricted, label in ((True, 'rks'), (False, 'uks')):
+            task = contracts.TaskSpec(method=contracts.MethodSpec(name='dft', restricted=restricted))
+            self.assertEqual(backend_execution.molecular_reference_label(task), label)
         with tempfile.TemporaryDirectory() as tmpdir:
             source_request = {
                 'atom': 'H 0 0 0; H 0 0 0.74',
@@ -379,9 +339,11 @@ class BackendWorkflowTests(unittest.TestCase):
         ):
             for method_name in methods:
                 with self.subTest(reference=reference, method=method_name):
-                    report = backend_workflow.execute_request(json.dumps({
-                        **system, 'basis': 'sto-3g', 'method': method_name, 'outputs': ['energy'],
-                    }), channel='test')['task_report']
+                    task = {**system, 'basis': 'sto-3g', 'method': method_name, 'outputs': ['energy']}
+                    if reference == 'rhf' and method_name == 'mp2':
+                        task['xc'] = ''  # Empty form fields must not interfere with post-HF methods.
+                    report = backend_workflow.execute_request(json.dumps(task), channel='test')['task_report']
+                    self.assertFalse(any('xc' in message.lower() for message in report.get('validation_errors', [])))
                     results = report['structured_results']
 
                     self.assertEqual(report['execution_status'], 'succeeded')
@@ -399,7 +361,7 @@ class BackendWorkflowTests(unittest.TestCase):
             'basis': 'sto-3g',
             'method': 'fci',
             'solver': {'name': 'fci', 'options': {'nroots': 2}},
-            'outputs': ['energy', 'excited_states'],
+            'outputs': ['energy', 'excited_states', 'dipole'],
         })
 
         report = backend_workflow.execute_request(request, channel='test')['task_report']
@@ -407,6 +369,8 @@ class BackendWorkflowTests(unittest.TestCase):
         self.assertEqual(report['execution_status'], 'succeeded')
         results = report['structured_results']
         self.assertEqual(results['requested_root_count'], 2)
+        self.assertEqual(results['dipole_source'], 'scf_reference_1rdm')
+        self.assertIn('SCF reference', report['analysis_summary'])
         self.assertEqual(results['computed_root_count'], 2)
         self.assertEqual(len(results['state_energies']), 2)
         manifold = results['correlation_diagnostics']['low_energy_manifold']
@@ -427,6 +391,7 @@ class BackendWorkflowTests(unittest.TestCase):
 
         for request, reasons in (
             ({**h2, 'method': 'cisd'}, ['Unsupported method "cisd"']),
+            ({**h2, 'method': 'CCSDT'}, ['Unsupported method "CCSDT"']),
             ({**h2, 'method': 'casci'}, ['active_space.ncas', 'active_space.nelecas']),
             ({**hydrogen, 'method': 'casci', 'post_cas': nevpt2(0),
               'active_space': space(ncas=1, nelecas=[1, 0], orbital_indices=[0])},
@@ -443,30 +408,6 @@ class BackendWorkflowTests(unittest.TestCase):
                 self.assertEqual(report['execution_status'], 'blocked')
                 for reason in reasons:
                     self.assertTrue(any(reason in message for message in report['validation_errors']))
-
-    def test_post_hf_methods_ignore_blank_xc_field(self):
-        request = (
-            '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", '
-            '"method": "mp2", "xc": "", "outputs": ["energy"]}'
-        )
-        report = backend_workflow.execute_request(request, channel='test')['task_report']
-
-        self.assertEqual(report['execution_status'], 'succeeded')
-        self.assertFalse(any('xc' in message.lower() for message in report.get('validation_errors', [])))
-        self.assertEqual(report['structured_results']['method'], 'mp2')
-
-    def test_molecular_density_fitting_is_explicit_workflow_option(self):
-        request = (
-            '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", '
-            '"method": "hf", "density_fitting": {"enabled": true, "auxbasis": null, "apply_to": "scf"}, '
-            '"outputs": ["energy"]}'
-        )
-        report = backend_workflow.execute_request(request, channel='test')['task_report']
-
-        self.assertEqual(report['execution_status'], 'succeeded')
-        self.assertEqual(report['structured_results']['density_fitting']['enabled'], True)
-        self.assertEqual(report['structured_results']['density_fitting']['apply_to'], 'scf')
-        self.assertIn('density_fitting=SCF', report['analysis_summary'])
 
     def test_generated_script_delegates_to_shared_execution_path(self):
         task_spec = backend_parsing.task_spec_from_partial({
@@ -487,8 +428,9 @@ class BackendWorkflowTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0].density_fitting, task_spec.density_fitting)
             self.assertEqual(run.call_args.kwargs['execution_directory'], backend_execution.get_run_dir(result))
 
-    def test_density_fitting_rejects_invalid_auxiliary_basis(self):
+    def test_density_fitting_validates_auxiliary_basis_and_reports_scf_use(self):
         for auxiliary, reason in (
+            (None, None),
             ('cc-pvdz-jkfit', 'not recommended for basis sto-3g'),
             ('cc-pvdz-ri', 'Unsupported density fitting auxbasis'),
         ):
@@ -499,19 +441,40 @@ class BackendWorkflowTests(unittest.TestCase):
                     'outputs': ['energy'],
                 })
                 report = backend_workflow.execute_request(request, channel='test')['task_report']
-                self.assertEqual(report['execution_status'], 'blocked')
-                self.assertTrue(any(reason in item for item in report['validation_errors']))
+                if reason:
+                    self.assertEqual(report['execution_status'], 'blocked')
+                    self.assertTrue(any(reason in item for item in report['validation_errors']))
+                else:
+                    self.assertEqual(report['execution_status'], 'succeeded')
+                    fitting = report['structured_results']['density_fitting']
+                    self.assertTrue(fitting['enabled'])
+                    self.assertEqual(fitting['apply_to'], 'scf')
+                    self.assertIn('density_fitting=SCF', report['analysis_summary'])
 
-    def test_density_fitting_request_text_is_parsed(self):
-        parsed = backend_parsing.parse_user_request('calculate H2 HF/STO-3G with density fitting')
-
-        self.assertTrue(parsed['density_fitting'])
-
-    def test_molecular_dynamics_request_text_selects_trajectory_job(self):
-        parsed = backend_parsing.parse_user_request('Run QH9 molecular dynamics on this molecule')
-
-        self.assertEqual(parsed['job'], 'molecular_dynamics')
-        self.assertEqual(parsed['outputs'], ['trajectory'])
+    def test_request_text_resolves_molecular_jobs_and_methods(self):
+        for text, expected in (
+            ('calculate H2 HF/STO-3G with density fitting', {'density_fitting': True}),
+            ('Run QH9 molecular dynamics on this molecule', {'job': 'molecular_dynamics', 'outputs': ['trajectory']}),
+            ('calculate H2 with RHF/STO-3G', {'method': 'hf', 'restricted': True}),
+            ('calculate H2 with UHF/STO-3G', {'method': 'hf', 'restricted': False}),
+            ('calculate H2 with CCSD(T) sto-3g', {'method': 'ccsd_t'}),
+            ('calculate H2 with CCSD-T sto-3g', {'method': 'ccsd_t'}),
+            ('calculate H2 with ccsd_t sto-3g', {'method': 'ccsd_t'}),
+            ('calculate H2 with CCSDT sto-3g', {'method': 'CCSDT'}),
+            ('switch from CCSDT to CCSD(T)', {'method': 'ccsd_t'}),
+            ('Use CCSDT. Actually use CCSD(T).', {'method': 'ccsd_t'}),
+            ('Use CCSD(T)/STO-3G. Actually switch to MP2.', {'method': 'mp2', 'basis': 'sto-3g'}),
+            ('Use B3LYP, then switch to PBE.', {'method': 'dft', 'xc': 'pbe'}),
+            (json.dumps({'method': 'hf', 'restricted': True, 'request': 'Use UHF. Actually switch to MP2.'}),
+             {'method': 'hf', 'restricted': True}),
+            ('calculate H2 with CCSD triples', {'method': 'CCSD triples'}),
+        ):
+            with self.subTest(text=text):
+                parsed = backend_parsing.parse_user_request(text)
+                for key, value in expected.items():
+                    self.assertEqual(parsed[key], value)
+        generic = backend_parsing.parse_user_request('calculate H2 with a coupled-cluster method')
+        self.assertNotEqual(generic.get('method'), 'ccsd')
 
     def test_common_basis_names_are_parsed_from_request_text(self):
         for basis in ('6-311++g**', 'cc-pVDZ', 'cc-pVTZ', 'aug-cc-pVTZ', 'def2-TZVP', 'ANO-RCC', 'LANL2DZ'):
@@ -520,54 +483,27 @@ class BackendWorkflowTests(unittest.TestCase):
                 self.assertEqual(parsed.get('basis'), basis.lower())
                 self.assertNotEqual(parsed.get('method'), 'ccsd')
 
-    def test_generic_coupled_cluster_text_does_not_imply_ccsd(self):
-        parsed = backend_parsing.parse_user_request('calculate H2 with a coupled-cluster method')
-
-        self.assertNotEqual(parsed.get('method'), 'ccsd')
-
-    def test_rhf_and_uhf_text_select_hf_reference_constraints(self):
-        rhf = backend_parsing.parse_user_request('calculate H2 with RHF/STO-3G')
-        uhf = backend_parsing.parse_user_request('calculate H2 with UHF/STO-3G')
-
-        self.assertEqual(rhf['method'], 'hf')
-        self.assertTrue(rhf['restricted'])
-        self.assertEqual(uhf['method'], 'hf')
-        self.assertFalse(uhf['restricted'])
-
-    def test_perturbative_triples_request_spellings(self):
-        for spelling in ('CCSD(T)', 'CCSDT'):
-            with self.subTest(spelling=spelling):
-                parsed = backend_parsing.parse_user_request(f'calculate H2 with {spelling} sto-3g')
-                self.assertEqual(parsed['method'], 'ccsd_t')
-
     def test_orbital_processing_is_independent_of_cas_methods(self):
-        request = (
-            '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", '
-            '"method": "hf", "outputs": ["energy"], '
-            '"orbital_processing": {"enabled": true, "localization_method": "none", "use_natural_orbitals": true}}'
-        )
-        report = backend_workflow.execute_request(request, channel='test')['task_report']
-
-        self.assertEqual(report['execution_status'], 'succeeded')
-        self.assertEqual(report['structured_results']['method'], 'hf')
-        self.assertIn('orbital_processing', report['structured_results'])
-        self.assertIn('orbital_table', report['structured_results']['orbital_processing'])
-
-    def test_boys_localization_is_summarized_as_generated_output(self):
-        request = (
-            '{"atom": "H 0 0 0; H 0 0 0.74", "basis": "sto-3g", '
-            '"method": "hf", "outputs": ["energy"], '
-            '"orbital_processing": {"enabled": true, "localization_method": "boys", "use_natural_orbitals": false}}'
-        )
-        report = backend_workflow.execute_request(request, channel='test')['task_report']
-
-        self.assertEqual(report['execution_status'], 'succeeded')
-        orbital = report['structured_results']['orbital_processing']
-        self.assertEqual(orbital['localization_method'], 'boys')
-        self.assertEqual(orbital['localization_status'], 'completed')
-        self.assertIn('localized_orbital_shape', orbital)
-        self.assertIn('orbital_localization=boys(completed)', report['analysis_summary'])
-        self.assertTrue(any(item.get('kind') == 'orbital_processing' for item in report['artifacts']))
+        for method, natural in (('none', True), ('boys', False)):
+            with self.subTest(localization=method):
+                request = json.dumps({
+                    'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g', 'method': 'hf',
+                    'outputs': ['energy'], 'orbital_processing': {
+                        'enabled': True, 'localization_method': method, 'use_natural_orbitals': natural,
+                    },
+                })
+                report = backend_workflow.execute_request(request, channel='test')['task_report']
+                self.assertEqual(report['execution_status'], 'succeeded')
+                self.assertEqual(report['structured_results']['method'], 'hf')
+                orbital = report['structured_results']['orbital_processing']
+                if natural:
+                    self.assertIn('orbital_table', orbital)
+                else:
+                    self.assertEqual(orbital['localization_method'], 'boys')
+                    self.assertEqual(orbital['localization_status'], 'completed')
+                    self.assertIn('localized_orbital_shape', orbital)
+                    self.assertIn('orbital_localization=boys(completed)', report['analysis_summary'])
+                    self.assertTrue(any(item.get('kind') == 'orbital_processing' for item in report['artifacts']))
 
     def test_active_space_audit_is_written_as_generated_artifact(self):
         request = (

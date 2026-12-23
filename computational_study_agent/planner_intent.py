@@ -143,11 +143,10 @@ def draft_saved_action(
     intent = classify_goal(goal)
     if intent['intent'] != 'retry_cases' or intent.get('needs_input'):
         return intent
-    context = service.retry_context(study_id, work_dir=work_dir)
     report = service.load_report(study_id, work_dir=work_dir)
     ids = resolve_retry_cases(goal, report, selected_case_ids)
     action = dict(
-        context,
+        study_id=study_id,
         case_ids=ids,
         case_overrides={i: intent.get('overrides') or {} for i in ids},
         reason=goal,

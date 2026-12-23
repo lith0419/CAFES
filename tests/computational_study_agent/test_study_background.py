@@ -53,7 +53,9 @@ class StudyBackgroundTests(unittest.TestCase):
     def collect(self):
         return self.service.collect_saved_study(self.plan.study_id, work_dir=str(self.root))
 
-    def test_one_start_calls_existing_runner_for_all_tasks_and_collect_never_submits(self):
+    def test_repeated_collection_and_review_submit_only_the_requested_cases(self):
+        from computational_study_agent.gates.review_actions import StudyReviewActionError
+
         runner = self.service._study_runner
         self.service._study_runner = Mock(wraps=runner)
         self.start()
@@ -65,11 +67,6 @@ class StudyBackgroundTests(unittest.TestCase):
         self.assertEqual(self.collect()['cases'], first['cases'])
         self.assertEqual(self.executor.submit_count, 1)
 
-    def test_reviewed_subset_uses_same_agent_and_keeps_other_result(self):
-        from computational_study_agent.gates.review_actions import StudyReviewActionError
-
-        self.start()
-        first = self.collect()
         review = self.service.review_study(self.plan.study_id, 'increase_recovery_max_cycle',
             work_dir=str(self.root), case_ids=['case-0001'], plan_kind='static')
         self.assertEqual(self.executor.submit_count, 1)
@@ -215,13 +212,10 @@ class StudyBackgroundTests(unittest.TestCase):
         self.start()
         report = self.collect()
         report['adaptive'] = {'mps_continuation_approval': {
-            'schema': 'test-approval', 'approval_token': 'case-evidence', 'case_ids': ['case-0001']}}
+            'schema': 'test-approval', 'case_ids': ['case-0001']}}
         self.service._save_report(report, work_dir=str(self.root))
-        with self.assertRaises(ValueError):
-            self.service.review_study(self.plan.study_id, 'approve_mps_continuation',
-                work_dir=str(self.root), approval_token='wrong')
         reviewed = self.service.review_study(self.plan.study_id, 'approve_mps_continuation',
-            work_dir=str(self.root), approval_token='case-evidence', case_ids=['case-0001'])
+            work_dir=str(self.root), case_ids=['case-0001'])
         before = self.executor.submit_count
         analyze = Mock(return_value={'report': report})
         self.service._analyze_saved_results = analyze
@@ -260,8 +254,9 @@ class StudyBackgroundTests(unittest.TestCase):
 
     def test_adaptive_initial_cost_approval_keeps_prepared_identity(self):
         from computational_study_agent.costing import CostApprovalRequired
-        from computational_study_agent.adaptive.executor import _adaptive_resume_matches_request, _adaptive_request_fingerprint
+        from computational_study_agent.adaptive.executor import _adaptive_resume_matches_request
         from computational_study_agent.adaptive.initial_scan import normalize_adaptive_options
+        from computational_study_agent.adaptive.refinement import build_refined_plan_from_decisions
         runner = Mock(return_value={})
         service = StudyApplicationService(task_executor=self.executor, adaptive_runner=runner,
                                           execution_config={'execution_target': 'remote'})
@@ -272,16 +267,62 @@ class StudyBackgroundTests(unittest.TestCase):
         study_id = prepared['study_id']
         with self.assertRaises(CostApprovalRequired):
             service.start_study(study_id, work_dir=str(self.root))
+        self.assertIsNone(service.open_study(study_id, work_dir=str(self.root))['report'])
         review = service.review_study(study_id, 'approve_cost_estimate', work_dir=str(self.root))
+        # The first saved review has no executed plan or adaptive report yet.
+        self.assertTrue((self.root / study_id / 'adaptive-study-report.json').is_file())
+        self.assertFalse((self.root / study_id / 'study-report.json').exists())
+        pending = service.inspect_execution(study_id, work_dir=str(self.root))['pending_review']
+        self.assertEqual(pending['action_id'], 'approve_cost_estimate')
         runner.assert_not_called()
         service.start_study(study_id, work_dir=str(self.root))
         runner.assert_called_once()
         self.assertEqual(runner.call_args.kwargs['resume_study_id'], study_id)
         spec = runner.call_args.args[0].to_dict()
         self.assertTrue(spec['resource_policy']['approved'])
-        fingerprint = _adaptive_request_fingerprint(spec, normalize_adaptive_options(runner.call_args.kwargs['options']))
-        self.assertTrue(_adaptive_resume_matches_request(self.root / study_id, fingerprint))
+        options = normalize_adaptive_options(runner.call_args.kwargs['options'])
+        self.assertTrue(_adaptive_resume_matches_request(self.root / study_id, spec, options))
+        self.assertFalse(_adaptive_resume_matches_request(self.root / study_id, {**spec, 'sweep': {}}, options))
         self.assertIsNone(inspect_invocation(self.root / study_id)['error'])
+
+        initial = review['plan']['initial_scan_plan']
+        self.assertEqual(initial['cost_estimate']['approval']['stage'], 'initial')
+        decisions = [
+            dict(case_id=case['case_id'], variables=case['variables'], recommended_method='ccsd',
+                 initial_scan_status='succeeded', level='weak')
+            for case in initial['cases']
+        ]
+        options = runner.call_args.kwargs['options']
+        refined = build_refined_plan_from_decisions(spec, decisions, options)['refined_plan']
+        cost = refined['cost_estimate']
+        self.assertNotEqual(cost['totals'], initial['cost_estimate']['totals'])
+        self.assertTrue(cost['approval_required'])
+        self.assertFalse(cost['approved'])
+        self.assertFalse(cost['can_execute'])
+
+        # The legacy explicit Study-wide authorization is still supported.
+        spec['resource_policy'].pop('approval_scope')
+        authorized = build_refined_plan_from_decisions(spec, decisions, options)['refined_plan']
+        self.assertTrue(authorized['cost_estimate']['can_execute'])
+
+    def test_authored_fields_are_checked_and_adaptive_options_share_one_precedence(self):
+        service = StudyApplicationService()
+        for key, update in (
+            ('swep', {'swep': {'basis': ['sto-3g']}}),
+            ('sweep', {'sweep': []}),
+            ('case_design', {'case_design': False}),
+            ('variabels', {'case_design': {'mode': 'grid', 'variabels': {'d': [1, 2]}}}),
+            ('request_update', {'case_design': {'mode': 'cases', 'cases': [{'request_update': {}}]}}),
+        ):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                service.build_plan({**H2_STUDY, **update})
+        spec = dict(H2_STUDY, study_mode='adaptive', adaptive={'active_space_solver': 'block2'})
+        typed, _ = service.validate_spec(spec)
+        for source in (spec, typed, typed.to_dict()):
+            embedded = service.build_adaptive_plan(source)
+            self.assertEqual(embedded['adaptive_options']['active_space_solver'], 'block2_dmrg')
+        override = service.build_adaptive_plan(spec, options={'active_space_solver': 'fci'})
+        self.assertEqual(override['adaptive_options']['active_space_solver'], 'fci')
 
     def test_adaptive_preparation_and_start_delegate_to_existing_adaptive_runner(self):
         runner = Mock(return_value={})

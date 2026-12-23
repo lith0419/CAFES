@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import tempfile
 import unittest
@@ -46,7 +45,6 @@ class CCSDLabelTests(unittest.TestCase):
             self.assertNotIn('correlation_diagnostics', report['structured_results'])
             manifest = report['structured_results']['ccsd_labels']
             path = Path(manifest['data_artifact']['path'])
-            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), manifest['artifact_sha256'])
             self.assertTrue(manifest['lambda_converged'])
             self.assertEqual(manifest['schema'], 'pyscf-agent.ccsd-labels.v2')
             self.assertEqual(manifest['provenance']['sample_id'], 'h2-test')

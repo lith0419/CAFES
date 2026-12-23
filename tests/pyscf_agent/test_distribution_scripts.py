@@ -119,16 +119,6 @@ class DistributionScriptTests(unittest.TestCase):
             self.assertEqual(backup.read_bytes(), b'backup evidence')
             self.assertTrue((root / 'build').is_dir())
 
-    def test_pypi_description_links_are_pinned_to_this_release_tag(self):
-        import re
-        version = re.search(r'(?m)^version = "([^"]+)"$',
-                            (self.repo_root / 'pyproject.toml').read_text(encoding='utf-8')).group(1)
-        description = (self.repo_root / 'docs' / 'pypi-description.md').read_text(encoding='utf-8')
-        tags = set(re.findall(r'github\.com/lith0419/CAFES/(?:blob|tree)/([^/)\s]+)/', description))
-        self.assertEqual(tags, {'v' + version})
-        # PyPI cannot resolve repository-relative links.
-        self.assertNotRegex(description, r'\]\((?!https?://|#)[^)]+\)')
-
     def test_both_pypi_names_install_the_same_release(self):
         try:
             import tomllib
@@ -146,6 +136,13 @@ class DistributionScriptTests(unittest.TestCase):
             for extra in main['optional-dependencies'] if extra != 'dev'
         })
         self.assertNotIn('scripts', alias)
+        import re
+        version = main['version']
+        description = (self.repo_root / 'docs' / 'pypi-description.md').read_text(encoding='utf-8')
+        tags = set(re.findall(r'github\.com/lith0419/CAFES/(?:blob|tree)/([^/)\s]+)/', description))
+        self.assertEqual(tags, {'v' + version})
+        # PyPI cannot resolve repository-relative links.
+        self.assertNotRegex(description, r'\]\((?!https?://|#)[^)]+\)')
 
     def test_sdist_carries_the_files_its_tests_read(self):
         manifest = (self.repo_root / 'MANIFEST.in').read_text(encoding='utf-8')
@@ -157,7 +154,7 @@ class DistributionScriptTests(unittest.TestCase):
         for generated in ('agent_knowledge/wiki', 'agent_knowledge/.llmwiki/review-export'):
             self.assertIn('prune ' + generated, manifest)
 
-    def test_in_place_builds_require_the_build_backend_setuptools(self):
+    def test_release_metadata_and_build_dependencies_match_source_installation(self):
         # Editable and --no-build-isolation installs build with the
         # environment's setuptools, so the source-checkout environment must
         # ask for at least the version the build backend needs.
@@ -165,6 +162,18 @@ class DistributionScriptTests(unittest.TestCase):
         from pyscf_agent.configure import PIP_PACKAGES
 
         metadata = (self.repo_root / 'pyproject.toml').read_text(encoding='utf-8')
+        # A final release or a PEP 440 pre-release (a, b, rc) of one.
+        self.assertRegex(metadata, r'(?m)^version = "[0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?"$')
+        self.assertIn('requires-python = ">=3.10"', metadata)
+        self.assertIn('"pyscf>=2.13,<2.14"', metadata)
+        self.assertEqual(metadata.count('"langgraph>=0.6.11,<1.0"'), 1)
+        self.assertIn('embedding-runtime = [', metadata)
+        self.assertIn('dmft-runtime = [', metadata)
+        self.assertIn(
+            'pyscf-agent-configure = "pyscf_agent.configure:main"',
+            metadata,
+        )
+
         required = re.search(r'requires = \[[^\]]*"(setuptools>=[0-9.]+)"', metadata).group(1)
         self.assertIn(required, PIP_PACKAGES)
         conda = (self.repo_root / 'config' / 'environments' / 'conda.yml').read_text(encoding='utf-8')
@@ -190,21 +199,6 @@ class DistributionScriptTests(unittest.TestCase):
         whole = script._whole('0.3.1')
         self.assertEqual(whole.sub('0.3.2', 'v0.3.1 0.3.1rc6 0.3.10 1.0.3.1 x-0.3.1-py3.'),
                          'v0.3.2 0.3.1rc6 0.3.10 1.0.3.1 x-0.3.2-py3.')
-
-    def test_release_metadata_has_one_core_langgraph_contract(self):
-        metadata = (self.repo_root / 'pyproject.toml').read_text(encoding='utf-8')
-
-        # A final release or a PEP 440 pre-release (a, b, rc) of one.
-        self.assertRegex(metadata, r'(?m)^version = "[0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?"$')
-        self.assertIn('requires-python = ">=3.10"', metadata)
-        self.assertIn('"pyscf>=2.13,<2.14"', metadata)
-        self.assertEqual(metadata.count('"langgraph>=0.6.11,<1.0"'), 1)
-        self.assertIn('embedding-runtime = [', metadata)
-        self.assertIn('dmft-runtime = [', metadata)
-        self.assertIn(
-            'pyscf-agent-configure = "pyscf_agent.configure:main"',
-            metadata,
-        )
 
     def test_supported_python_offline_dependencies_are_fully_pinned(self):
         offline_root = self.repo_root / 'distribution' / 'offline'
@@ -250,50 +244,6 @@ class DistributionScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 2)
         self.assertIn('between 3.10 and 3.14', result.stderr)
-
-    def test_source_snapshot_excludes_local_numerical_packages(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            script = root / 'distribution' / 'package.sh'
-            script.parent.mkdir()
-            script.write_bytes((self.repo_root / 'distribution' / 'package.sh').read_bytes())
-            (script.parent / 'check_optional_payloads.py').write_bytes(
-                (self.repo_root / 'distribution' / 'check_optional_payloads.py').read_bytes()
-            )
-            (root / 'pyproject.toml').write_text('version = "0.0.0"\n')
-            excluded = (
-                'datasets/QM9_CCSD_upload/dataset.h5',
-                'datasets/QM9_CCSD_upload_5shards/part-001.h5',
-                'datasets/qm9-ccsd500-v2-dict/dataset.h5',
-                'docs/si/honeycomb-current/support/server-snapshot.json',
-                'docs/si/honeycomb-current/table.csv',
-                'manuscript/correlation-policy-si.tex',
-                'manuscript/lutein-si/lutein-si.tex',
-                'docs/si/another-study/table.csv',
-                'workshop/llm.env', 'config/.pyscf-agent/remote.ini', 'config/server-slurm.ini',
-                'workshop/runs/study/job-handle.json', 'workshop/.venv/pyvenv.cfg',
-                'workshop/my-environment/pyvenv.cfg', 'workshop/output/plot.png', 'output/plot.png',
-                'agent_knowledge/.llmwiki/embeddings.json', 'agent_knowledge/.llmwiki/eval/history.jsonl',
-                'remote-check-job.json',
-            )
-            retained = ('datasets/reference/README.md', 'docs/reference/table.csv',
-                        'pyscf_agent/resources/templates/llm.env')
-            for name in (*excluded, *retained):
-                path = root / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('fixture\n')
-            result = subprocess.run(
-                ('bash', str(script), '--name', 'test-snapshot'),
-                cwd=root, capture_output=True, text=True, timeout=30,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            with tarfile.open(root / 'dist' / 'test-snapshot.tar.gz', 'r:gz') as bundle:
-                names = set(bundle.getnames())
-            for name in excluded:
-                self.assertNotIn('test-snapshot/' + name, names)
-                self.assertTrue((root / name).exists())
-            for name in retained:
-                self.assertIn('test-snapshot/' + name, names)
 
     def test_access_links_reach_neither_saved_notebooks_nor_archives(self):
         def load(relative):

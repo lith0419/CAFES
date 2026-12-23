@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from pyscf_agent.schema_contracts import TASK_REPORT_SCHEMA
+from pyscf_agent.serialization import json_fingerprint
 
 import copy
 import json
-import hashlib
 import threading
 from pathlib import Path
 from typing import Any, Dict
+
+from .case_runs import validate_history, validate_result
 
 
 REPORT_LOCK = threading.RLock()
@@ -50,40 +52,132 @@ def read_json(path: Path) -> Dict[str, Any]:
     return payload
 
 
+def _local_path(directory: Path, relative: str) -> Path:
+    """Check the destination, including any symlinks, before touching a file."""
+    target = (directory / relative).resolve()
+    target.relative_to(directory)
+    return target
+
+
+def _report_reference(reference: Dict[str, Any], directory: Path, study_id: str) -> Dict[str, Any]:
+    """Relocate only the old, revision-addressed layout. Never probe the old root."""
+    raw = reference.get('path')
+    if not isinstance(raw, str) or not raw.strip() or '..' in Path(raw).parts:
+        raise ValueError('Invalid Study task report path')
+    path = Path(raw)
+    if path.is_absolute():
+        if path.is_relative_to(directory):
+            path = path.relative_to(directory)
+        elif (path.parts[-3:-1] == (study_id, 'case-reports')
+              and path.suffix == '.json'):
+            path = Path('case-reports', path.name)
+        else:
+            raise ValueError('Task report path does not belong to this Study')
+    return {**reference, 'path': path.as_posix()}
+
+
+class _StoredReport(dict[str, Any]):
+    """Keep the file association off the wire and out of report comparisons."""
+
+    def attach(self, directory: Path, reference: Dict[str, Any]) -> None:
+        self.directory = directory
+        self.reference = reference
+        self.digest = json_fingerprint(self)
+
+    def unchanged(self, directory: Path) -> bool:
+        return (
+            getattr(self, 'directory', None) == directory
+            and self.digest == json_fingerprint(self)
+            and _local_path(directory, self.reference['path']).is_file()
+        )
+
+
+def _hydrate_record(record: Dict[str, Any], directory: Path, study_id: str, *, include_reports: bool) -> None:
+    reference = record.get('task_report_ref')
+    if isinstance(reference, dict):
+        reference = _report_reference(reference, directory, study_id)
+        if include_reports and record.get('task_report') is None:
+            report = _StoredReport(read_json(_local_path(directory, reference['path'])))
+            report.attach(directory, reference)
+            record['task_report'] = report
+            record.pop('task_report_ref')
+            record.pop('task_summary', None)
+        else:
+            record['task_report_ref'] = reference
+    # The current result is loaded once through the case-level projection.
+    for run in record.get('runs') or []:
+        _hydrate_record(run, directory, study_id, include_reports=False)
+    for candidate in record.get('candidate_runs') or []:
+        _hydrate_record(candidate, directory, study_id, include_reports=include_reports)
+    previous = (record.get('execution') or {}).get('previous')
+    if previous:
+        _hydrate_record(previous, directory, study_id, include_reports=include_reports)
+
+
 def checkpoint_payload(path: Path, state: Dict[str, Any]) -> Dict[str, Any]:
     """Write each result first; the checkpoint contains only its ref and status."""
     from pyscf_agent.artifacts import default_artifact_repository
     from pyscf_agent.artifacts.task_storage import compact_task_payload
 
-    repository = default_artifact_repository()
-    def compact_record(case_id, record):
+    directory = path.parent.resolve()
+    repository = default_artifact_repository().with_reference_root(directory)
+
+    def compact_record(case_id: str, record: Dict[str, Any]) -> Dict[str, Any]:
         entry = dict(record)
         report = entry.pop('task_report', None)
+        if 'runs' in entry:
+            # Older runs usually already have immutable refs. Only the current
+            # result is hydrated and can need a new revision on this write.
+            runs = entry['runs']
+            index = entry['current_result']
+            if index is not None and report is not None:
+                runs[index]['task_report'] = report
+            entry['runs'] = [compact_record(case_id, run) for run in runs]
+            if index is not None and report is not None:
+                record['task_report'] = runs[index]['task_report']
+                result = entry['runs'][index]
+                entry['task_report_ref'] = result['task_report_ref']
+                entry['task_summary'] = result['task_summary']
+            validate_history(entry)
+            report = None
         if isinstance(report, dict):
-            identity = '{0}/{1}/{2}/{3}'.format(case_id, report.get('run_id'), entry.get('attempt_count'), report.get('execution_status'))
-            filename = hashlib.sha256(identity.encode()).hexdigest()[:24] + '.json'
-            target = path.parent / 'case-reports' / filename
-            report = compact_task_payload(report, target.parent)
-            report.setdefault('schema', TASK_REPORT_SCHEMA)
-            # The in-memory Study view must equal the persisted result; otherwise
-            # a reload looks like a changed calculation and loses annotations.
-            record['task_report'] = report
-            entry['task_report_ref'] = repository.write_json(target, report, kind='task-report')
+            if not isinstance(report, _StoredReport) or not report.unchanged(directory):
+                folder = _local_path(directory, 'case-reports')
+                report = _StoredReport(compact_task_payload(report, folder))
+                report.setdefault('schema', TASK_REPORT_SCHEMA)
+                # Never replace the result still referenced by the previous index.
+                revision = json_fingerprint([case_id, entry.get('attempt_count'), report])
+                target = _local_path(folder, revision + '.json')
+                reference = repository.register_existing(
+                    target, kind='task-report', mime_type='application/json; charset=utf-8',
+                )
+                if reference is None:
+                    reference = repository.write_json(target, report, kind='task-report')
+                report.attach(directory, reference)
+                record['task_report'] = report
+            entry['task_report_ref'] = dict(report.reference)
             entry['task_summary'] = {
                 'run_id': report.get('run_id'),
                 'execution_status': report.get('execution_status'),
             }
+        elif isinstance(entry.get('task_report_ref'), dict):
+            entry['task_report_ref'] = _report_reference(entry['task_report_ref'], directory, state['study_id'])
         if 'candidate_runs' in entry:
             entry['candidate_runs'] = [compact_record(case_id, candidate) for candidate in entry['candidate_runs']]
+        execution = entry.get('execution') or {}
+        if execution.get('previous'):
+            entry['execution'] = {**execution, 'previous': compact_record(case_id, execution['previous'])}
         return entry
+
     cases = {case_id: compact_record(case_id, record) for case_id, record in state['cases'].items()}
     return {**state, 'cases': cases}
 
 
 def load_checkpoint(path: Path, study_id: str, *, include_reports: bool = True) -> Dict[str, Any]:
     """Validate and normalize persisted execution data at the loading boundary."""
+    directory = path.parent.resolve()
     try:
-        payload = read_json(path)
+        payload = read_json(_local_path(directory, path.name))
     except ValueError as exc:
         raise ValueError('Unreadable study checkpoint: {0}'.format(path)) from exc
     if payload.get('schema') != 'pyscf-agent.study-state.v1':
@@ -98,6 +192,8 @@ def load_checkpoint(path: Path, study_id: str, *, include_reports: bool = True) 
             raise ValueError('Invalid case checkpoint: {0}'.format(case_id))
         if checkpoint.setdefault('case_id', case_id) != case_id:
             raise ValueError('Checkpoint case identity differs from its key')
+        if any(key in checkpoint for key in ('runs', 'current_result', 'current_run')):
+            validate_history(checkpoint)
         execution = checkpoint.get('execution')
         if execution is not None and (
             not isinstance(execution, dict) or not isinstance(execution.get('pending'), bool)
@@ -105,29 +201,28 @@ def load_checkpoint(path: Path, study_id: str, *, include_reports: bool = True) 
             or not isinstance(execution.get('attempt_count'), int) or execution['attempt_count'] < 1
         ):
             raise ValueError('Invalid execution association: {0}'.format(case_id))
-        for candidate in checkpoint.get('candidate_runs') or []:
-            reference = candidate.get('task_report_ref')
-            if include_reports and not candidate.get('task_report') and isinstance(reference, dict):
-                candidate_path = Path(reference['path'])
-                candidate['task_report'] = read_json(candidate_path if candidate_path.is_absolute() else path.parent / candidate_path)
-                candidate.pop('task_report_ref', None)
-                candidate.pop('task_summary', None)
+        _hydrate_record(checkpoint, directory, study_id, include_reports=include_reports)
+        if include_reports and 'runs' in checkpoint and checkpoint['current_result'] is not None:
+            result = checkpoint['runs'][checkpoint['current_result']]
+            result.pop('task_report_ref', None)
+            result.pop('task_summary', None)
+            result['task_report'] = checkpoint.get('task_report')
+            validate_result(result, result['task_report'], case_id)
         report = checkpoint.get('task_report')
-        reference = checkpoint.get('task_report_ref')
-        if report is None and isinstance(reference, dict):
-            if include_reports:
-                report_path = Path(reference['path'])
-                if not report_path.is_absolute():
-                    report_path = path.parent / report_path
-                report = read_json(report_path)
-                checkpoint['task_report'] = report
-                checkpoint.pop('task_report_ref', None)
-                checkpoint.pop('task_summary', None)
-            else:
-                report = checkpoint.get('task_summary')
+        if report is None and isinstance(checkpoint.get('task_report_ref'), dict):
+            report = checkpoint.get('task_summary')
         if not (execution or {}).get('pending'):
             if not isinstance(report, dict):
                 raise ValueError('Case checkpoint has neither a result nor a pending execution: {0}'.format(case_id))
+            previous = checkpoint.get('previous_execution')
+            if previous is not None:
+                if execution or report.get('execution_status') != 'blocked':
+                    raise ValueError('Invalid dependency block: ' + case_id)
+                if (
+                    not isinstance(previous, dict) or previous.get('pending') is not False
+                    or not previous.get('run_id') or previous.get('attempt_count') != checkpoint['attempt_count']
+                ):
+                    raise ValueError('Invalid previous execution: ' + case_id)
             if execution:
                 if report.get('run_id') is None:
                     report['run_id'] = execution['run_id']

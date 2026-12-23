@@ -6,26 +6,18 @@ from decimal import Decimal
 from typing import Any, Dict
 
 from pyscf_agent.input_validation import finite_float, reject_unknown_fields
+from pyscf_agent.registry.platform import default_registry, study_input_aliases
+from pyscf_agent.task_input import canonical_task_input, merge_task_inputs, project_task_input
 
 
 def normalize_system_type(value: Any) -> str:
     normalized = str(value or 'molecular').strip().lower().replace('-', '_')
-    aliases = {
-        'molecule': 'molecular',
-        'molecular_electronic_structure': 'molecular',
-        'model': 'model_hamiltonian',
-        'model_hamiltonian': 'model_hamiltonian',
-    }
-    return aliases.get(normalized, normalized)
+    return default_registry().canonical_capability_id(normalized, namespace='task_type') or normalized
 
 
 def normalize_study_mode(value: Any) -> str:
     normalized = str(value or 'static').strip().lower().replace('-', '_')
-    aliases = {
-        'static_scan': 'static',
-        'adaptive_scan': 'adaptive',
-    }
-    return aliases.get(normalized, normalized)
+    return default_registry().canonical_capability_id(normalized, namespace='study.mode') or normalized
 
 
 def supported_study_modes(system_type: Any) -> tuple[str, ...]:
@@ -43,6 +35,19 @@ def solver_contract(value: Any) -> tuple[str, dict[str, Any]]:
     return str(value or '').strip(), {}
 
 
+def model_solver_input(task: dict, fallback: Any = None) -> Any:
+    """A solver options object inherits the method shorthand or the preceding solver."""
+    value = task.get('solver')
+    if solver_contract(value)[0]:
+        return value
+    method = solver_contract(task.get('method'))[0]
+    if method and method != 'hf':
+        fallback = method
+    if isinstance(value, dict):
+        return {**value, 'name': solver_contract(fallback)[0]}
+    return fallback
+
+
 def solver_payload(name: Any, options: Any = None) -> Any:
     normalized_name = str(name or '').strip()
     normalized_options = copy.deepcopy(options) if isinstance(options, dict) else {}
@@ -52,9 +57,13 @@ def solver_payload(name: Any, options: Any = None) -> Any:
 
 
 __all__ = [
+    'canonical_task_input',
+    'project_task_input',
+    'merge_task_inputs',
     'normalize_study_mode',
     'normalize_system_type',
     'solver_contract',
+    'model_solver_input',
     'solver_payload',
     'supported_study_modes',
 ]
@@ -126,11 +135,11 @@ def normalize_molecular_geometry_fields(request: Dict[str, Any]) -> Dict[str, An
     if not isinstance(request, dict):
         return request
     if not _has_molecular_geometry(request.get('atom')):
-        for alias in ('geometry', 'coordinates'):
+        for alias in study_input_aliases('system.atom'):
             if _has_molecular_geometry(request.get(alias)):
                 request['atom'] = request[alias]
                 break
-    for alias in ('geometry', 'coordinates'):
+    for alias in study_input_aliases('system.atom'):
         request.pop(alias, None)
     atom_text = _molecular_atom_text(request.get('atom'))
     if atom_text is not None:

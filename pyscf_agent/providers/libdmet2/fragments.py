@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-import hashlib
-import json
 
 
 def strict_orbital_indices(values, path='embedding.correlated_orbital_indices'):
@@ -72,9 +70,3 @@ def normalize_periodic_fragments(fragments, *, norb=None, orbital_partition=None
             if not set(fragment['orbital_indices']).intersection(valence):
                 raise ValueError(f"Fragment {fragment['fragment_id']} must contain at least one valence orbital for the native bath construction")
     return normalized
-
-
-def fragment_partition_sha256(fragments):
-    """Bind the reviewed, ordered fragment identities and membership to artifacts."""
-    canonical = normalize_periodic_fragments(fragments)
-    return hashlib.sha256(json.dumps(canonical, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()

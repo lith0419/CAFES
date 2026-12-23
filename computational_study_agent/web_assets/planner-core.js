@@ -222,7 +222,9 @@ function installStudyReviewActionResult(result) {
     try {
       const spec = parseStudySpec();
       Object.entries(result.study_spec_patch).forEach(([key, value]) => {
-        spec[key] = deepCopy(value);
+        spec[key] = key === 'resource_policy'
+          ? { ...spec[key], ...deepCopy(value) }
+          : deepCopy(value);
       });
       document.getElementById('study-spec').value = prettyJson(spec);
       updateTaskSetupPanel(spec);
@@ -251,7 +253,6 @@ function installStudyReviewActionResult(result) {
 
 async function applyPlannerReviewAction(action, caseIds, gate) {
   const reviewGate = gate || currentReviewGate || {};
-  const approvalToken = reviewGate.approval_token || null;
   setStatus('run-status', 'Applying review action...');
   if (!currentSavedStudy) throw new Error('Build Plan to save the Study before reviewing it.');
   const identity = currentSavedStudy;
@@ -259,7 +260,6 @@ async function applyPlannerReviewAction(action, caseIds, gate) {
     ...savedStudyRequest(),
     action_id: action,
     case_ids: Array.isArray(caseIds) ? caseIds : [],
-    approval_token: approvalToken,
     plan_kind: reviewGate.plan_kind || reviewGate.active_plan_kind || null,
   });
   if (currentSavedStudy !== identity) return;

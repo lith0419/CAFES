@@ -1,5 +1,4 @@
 import copy
-import hashlib
 import io
 import json
 import tempfile
@@ -71,7 +70,6 @@ class DensityRestartTests(unittest.TestCase):
         self.path.write_bytes(content)
         self.config['reference_density_source'] = {
             'path': str(self.path),
-            'sha256': hashlib.sha256(content).hexdigest(),
             'source_case_id': 'donor',
             'source_run_id': 'donor-run',
         }
@@ -89,12 +87,11 @@ class DensityRestartTests(unittest.TestCase):
         self.assertEqual(info['source_run_id'], 'donor-run')
         self.assertEqual(info['transfer'], 'mean_field_density_only')
 
-    def test_checksum_and_run_identity_are_enforced(self):
+    def test_run_identity_is_enforced_and_an_old_checksum_is_ignored(self):
         self.save()
-        self.path.write_bytes(self.path.read_bytes() + b'changed')
-        with self.assertRaisesRegex(ValueError, 'checksum'):
-            load_density_seed(self.spec, self.config, np=np)
-        self.save()
+        self.config['reference_density_source']['sha256'] = '0' * 64
+        rho, _ = load_density_seed(self.spec, self.config, np=np)
+        np.testing.assert_array_equal(rho, self.rho)
         self.config['reference_density_source']['source_run_id'] = 'other-run'
         with self.assertRaisesRegex(ValueError, 'Run ID'):
             load_density_seed(self.spec, self.config, np=np)
@@ -186,9 +183,6 @@ class DensityRestartTests(unittest.TestCase):
         stream = io.BytesIO()
         np.savez(stream, reference_density_seed=good)
         self.path.write_bytes(stream.getvalue())
-        self.config['reference_density_source']['sha256'] = hashlib.sha256(
-            stream.getvalue()
-        ).hexdigest()
         with self.assertRaisesRegex(ValueError, 'old density seeds'):
             load_density_seed(self.spec, self.config, np=np)
 
@@ -201,9 +195,8 @@ class DensityRestartTests(unittest.TestCase):
             {},
             [],
             'path',
-            {'path': '/tmp/x'},
             {'source_case_id': 'x', 'unknown': 1},
-            {'path': 'x', 'sha256': '0' * 64},
+            {'path': 'x'},
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 normalize_density_source(bad)
@@ -217,7 +210,7 @@ class DensityRestartTests(unittest.TestCase):
         )
         self.assertEqual(errors, [])
 
-    def test_remote_attachment_round_trip_keeps_content_hash(self):
+    def test_remote_attachment_round_trip_keeps_the_density(self):
         self.save()
         request = {'solver': {'name': 'dmet', 'options': self.config}}
         attachments = _request_attachments(request)
@@ -298,9 +291,7 @@ class DensityRestartNativeTests(LegacyLibDmetTestCase):
                     options,
                     max_iterations=2,
                     correlation_potential_mixing=0.1,
-                    reference_density_source={
-                        k: artifact[k] for k in ('path', 'sha256')
-                    },
+                    reference_density_source={'path': artifact['path']},
                 )
                 target = run_model_hamiltonian_solver(
                     target_spec,

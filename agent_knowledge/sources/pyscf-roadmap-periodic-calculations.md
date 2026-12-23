@@ -52,8 +52,8 @@ validation remain the execution authority.
 
 - Periodic DMET uses `solver.name=dmet`, `embedding.provider=libdmet2`,
   `embedding.localization_method=iao_pao` and PAOs. First prepare the subspace
-  audit, then review and approve it for execution. Artifact checksums and
-  installed source identity bind approval, together with the ordered partition
+  audit, then review and approve it for execution. The reference request and the artifact
+  references bind approval, together with the ordered partition
   of global localized-orbital indices. Omitted fragments default to one full
   cell. Explicit fragments must be nonoverlapping, cover all IAO/PAO orbitals,
   and each contain a valence IAO. Single-fragment execution uses full-lattice

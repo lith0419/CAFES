@@ -263,7 +263,7 @@ for (const mode of ['primitive_cell','explicit']) {
 }
 ''')
 
-    def test_fragment_forms_produce_equal_normalized_task_fingerprints(self):
+    def test_fragment_forms_produce_equal_normalized_tasks(self):
         from pyscf_agent.application import CalculationApplicationService
         from pyscf_agent.serialization import json_fingerprint
         from tests.pyscf_agent.test_libdmet_dmet import _periodic_honeycomb_spec, _ring_spec
@@ -296,10 +296,13 @@ console.log(JSON.stringify(rows));
                                  json_fingerprint(normalized[1]['task_spec']))
 
     def test_periodic_roundtrip_preserves_provenance_and_invalidates_changed_reference(self):
-        self.run_js(r'''
+        from pyscf_agent.application import CalculationApplicationService
+        original = periodic_request()
+        result = self.run_js(r'''
 applyTaskSpecToForm(fixture);
 assert.equal(control('periodic-correlation-treatment').value,'dmet');
 let result=collectPeriodicFormData();
+console.log(JSON.stringify(result));
 assert.deepEqual(result.embedding,fixture.embedding);
 assert.equal(result.solver.options.solver_max_memory_mb,1700);
 assert.deepEqual(result.runtime,fixture.runtime);
@@ -317,15 +320,15 @@ for (const change of ['partition','geometry','basis']) {
  assert.match(control('periodic-dmet-review-status').textContent,/review required/);
 }
 applyTaskSpecToForm(fixture);
+control('periodic-dmet-fragments').value='{broken';
+assert.match(validatePeriodicFormControls(),/valid JSON/);
+refreshPeriodicSubspaceApproval();
+assert.equal(periodicFormSeed.embedding.approved,false);
+applyTaskSpecToForm(fixture);
 control('periodic-correlation-treatment').value='none';
 assert.equal(Object.hasOwn(collectPeriodicFormData(),'embedding'),false);
 assert.equal(Object.hasOwn(collectPeriodicFormData(),'solver'),false);
-''', periodic_request())
-
-    def test_periodic_roundtrip_retains_backend_reference_fingerprint(self):
-        from pyscf_agent.application import CalculationApplicationService
-        original = periodic_request()
-        result = self.run_js('applyTaskSpecToForm(fixture); console.log(JSON.stringify(collectPeriodicFormData()));', original)
+''', original)
         service = CalculationApplicationService()
         before = service.validate_task_spec(original)
         after = service.validate_task_spec(result)
@@ -390,15 +393,6 @@ assert.equal(approved.embedding.approved,true);
 pendingApproval.task_spec_patch.embedding.provider='libdmet2';
 assert.equal(parseCorrelatedSubspaceApprovalDraft(),null);
 ''')
-
-    def test_bad_fragment_json_is_reported_before_collection(self):
-        self.run_js(r'''
-applyTaskSpecToForm(fixture);
-control('periodic-dmet-fragments').value='{broken';
-assert.match(validatePeriodicFormControls(),/valid JSON/);
-refreshPeriodicSubspaceApproval();
-assert.equal(periodicFormSeed.embedding.approved,false);
-''', periodic_request())
 
     def test_inline_model_uses_same_preview_validation_without_computation(self):
         self.run_js(r'''

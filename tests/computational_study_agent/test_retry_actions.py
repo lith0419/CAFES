@@ -45,7 +45,7 @@ class RetryActionTests(unittest.TestCase):
 
     def action(self, ids=None, **updates):
         return dict(
-            self.service.retry_context(self.plan.study_id, work_dir=str(self.root)),
+            study_id=self.plan.study_id,
             case_ids=['case-0003'] if ids is None else ids,
             case_overrides={},
             **updates,
@@ -78,34 +78,58 @@ class RetryActionTests(unittest.TestCase):
         )
         self.assertEqual(result['cases'][:2], self.first.to_dict()['cases'][:2])
         self.assertEqual(len(result['comparison_table']), 3)
+        saved = self.service.load_plan(self.plan.study_id, work_dir=str(self.root))
+        self.assertEqual(len(saved['cost_estimate']['cases']), 3)
+        self.assertEqual(len(preview['cost_estimate']['cases']), 1)
+        self.assertEqual(saved['cases'][2]['request'], self.plan.cases[2].request)
+        self.assertEqual(result['cases'][2]['request']['runtime']['max_cycle'], 100)
+        run_invocation(self.directory, service=self.service)
+        self.assertEqual(self.executor.submit_count, 2)
+        record = self.directory / 'retry-actions' / (preview['action_id'] + '.json')
+        self.assertEqual(json.loads(record.read_text())['status'], 'completed')
         self.assertFalse(self.start(preview)['started'])
         self.assertEqual(self.executor.submit_count, 2)
 
+    def test_review_and_direct_retry_replace_flat_cycle_limit(self):
+        # Historical plans may contain both forms, with the flat value winning.
+        saved = self.service.load_plan(self.plan.study_id, work_dir=str(self.root))
+        saved['cases'][2]['request'].update(max_cycle=800, runtime={'max_cycle': 50})
+        (self.directory / 'study-plan.json').write_text(json.dumps(saved))
+        payload = self.action()
+        payload['case_overrides'] = {'case-0003': {'runtime.max_cycle': 1600}}
+        preview = self.prepare(payload)
+        self.assertEqual(preview['changes'][0]['before'], 800)
+        self.assertEqual(preview['plan']['cases'][0]['prepared_task']['task_spec']['runtime']['max_cycle'], 1600)
+        for limit in (1600, 3200):
+            review = self.service.review_study(
+                self.plan.study_id, 'increase_recovery_max_cycle', work_dir=str(self.root),
+                case_ids=['case-0003'], plan_kind='static',
+            )
+            request = review['plan']['cases'][0]['request']
+            self.assertNotIn('max_cycle', request)
+            self.assertEqual(request['runtime']['max_cycle'], limit)
+            self.start(review['retry_action'])
+            self.assertEqual(json.loads(self.executor.submissions[-1][0].request)['runtime']['max_cycle'], limit)
+
     def test_empty_unknown_and_out_of_scope_changes_rejected_before_writes(self):
-        payloads = [self.action([]), self.action(['missing']), self.action()]
-        payloads[-1]['case_overrides'] = {'case-0001': {'runtime.max_cycle': 100}}
-        for payload in payloads:
-            with self.subTest(payload=payload), self.assertRaises(ValueError):
+        for payload, reason in (
+            (self.action([]), 'case_ids'),
+            (self.action(['missing']), 'requires saved results'),
+            (dict(self.action(), case_overrides={'case-0001': {'runtime.max_cycle': 100}}), 'case_ids'),
+            (dict(self.action(), base_task={'runtime': {'max_cycle': 100}}), 'base_task'),
+            (dict(self.action(), case_overrides={
+                'case-0003': {'base_task.solver.options.max_iterations': 100},
+            }), 'base_task'),
+        ):
+            with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, reason):
                 self.prepare(payload)
         self.assertEqual(self.executor.submit_count, 1)
         self.assertFalse((self.directory / 'retry-actions').exists())
 
-    def test_base_task_changes_are_rejected_with_field_name(self):
-        action = self.action()
-        action['base_task'] = {'runtime': {'max_cycle': 100}}
-        with self.assertRaisesRegex(ValueError, 'base_task'):
-            self.prepare(action)
-        action.pop('base_task')
-        action['case_overrides'] = {
-            'case-0003': {'base_task.solver.options.max_iterations': 100}
-        }
-        with self.assertRaisesRegex(ValueError, 'base_task'):
-            self.prepare(action)
-
     def test_stale_preview_and_execution_guard_reject_before_submission(self):
         preview = self.prepare()
         saved = self.service.load_plan(self.plan.study_id, work_dir=str(self.root))
-        saved['cases'][0]['request']['runtime'] = {'max_cycle': 100}
+        saved['cases'][2]['request']['runtime'] = {'max_cycle': 100}
         (self.directory / 'study-plan.json').write_text(json.dumps(saved))
         with self.assertRaisesRegex(ValueError, 'Study changed'):
             self.start(preview)
@@ -123,7 +147,7 @@ class RetryActionTests(unittest.TestCase):
         invocation = {'request': requests[0], 'execution_config': {}, 'error': None}
         (self.directory / INVOCATION_FILENAME).write_text(json.dumps(invocation))
         saved = self.service.load_plan(self.plan.study_id, work_dir=str(self.root))
-        saved['cases'][0]['request']['runtime'] = {'max_cycle': 300}
+        saved['cases'][2]['request']['runtime'] = {'max_cycle': 300}
         (self.directory / 'study-plan.json').write_text(json.dumps(saved))
         run_invocation(self.directory, service=self.service)
         invocation = json.loads((self.directory / INVOCATION_FILENAME).read_text())
@@ -181,11 +205,13 @@ class RetryActionTests(unittest.TestCase):
         )
         self.assertEqual([c.case_id for c in subset.cases], ['case-0001'])
 
-    def test_conversation_exact_id_never_calls_study_spec_planner(self):
-        # Use a valid DMET fixture so max_iterations is a real solver setting.
+    def use_dmet_for_last_case(self):
         saved = self.service.load_plan(self.plan.study_id, work_dir=str(self.root))
         saved['cases'][2]['request']['solver'] = {'name': 'dmet', 'options': {}}
         (self.directory / 'study-plan.json').write_text(json.dumps(saved))
+
+    def test_conversation_exact_id_never_calls_study_spec_planner(self):
+        self.use_dmet_for_last_case()
         with patch(
             'computational_study_agent.llm_planner.build_study_spec_from_goal_with_evidence',
             side_effect=AssertionError,
@@ -259,8 +285,11 @@ class RetryActionTests(unittest.TestCase):
             return result
 
         self.executor.collect_independent_tasks = fail
-        preview = self.prepare(self.action(['case-0001'], include_dependents=True))
-        self.assertEqual(preview['execution_case_ids'], ['case-0001', 'case-0002'])
+        expanded = self.prepare(self.action(['case-0001'], include_dependents=True))
+        self.assertEqual(expanded['execution_case_ids'], ['case-0001', 'case-0002'])
+        action = self.action(expanded['execution_case_ids'])
+        action['case_overrides']['case-0002'] = {'runtime.max_cycle': 1600}
+        preview = self.prepare(action)
         self.assertTrue(preview['contexts'][1]['awaits_selected_parent'])
         self.start(preview)
         result = self.service.load_report(self.plan.study_id, work_dir=str(self.root))
@@ -274,6 +303,11 @@ class RetryActionTests(unittest.TestCase):
             'case-0001', result['cases'][1]['task_report']['validation_errors'][0]
         )
         self.assertEqual(result['cases'][2], self.first.to_dict()['cases'][2])
+
+        count = self.executor.submit_count
+        collected = self.service.collect_study(self.plan.study_id, work_dir=str(self.root))
+        self.assertEqual(collected.cases[1]['task_report']['execution_status'], 'blocked')
+        self.assertEqual(self.executor.submit_count, count)
 
     def test_all_independent_subsets_execute_only_their_declared_cases(self):
         ids = [c.case_id for c in self.plan.cases]
@@ -289,6 +323,8 @@ class RetryActionTests(unittest.TestCase):
         from computational_study_agent.costing import CostApprovalRequired
 
         saved = self.service.load_plan(self.plan.study_id, work_dir=str(self.root))
+        limits = {'memory_mb': 12000}
+        self.executor.remote_capabilities = lambda: {'default_resource_limits': limits}
         saved['resource_policy']['determinant_review_threshold'] = 1
         (self.directory / 'study-plan.json').write_text(json.dumps(saved))
         preview = self.prepare()
@@ -297,6 +333,13 @@ class RetryActionTests(unittest.TestCase):
             self.service.start_retry(
                 self.plan.study_id, preview['action_id'], work_dir=str(self.root)
             )
+        limits['memory_mb'] = 6000
+        with self.assertRaises(CostApprovalRequired):
+            self.service.start_retry(
+                self.plan.study_id, preview['action_id'], work_dir=str(self.root), approve_cost=True
+            )
+        self.assertEqual(self.executor.submit_count, 1)
+        limits['memory_mb'] = 12000
         self.service.start_retry(
             self.plan.study_id,
             preview['action_id'],
@@ -305,37 +348,46 @@ class RetryActionTests(unittest.TestCase):
         )
         invocation = json.loads((self.directory / INVOCATION_FILENAME).read_text())
         self.assertIsNone(invocation['error'], invocation['error'])
+        plan = invocation['request']['plan']
+        estimate = plan['cost_estimate']
+        self.assertTrue(plan['resource_policy']['approved'])
+        self.assertTrue(estimate['approved'])
+        self.assertTrue(estimate['policy']['approved'])
+        self.assertEqual(estimate['status'], 'ready')
+        self.assertEqual(estimate['totals'], preview['cost_estimate']['totals'])
         self.assertEqual(self.executor.submit_count, 2)
 
-    def test_changed_execution_target_requires_new_preview(self):
+    def test_explicit_approval_cannot_authorize_a_changed_retry_preview(self):
+        from computational_study_agent.costing import CostApprovalRequired
+
         preview = self.prepare()
-        self.service._execution_config = {'execution_target': 'local'}
-        with self.assertRaisesRegex(ValueError, 'target changed'):
-            self.start(preview)
+        preview['plan']['resource_policy']['determinant_review_threshold'] = 1
+        path = self.directory / 'retry-actions' / (preview['action_id'] + '.json')
+        path.write_text(json.dumps(preview))
+        with self.assertRaises(CostApprovalRequired):
+            self.service.start_retry(
+                self.plan.study_id, preview['action_id'], work_dir=str(self.root), approve_cost=True
+            )
         self.assertEqual(self.executor.submit_count, 1)
 
     def test_invalid_or_missing_parameters_never_execute(self):
-        for patch_value in (-1, True, '100'):
+        def preview(value):
             action = self.action()
-            action['case_overrides'] = {
-                'case-0003': {'solver.options.max_iterations': patch_value}
-            }
-            with self.assertRaises(ValueError):
-                self.prepare(action)
+            action['case_overrides'] = {'case-0003': {'solver.options.max_iterations': value}}
+            return self.prepare(action)
+
+        with self.assertRaisesRegex(ValueError, 'requires a DMET case'):
+            preview(100)
+        self.use_dmet_for_last_case()
+        for value in (-1, 0, True, '100'):
+            with self.subTest(value=value), self.assertRaisesRegex(
+                ValueError, r'Invalid retry parameter solver\.options\.max_iterations'
+            ):
+                preview(value)
+        self.assertEqual(preview(100)['status'], 'prepared')
         with self.assertRaises(ValueError):
             RetryAction.from_dict({'study_id': self.plan.study_id})
-
-    def test_duplicate_worker_cannot_replay_completed_action(self):
-        preview = self.prepare()
-        self.start(preview)
-        run_invocation(self.directory, service=self.service)
-        self.assertEqual(self.executor.submit_count, 2)
-        record = json.loads(
-            (
-                self.directory / 'retry-actions' / (preview['action_id'] + '.json')
-            ).read_text()
-        )
-        self.assertEqual(record['status'], 'completed')
+        self.assertEqual(self.executor.submit_count, 1)
 
     def test_http_preview_and_chat_never_accept_complete_plan_as_retry(self):
         from computational_study_agent.web_api import (

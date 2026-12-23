@@ -1,4 +1,4 @@
-"""Lossless JSON extensions and stable fingerprints for persisted contracts."""
+"""Lossless JSON extensions, comparison and stable names for saved values."""
 from __future__ import annotations
 
 from datetime import date, datetime
@@ -32,7 +32,25 @@ def canonical_json(value: Any, *, ensure_ascii: bool = False) -> str:
                       separators=(',', ':'), default=json_default, allow_nan=False)
 
 
+def _whole_number(text: str) -> float | int:
+    number = float(text)
+    return int(number) if number.is_integer() else number
+
+
+def same_json(left: Any, right: Any) -> bool:
+    """Compare two values as saved JSON.
+
+    A browser writes 1.0 back as 1, so these are equal. True and 1 are not.
+    """
+    texts = canonical_json(left), canonical_json(right)
+    if texts[0] == texts[1]:
+        return True
+    first, second = (canonical_json(json.loads(text, parse_float=_whole_number)) for text in texts)
+    return first == second
+
+
 def json_fingerprint(value: Any, *, ensure_ascii: bool = False) -> str:
+    """A short stable name for a value. Compare the values themselves with same_json."""
     return hashlib.sha256(canonical_json(value, ensure_ascii=ensure_ascii).encode('utf-8')).hexdigest()
 
 
@@ -40,7 +58,7 @@ def sanitize_result_json(value: Any) -> tuple[Any, list[dict[str, str]]]:
     """Copy result output to JSON values, recording nonfinite values as null.
 
     Paths are RFC 6901 JSON Pointers relative to the supplied payload. This is
-    an output policy only: inputs, fingerprints and the repository stay strict.
+    an output policy only: inputs, comparisons and the repository stay strict.
     Unknown objects still raise TypeError; binary artifacts are never read.
     """
     warnings: list[dict[str, str]] = []

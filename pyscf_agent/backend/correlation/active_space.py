@@ -4,6 +4,7 @@ import copy
 import math
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from ...registry import default_registry
 from .active_space_tables import (
     active_space_audit_table as active_space_audit_table,
     active_space_summary_table as active_space_summary_table,
@@ -278,8 +279,10 @@ def _target_solver_options(
     mol: Any,
 ) -> Dict[str, Any]:
     options = copy.deepcopy(active_space.target_solver_options or {})
-    solver = str(active_space.target_solver or '').strip().lower().replace('-', '_')
-    if solver not in ('block2', 'block2_dmrg', 'dmrg') or options.get('preset'):
+    solver = default_registry().canonical_capability_id(
+        active_space.target_solver, namespace='molecular.active_space_solver',
+    )
+    if solver != 'block2_dmrg' or options.get('preset'):
         return options
     if not ncas:
         options['preset'] = 'balanced'
@@ -1071,7 +1074,11 @@ def propose_active_space(
     elif method == 'energy_window':
         energies = [row.get('energy') for row in table if row.get('energy') is not None]
         if energies:
-            homo, lumo = _extract_homo_lumo(getattr(mf, 'mo_energy', None), getattr(mf, 'mo_occ', None))
+            # Preserve the alpha-based window used for existing unrestricted proposals.
+            mo_energy, mo_occ = mf.mo_energy, mf.mo_occ
+            if getattr(mo_occ, 'ndim', None) == 2:
+                mo_energy, mo_occ = mo_energy[0], mo_occ[0]
+            homo, lumo = _extract_homo_lumo(mo_energy, mo_occ)
             center = 0.0
             if homo is not None and lumo is not None:
                 center = 0.5 * (homo + lumo)

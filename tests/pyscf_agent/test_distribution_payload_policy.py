@@ -76,8 +76,29 @@ class DistributionPayloadPolicyTests(unittest.TestCase):
             env={**os.environ, 'PYTHON': sys.executable}, capture_output=True, text=True, timeout=30,
         )
 
-    def test_source_snapshot_keeps_adapters_docs_examples_but_excludes_dist(self):
+    def test_snapshot_excludes_local_data_and_runtimes_but_keeps_adapters(self):
         retained = self.stage_source()
+        excluded = (
+            'datasets/QM9_CCSD_upload/dataset.h5',
+            'datasets/QM9_CCSD_upload_5shards/part-001.h5',
+            'datasets/qm9-ccsd500-v2-dict/dataset.h5',
+            'docs/si/honeycomb-current/support/server-snapshot.json',
+            'docs/si/honeycomb-current/table.csv',
+            'manuscript/correlation-policy-si.tex',
+            'manuscript/lutein-si/lutein-si.tex',
+            'docs/si/another-study/table.csv',
+            'workshop/llm.env', 'config/.pyscf-agent/remote.ini', 'config/server-slurm.ini',
+            'workshop/runs/study/job-handle.json', 'workshop/.venv/pyvenv.cfg',
+            'workshop/my-environment/pyvenv.cfg', 'workshop/output/plot.png', 'output/plot.png',
+            'agent_knowledge/.llmwiki/embeddings.json', 'agent_knowledge/.llmwiki/eval/history.jsonl',
+            'remote-check-job.json',
+        )
+        public_files = ('datasets/reference/README.md', 'docs/reference/table.csv',
+                        'pyscf_agent/resources/templates/llm.env')
+        for name in (*excluded, *public_files):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('fixture\n')
         local_wheel = self.root / 'dist' / 'libdmet2' / 'cafes_libdmet2-1-py3-none-any.whl'
         local_wheel.parent.mkdir(parents=True)
         local_wheel.write_bytes(wheel_bytes('cafes-libdmet2'))
@@ -88,8 +109,12 @@ class DistributionPayloadPolicyTests(unittest.TestCase):
         policy.check_path(archive)
         with tarfile.open(archive) as bundle:
             names = bundle.getnames()
-        for relative in retained:
+        for relative in retained + public_files:
             self.assertIn('custom-snapshot/' + relative, names)
+        for relative in excluded:
+            with self.subTest(path=relative):
+                self.assertNotIn('custom-snapshot/' + relative, names)
+                self.assertTrue((self.root / relative).exists())
         self.assertFalse(any('/dist/' in name for name in names))
         self.assertFalse(any(name.startswith(('custom-snapshot/reports', 'custom-snapshot/docs/development'))
                              for name in names))
@@ -106,20 +131,18 @@ class DistributionPayloadPolicyTests(unittest.TestCase):
         self.assertFalse((self.root / 'dist' / 'custom-snapshot.tar.gz').exists())
         self.assertEqual(upstream.read_text(), 'upstream fixture\n')
 
-    def test_renamed_runtime_wheel_rejected_by_real_metadata(self):
+    def test_wheel_policy_checks_distribution_names_and_embedded_runtime_members(self):
+        path = self.root / 'renamed.whl'
         for name in ('cafes-libdmet2', 'cafes_libdmet2', 'LIBDMET', 'libdmet2', 'libdmet-preview'):
             with self.subTest(name=name):
-                path = self.root / 'renamed.whl'
                 path.write_bytes(wheel_bytes(name))
                 with self.assertRaisesRegex(policy.DistributionPolicyError, 'runtime distribution'):
                     policy.check_path(path)
-
-    def test_namespace_and_embedded_runtime_cannot_hide_behind_cafes_metadata(self):
+        path = self.root / 'pyscf_agent-1-py3-none-any.whl'
         for member in ('libdmet/__init__.py', 'libdmet2/routine/rdmet.py',
                        'pyscf_agent/providers/libdmet2/libdmet2/__init__.py',
                        'pyscf_agent/providers/libdmet2/_namespace_manifest.json'):
             with self.subTest(member=member):
-                path = self.root / 'pyscf_agent-1-py3-none-any.whl'
                 path.write_bytes(wheel_bytes('pyscf-agent', {member: b'fixture'}))
                 with self.assertRaises(policy.DistributionPolicyError):
                     policy.check_path(path)

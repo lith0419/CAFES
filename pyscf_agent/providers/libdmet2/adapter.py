@@ -13,7 +13,7 @@ from .availability import libdmet2_availability
 from .evidence import real_scalar, audit_restricted_density
 from .runtime import LibDMET2ExecutionError, NATIVE_EXECUTION_LOCK, native_context, checkpoint_files
 from .contracts import validate_periodic_dmet_request
-from .fragments import fragment_partition_sha256, normalize_periodic_fragments
+from .fragments import normalize_periodic_fragments
 
 
 RESULT_SCHEMA = 'pyscf-agent.periodic-dmet-result.v1'
@@ -416,7 +416,6 @@ def run_periodic_dmet(mean_field, task_spec, *, scratch_directory, coefficients,
                     'energy': energy, 'energy_per_cell': energy, 'energy_unit': 'hartree',
                     'energy_normalization': 'per_unit_cell', 'reference': 'restricted',
                     'configuration': configuration, 'fragments': copy.deepcopy(list(fragments)),
-                    'fragment_partition_sha256': fragment_partition_sha256(fragments),
                     'fragment_count': len(fragments), 'fragment_results': fragment_results,
                     'electron_count_per_cell': electron_count,
                     'fragment_population_sum': population_sum,

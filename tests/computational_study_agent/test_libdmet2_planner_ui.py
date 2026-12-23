@@ -63,7 +63,7 @@ const spec={system_type:'model_hamiltonian',base_task:{embedding:{provider:'libd
   interacting_bath:false,bath_spin_dimension_policy:'max',max_iterations:123,
   correlation_potential_mixing:.3,reference_density_bias:0,diis_enabled:false,
   impurity_solver_options:{beta:800,smearing:false,max_memory:777},
-  reference_density_source:{path:'/saved/density.npz',sha256:'abc'},solver_tolerance:1e-9}}},
+  reference_density_source:{path:'/saved/density.npz'},solver_tolerance:1e-9}}},
   case_design:{mode:'cases',cases:[{request_updates:{embedding:{provider:'libdmet'}}}]}};
 const original=deepCopy(spec);
 syncPlannerModelSolverControls(spec);

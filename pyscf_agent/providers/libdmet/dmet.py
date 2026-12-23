@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
 from ...input_validation import boolean, integer, finite_float, reject_unknown_fields
+from ...registry.defaults.task_input import BLOCK2_ALIASES
 from .. import close_temporary_scf_checkpoint
 from ...embedding.reference_density import (
     build_reference_density_seed,
@@ -232,7 +233,7 @@ def normalize_dmet_options(options: Optional[Mapping[str, Any]] = None) -> Dict[
         impurity_solver = 'fci'
     if impurity_solver in ('coupled_cluster', 'coupled_cluster_singles_doubles'):
         impurity_solver = 'ccsd'
-    if impurity_solver in ('block2', 'block2_dmrg', 'dmrg'):
+    if impurity_solver in BLOCK2_ALIASES:
         impurity_solver = 'block2_dmrg'
     if impurity_solver not in ('fci', 'ccsd', 'block2_dmrg'):
         raise ValueError('DMET impurity_solver must be fci, ccsd, or block2_dmrg')

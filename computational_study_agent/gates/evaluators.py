@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .plan_utils import case_ids_from_plan as _case_ids_from_plan
 
 from pyscf_agent.providers.libdmet.recovery import dmet_task_recovery
+from pyscf_agent.registry.solvers import solver_policy
 
 from pyscf_agent.workflow_gates import (
     GATE_STATUS_BLOCKED,
@@ -18,6 +19,7 @@ from pyscf_agent.workflow_gates import (
 
 from .actions import gate_action as _action
 from ..adaptive.active_space_contracts import active_space_solver_contract_from_request
+from ..normalization import canonical_task_input
 from ..adaptive.path_diagnostics import ORBITAL_REVIEW_KINDS
 
 
@@ -70,16 +72,6 @@ def _normalize_method(value: Any) -> str:
     if isinstance(value, dict):
         value = value.get('name')
     return str(value or '').strip().lower()
-
-
-def _request_solver(request: Dict[str, Any]) -> str:
-    value = request.get('solver') if isinstance(request, dict) else None
-    if isinstance(value, dict):
-        value = value.get('name')
-    normalized = _normalize_method(value).replace('-', '_')
-    if normalized in ('block2', 'dmrg'):
-        return 'block2_dmrg'
-    return normalized
 
 
 def _enabled_unapproved_active_space(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -162,9 +154,9 @@ def active_space_approval_items(
             case_id = str(case.get('case_id') or '')
             if not case_id or case_id in seen:
                 continue
-            request = case.get('request') if isinstance(case.get('request'), dict) else {}
+            request = canonical_task_input(case.get('request') or {})
             method = _normalize_method(request.get('method') or request.get('solver'))
-            solver = _request_solver(request) or 'fci'
+            solver = _normalize_method(request.get('solver')) or 'fci'
             active_space = _enabled_unapproved_active_space(request)
             if method not in ('casci', 'casscf') or not active_space:
                 continue
@@ -175,19 +167,18 @@ def active_space_approval_items(
                 active_space.get('nelecas', 'n/a'),
                 active_space.get('ncas', 'n/a'),
             )
-            if solver == 'block2_dmrg':
-                solver_options = request.get('solver', {}).get('options', {}) if isinstance(request.get('solver'), dict) else {}
-                dimensions = solver_options.get('bond_dimensions')
-                max_bond_dimension = max(dimensions) if isinstance(dimensions, list) and dimensions else {
-                    'screening': 200,
-                    'balanced': 500,
-                    'high_accuracy': 1000,
-                }.get(str(solver_options.get('preset') or 'balanced').lower(), 500)
-                detail = '{0} Solver=block2 DMRG; max bond dimension={1}; sweeps={2}.'.format(
-                    detail,
-                    max_bond_dimension,
-                    solver_options.get('sweeps') or 10,
-                )
+            policy = solver_policy(solver)
+            if policy and policy.uses_block2:
+                from pyscf_agent.providers.block2.config import normalize_block2_options
+
+                try:
+                    _, options = active_space_solver_contract_from_request(request)
+                    schedule = normalize_block2_options(options)
+                except (TypeError, ValueError):
+                    detail += f' Solver={policy.label}. Check invalid solver options.'
+                else:
+                    detail += (f' Solver={policy.label}; max bond dimension={max(schedule.bond_dimensions)};'
+                               f' sweeps={schedule.sweeps}.')
             if current_plan_kind == 'path_refinement' and decision.get('path_anomaly_reason'):
                 detail = '{0} {1}'.format(detail, decision['path_anomaly_reason'])
             items.append({
@@ -335,8 +326,9 @@ def _unresolved_actions(report: Dict[str, Any], rows: List[Dict[str, Any]], case
             status == 'succeeded' and row.get('publication_eligible') is False
         )
         if status in ('unconverged', 'failed'):
-            solver = _normalize_method(row.get('solver')).replace('-', '_')
-            if solver in ('block2', 'dmrg', 'block2_dmrg'):
+            solver = _normalize_method(row.get('solver'))
+            policy = solver_policy(solver, 'molecular' if method in ('casci', 'casscf') else 'model_hamiltonian')
+            if policy and policy.uses_block2:
                 has_block2_unresolved = True
             elif status == 'failed':
                 has_execution_failed = True
@@ -403,7 +395,7 @@ def _cost_items(cost_estimate: Dict[str, Any]) -> List[Dict[str, Any]]:
             details.append('determinants={0:,}'.format(int(determinant_count)))
         if memory_mb is not None:
             details.append('memory~{0:.1f} MB'.format(float(memory_mb)))
-        if estimate.get('solver') == 'block2_dmrg' or estimate.get('impurity_solver') == 'block2_dmrg':
+        if estimate.get('bond_dimension') is not None or estimate.get('sweeps') is not None:
             details.append('M={0}'.format(estimate.get('bond_dimension') or 'n/a'))
             details.append('sweeps={0}'.format(estimate.get('sweeps') or 'n/a'))
         items.append({
@@ -723,7 +715,6 @@ def continuation_approval_gate(context: Dict[str, Any], invocation: GateInvocati
                 'scope': 'subset',
                 'review_mode': 'batch',
                 'items': copy.deepcopy(mps_approval.get('items') or []),
-                'approval_token': mps_approval.get('approval_token'),
             },
         )
     validation = adaptive.get('path_window_restart_validation')
@@ -755,7 +746,6 @@ def continuation_approval_gate(context: Dict[str, Any], invocation: GateInvocati
             'scope': 'subset',
             'review_mode': 'batch',
             'items': copy.deepcopy(approval.get('items') or []),
-            'approval_token': approval.get('approval_token'),
         },
     )
 

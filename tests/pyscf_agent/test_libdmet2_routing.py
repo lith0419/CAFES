@@ -92,6 +92,14 @@ class LibDMET2RoutingTests(unittest.TestCase):
         restored = task_spec_from_dict(serialized)
         self.assertEqual(restored.solver.name, 'dmet')
         self.assertEqual(restored.solver.options['max_iterations'], 7)
+        del request['periodic']['density_fitting_method']
+        defaults = []
+        inferred = task_spec_from_partial(request, applied_defaults=defaults)
+        self.assertEqual(inferred.periodic.density_fitting_method, 'gdf')
+        self.assertEqual(defaults, [{
+            'field': 'periodic.density_fitting_method', 'value': 'gdf', 'reason': 'required_by_periodic_dmet',
+        }])
+        self.assertEqual(validate_periodic_task(inferred), [])
 
     def test_periodic_dmet_routes_only_to_new_provider_in_dependency_order(self):
         compiled = self.compile(periodic_dmet_request())
@@ -104,6 +112,13 @@ class LibDMET2RoutingTests(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
         self.assertFalse(any(module.startswith('embedding.libdmet.') for module in order))
         self.assertFalse(any(module.startswith('embedding.fcdmft.') for module in order))
+
+        from pyscf_agent.backend.module_runtime import get_default_runtime_registry
+
+        self.assertEqual(validate_runtime_configuration(compiled.to_dict(), get_default_runtime_registry()), ())
+        for module in ('embedding.libdmet2.prepare_subspace', 'embedding.libdmet2.dmet'):
+            self.assertIn(module, PERIODIC_NUMERICAL_MODULES)
+            self.assertIn(module, TERMINAL_DEFERRED_NUMERICAL_MODULES)
 
     def test_legacy_model_dmet_keeps_its_provider_and_reference_density(self):
         compiled = self.compile({'task_type': 'model_hamiltonian', 'solver': {'name': 'dmet'}})
@@ -118,26 +133,15 @@ class LibDMET2RoutingTests(unittest.TestCase):
         compiled = self.compile(request)
         self.assertFalse(any(module.startswith('embedding.') for module in compiled.execution_order))
 
-    def test_new_provider_handlers_are_bound_and_terminal_stages_deferred(self):
-        from pyscf_agent.backend.module_runtime import get_default_runtime_registry
-
-        compiled = self.compile(periodic_dmet_request()).to_dict()
-        self.assertEqual(validate_runtime_configuration(compiled, get_default_runtime_registry()), ())
-        for module in ('embedding.libdmet2.prepare_subspace', 'embedding.libdmet2.dmet'):
-            self.assertIn(module, PERIODIC_NUMERICAL_MODULES)
-            self.assertIn(module, TERMINAL_DEFERRED_NUMERICAL_MODULES)
-
-    def test_exported_periodic_dmet_script_runs_complete_workflow(self):
-        script = generate_input_script(task_spec_from_dict(periodic_dmet_request()))
-        self.assertIn('run_workflow_sequential', script)
-        self.assertIn('libdmet2', script)
-        self.assertNotIn('run_hubbard_dmet', script)
-
-    def test_supported_periodic_request_validates_and_materializes_options(self):
+    def test_validated_periodic_dmet_request_exports_complete_workflow(self):
         task = task_spec_from_dict(periodic_dmet_request())
         self.assertEqual(validate_periodic_task(task), [])
         self.assertEqual(_validate_embedding_spec(task), [])
         self.assertEqual(task.solver.options['max_iterations'], 50)
+        script = generate_input_script(task)
+        self.assertIn('run_workflow_sequential', script)
+        self.assertIn('libdmet2', script)
+        self.assertNotIn('run_hubbard_dmet', script)
 
     def test_periodic_validation_rejects_wrong_provider_and_unsupported_reference(self):
         invalid = (

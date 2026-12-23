@@ -102,6 +102,11 @@ class LocalExecutor:
         # Set by a worker that executes a run its submission has claimed.
         self._run_owner = run_owner
 
+    @property
+    def uses_current_provider_environment(self) -> bool:
+        """Injected runners own their provider requirements."""
+        return self._request_runner is _run_local_workflow
+
     def execute_task(
         self,
         request: Any,

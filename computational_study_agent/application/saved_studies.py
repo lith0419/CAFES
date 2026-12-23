@@ -6,9 +6,11 @@ import copy
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 from pyscf_agent.paths import study_search_roots
+from ..case_runs import is_pending
 from ..gates.review_actions import StudyReviewActionError, apply_study_review_action
 from ..reports import refresh_report_workflow
-from ..study_state import read_json
+from ..study_state import load_checkpoint, read_json
+from ..study_store import StudyPreparation, StudyStore
 from ..schema import StudyPlan
 from pyscf_agent.artifacts import default_artifact_repository
 
@@ -34,21 +36,13 @@ def _study_directory(self, study_id: str, work_dir=None) -> Path:
 
 
 def load_plan(self, study_id: str, *, work_dir=None) -> Dict[str, Any]:
-    plan = read_json(self._study_directory(study_id, work_dir) / 'study-plan.json')
-    if plan.get('study_id') != study_id:
-        raise ValueError('Saved plan belongs to a different Study')
-    return plan
+    return StudyStore(self._study_directory(study_id, work_dir)).load_plan(study_id)
 
 
 def load_report(self, study_id: str, *, work_dir=None) -> Dict[str, Any]:
     """Read a saved report projection without fetching or submitting jobs."""
     directory = self._study_directory(study_id, work_dir)
-    adaptive = directory / 'adaptive-study-report.json'
-    report = read_json(
-        adaptive if adaptive.exists() else directory / 'study-report.json'
-    )
-    if report.get('study_id') != study_id:
-        raise ValueError('Saved report belongs to a different Study')
+    report = StudyStore(directory).load_report(study_id)
     # Older retries updated only the top-level queue. Repair the read-only
     # projection without rewriting the saved report or its stage evidence.
     previous = (report.get('adaptive') or {}).get('workflow') or {}
@@ -63,7 +57,7 @@ def _save_prepared_plan(self, plan, *, work_dir=None):
     directory = self._study_directory(plan.study_id, work_dir)
     directory.mkdir(parents=True, exist_ok=False)
     default_artifact_repository().write_json(
-        directory / 'study-plan.json', plan.to_dict(), kind='study-plan', atomic=True
+        StudyStore(directory).plan_path, plan.to_dict(), kind='study-plan', atomic=True
     )
     default_artifact_repository().write_json(
         directory / 'cost-estimate.json',
@@ -76,17 +70,12 @@ def _save_prepared_plan(self, plan, *, work_dir=None):
 
 def _saved_report_path(self, study_id, work_dir=None):
     directory = self._study_directory(study_id, work_dir)
-    return directory / (
-        'adaptive-study-report.json'
-        if (directory / 'adaptive-study-request.json').exists()
-        or (directory / 'adaptive-study-report.json').exists()
-        else 'study-report.json'
-    )
+    return StudyStore(directory).report_path()
 
 
 def _save_report(self, report, *, work_dir=None):
-    path = self._saved_report_path(report['study_id'], work_dir)
-    default_artifact_repository().write_json(path, report, kind=path.stem, atomic=True)
+    directory = self._study_directory(report['study_id'], work_dir)
+    StudyStore(directory).save_report(report)
 
 
 def complete_saved_review(self, study_id, *, work_dir=None):
@@ -96,29 +85,8 @@ def complete_saved_review(self, study_id, *, work_dir=None):
         self._save_report(report, work_dir=work_dir)
 
 
-def load_study_preparation(self, study_id: str, *, work_dir=None) -> Dict[str, Any]:
-    directory = self._study_directory(study_id, work_dir)
-    if not directory.is_dir():
-        raise FileNotFoundError('Study not found: {0}'.format(study_id))
-    if (directory / 'adaptive-study-request.json').is_file():
-        request = read_json(directory / 'adaptive-study-request.json')
-        result = {
-            'study_id': study_id,
-            'mode': 'adaptive',
-            'study_spec': request.get('study_spec'),
-            'options': request.get('adaptive_options'),
-            'initial_scan_plan': read_json(
-                directory / 'adaptive-initial-scan-plan.json'
-            ),
-        }
-        if (directory / 'study-plan.json').is_file():
-            result['plan'] = self.load_plan(study_id, work_dir=work_dir)
-        return result
-    return {
-        'study_id': study_id,
-        'mode': 'static',
-        'plan': self.load_plan(study_id, work_dir=work_dir),
-    }
+def load_study_preparation(self, study_id: str, *, work_dir=None) -> StudyPreparation:
+    return StudyStore(self._study_directory(study_id, work_dir)).load_preparation(study_id)
 
 
 def start_study(
@@ -187,9 +155,7 @@ def _study_directories(root: Path) -> List[Path]:
     if not root.is_dir():
         return []
     return sorted(
-        (directory for directory in root.iterdir()
-         if any((directory / filename).is_file()
-                for filename in ('study-plan.json', 'adaptive-study-request.json'))),
+        (directory for directory in root.iterdir() if StudyStore(directory).has_preparation()),
         key=lambda path: path.name, reverse=True,
     )
 
@@ -276,8 +242,8 @@ def _start_saved_study(
             'execution_target': 'local',
             'local_wall_time_seconds': description.get('wall_time_seconds'),
         }
-    report_path = self._saved_report_path(study_id, work_dir)
-    saved_report = read_json(report_path) if report_path.exists() else {}
+    store = StudyStore(directory)
+    saved_report = store.load_report(study_id, allow_legacy_review=True) if store.report_path().exists() else {}
     saved_review = saved_report.get('pending_review') or {}
     use_saved_review = prepared_plan is None and bool(saved_review)
     if use_saved_review and saved_review.get('kind') == 'retry_cases':
@@ -317,6 +283,15 @@ def _start_saved_study(
     policy = (prepared.get('study_spec') or prepared.get('plan') or {}).get(
         'resource_policy'
     ) or {}
+    if (adaptive_approval and use_saved_review and saved_review.get('action_id') == 'approve_cost_estimate'
+            and policy.get('approved') and 'approval_scope' not in policy):
+        # Older pending initial reviews patched only the boolean. The saved
+        # preview identifies their scope, unlike an authored preauthorization.
+        from ..costing import approve_plan_cost
+
+        preview = prepared['initial_scan_plan']
+        approved = approve_plan_cost(preview, stage='initial', require_preview_match=True)
+        policy['approval_scope'] = copy.deepcopy(approved['policy']['approval_scope'])
     resource_profile = resource_profile or policy.get('resource_profile')
     kwargs = {'locale': locale, 'resource_profile': resource_profile}
     if grid_round_target is not None:
@@ -402,7 +377,7 @@ def collect_saved_study(
             if (invocation.get('finished_at') and not invocation.get('error')
                     and self._saved_report_path(study_id, work_dir).is_file()):
                 return self.load_report(study_id, work_dir=work_dir)
-            if invocation.get('cancelled') and not any((directory / 'initial-scan').glob('*/study-state.json')):
+            if invocation.get('cancelled') and not StudyStore(directory).has_initial_checkpoint():
                 raise ValueError('The adaptive Study was cancelled before any stage could be collected.')
             return self.collect_adaptive_study(
                 prepared['study_spec'],
@@ -421,7 +396,6 @@ def review_study(
     *,
     work_dir=None,
     case_ids=None,
-    approval_token=None,
     plan_kind=None,
 ) -> Dict[str, Any]:
     """Save a review decision without executing it; start later using the Study ID."""
@@ -435,7 +409,6 @@ def review_study(
             action_id,
             work_dir=work_dir,
             case_ids=case_ids,
-            approval_token=approval_token,
             plan_kind=plan_kind,
         )
 
@@ -455,7 +428,7 @@ def _check_recovery_selection(state, action_id, case_ids):
 
 
 def _review_saved_study(
-    self, study_id, action_id, *, work_dir, case_ids, approval_token, plan_kind
+    self, study_id, action_id, *, work_dir, case_ids, plan_kind
 ):
     prepared = self.load_study_preparation(study_id, work_dir=work_dir)
     directory = self._study_directory(study_id, work_dir)
@@ -466,13 +439,11 @@ def _review_saved_study(
         else {}
     )
     if any(
-        (case.get('execution') or {}).get('pending')
+        is_pending(case)
         for case in (checkpoint.get('cases') or {}).values()
     ):
         raise ValueError('Collect pending runs before preparing a review')
-    if (directory / 'study-report.json').exists() or (
-        directory / 'adaptive-study-report.json'
-    ).exists():
+    if StudyStore(directory).report_path().exists():
         state = self.load_report(study_id, work_dir=work_dir)
     else:
         state = {
@@ -510,7 +481,9 @@ def _review_saved_study(
     if recovery and prepared.get('plan'):
         # Expansion and promotion must start from the same current parameters
         # as a retry. Approval still consumes the proposed active-space draft.
-        plan = prepared.get('plan')
+        from ..retry import current_retry_plan
+        current, _ = current_retry_plan(StudyPlan.from_dict(prepared['plan']), checkpoint, directory)
+        plan = current.to_dict()
     elif action_id in _RETRY_ACTIONS:
         raise StudyReviewActionError('Recovery requires an executed Study plan.')
     result = self.apply_review_action(
@@ -518,7 +491,6 @@ def _review_saved_study(
         study_state=state,
         plan=plan,
         case_ids=case_ids,
-        approval_token=approval_token,
         plan_kind=plan_kind,
     )
     adaptive_state = result['study_state'].get('adaptive') or {}
@@ -541,14 +513,14 @@ def _review_saved_study(
             from ..gates.review_actions import _mark_cost_approved
             # The active-space gate displayed the full stage's cost. Preserve
             # that explicit approval when restoring its complete case list.
-            _mark_cost_approved(full_plan)
+            _mark_cost_approved(full_plan, 'refined')
         result['plan'] = full_plan
         remaining = active_space_approval_items(result['study_state'], 'refined')
         if remaining:
             workflow = build_report_workflow(result['study_state'])
             result.update(can_run=False, status='review_required', workflow=workflow,
                           message=workflow['message'], lifecycle=workflow['lifecycle'])
-        else:
+        elif result['can_run']:
             result['workflow'].update(scope='full',
                                       pending_case_ids=[case['case_id'] for case in full_plan['cases']])
             result['message'] = 'Active spaces approved; the complete refined plan is ready to run.'
@@ -558,25 +530,24 @@ def _review_saved_study(
         adaptive_state['refined_plan'].pop('_review_kind', None)
     if action_id in _RETRY_ACTIONS:
         from .retries import _prepare_retry
-        from ..retry import RetryAction, saved_revision
+        from ..retry import RetryAction, retry_edits
         # Existing structured recovery buttons use the same typed retry boundary.
         source = {c['case_id']: c for c in plan['cases']}
         overrides = {}
         for case in result['plan']['cases']:
             old = source[case['case_id']]['request']
-            overrides[case['case_id']] = {key: value for key, value in case['request'].items()
-                                         if old.get(key) != value}
+            overrides[case['case_id']] = retry_edits(old, case['request'])
         action = RetryAction.from_dict({'study_id': study_id, 'case_ids': list(overrides),
-            'case_overrides': overrides, 'reason': result['message'],
-            'base_study_fingerprint': saved_revision(directory)})
+            'case_overrides': overrides, 'reason': result['message']})
         retry = _prepare_retry(self, action, directory)
-        return dict(result, retry_action=retry, kind='retry_cases')
+        return dict(result, plan=retry['plan'], retry_action=retry, kind='retry_cases')
     if prepared['mode'] == 'adaptive' and result.get('study_spec_patch'):
         # Initial cost approval changes the saved adaptive request, not a
         # synthetic static child Study. It is still a draft until started.
         result['plan'] = {
             **prepared,
             'study_spec': copy.deepcopy(prepared['study_spec']),
+            'initial_scan_plan': copy.deepcopy(result['plan']),
         }
         for key, value in result['study_spec_patch'].items():
             result['plan']['study_spec'][key] = {
@@ -621,7 +592,6 @@ def apply_review_action(
     study_state: Optional[Dict[str, Any]] = None,
     plan: Optional[Dict[str, Any]] = None,
     case_ids: Optional[Sequence[str]] = None,
-    approval_token: Optional[str] = None,
     plan_kind: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Apply a displayed Planner review action without UI-owned state changes."""
@@ -631,11 +601,10 @@ def apply_review_action(
         study_state=study_state,
         plan=plan,
         case_ids=case_ids,
-        approval_token=approval_token,
         plan_kind=plan_kind,
     )
 
 
 def _saved_case_checkpoints(self, study_id, work_dir=None):
     path = self._study_directory(study_id, work_dir) / 'study-state.json'
-    return (read_json(path).get('cases') or {}) if path.exists() else {}
+    return load_checkpoint(path, study_id, include_reports=False)['cases'] if path.is_file() else {}

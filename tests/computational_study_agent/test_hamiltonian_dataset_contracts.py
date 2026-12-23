@@ -114,28 +114,6 @@ class _DatasetTaskExecutor:
 
 
 class HamiltonianDatasetContractTests(unittest.TestCase):
-    def test_default_campaign_is_100_molecules_by_10_geometries(self):
-        spec = HamiltonianDatasetSpec(dataset_id='qh9-small', name='QH9 small')
-
-        self.assertEqual(spec.target_molecule_count, 100)
-        self.assertEqual(spec.geometries_per_molecule, 10)
-        self.assertEqual(spec.target_structure_count, 1000)
-        self.assertEqual(spec.split_protocol, 'molecule_random')
-        self.assertEqual(
-            spec.split_fractions,
-            {'train': 0.8, 'validation': 0.1, 'test': 0.1},
-        )
-        self.assertEqual(spec.electronic_structure.method, 'dft')
-        self.assertEqual(spec.electronic_structure.xc, 'b3lyp')
-        self.assertEqual(spec.electronic_structure.basis, 'def2-svp')
-        self.assertEqual(spec.electronic_structure.scf_options, {
-            'grid_level': 3,
-            'conv_tol': 1e-8,
-            'conv_tol_grad': 3.16e-5,
-            'diis_space': 8,
-        })
-        self.assertEqual(spec.compatibility_profile, 'qh9_relaxed_scf')
-
     def test_spec_round_trip_preserves_explicit_geometry_protocol(self):
         spec = HamiltonianDatasetSpec(
             dataset_id='geometry-generalization',
@@ -192,6 +170,26 @@ class HamiltonianDatasetContractTests(unittest.TestCase):
 
     def test_dataset_compiler_builds_100_trajectory_cases_and_requires_cost_review(self):
         spec = HamiltonianDatasetSpec(dataset_id='qh9-small', name='QH9 small')
+
+        self.assertEqual(spec.target_molecule_count, 100)
+        self.assertEqual(spec.geometries_per_molecule, 10)
+        self.assertEqual(spec.target_structure_count, 1000)
+        self.assertEqual(spec.split_protocol, 'molecule_random')
+        self.assertEqual(
+            spec.split_fractions,
+            {'train': 0.8, 'validation': 0.1, 'test': 0.1},
+        )
+        self.assertEqual(spec.electronic_structure.method, 'dft')
+        self.assertEqual(spec.electronic_structure.xc, 'b3lyp')
+        self.assertEqual(spec.electronic_structure.basis, 'def2-svp')
+        self.assertEqual(spec.electronic_structure.scf_options, {
+            'grid_level': 3,
+            'conv_tol': 1e-8,
+            'conv_tol_grad': 3.16e-5,
+            'diis_space': 8,
+        })
+        self.assertEqual(spec.compatibility_profile, 'qh9_relaxed_scf')
+
         seeds = [
             MolecularGeometry(
                 molecule_id='mol-{0:03d}'.format(index),
@@ -324,16 +322,12 @@ class HamiltonianDatasetContractTests(unittest.TestCase):
         self.assertEqual(len(rejection_lines), 20)
         self.assertEqual(rejection_lines[0]['reasons'], ['task_status:failed'])
 
-    def test_molecule_geometry_identity_does_not_use_a_hash(self):
+    def test_geometry_preserves_sample_identity_through_planner_json(self):
         geometry = _geometry()
-
+        payload = geometry.to_dict()
         self.assertEqual(geometry.sample_id, 'mol-001:geo-003')
-        self.assertNotIn('sha256', json.dumps(geometry.to_dict()).lower())
-
-    def test_molecule_geometry_can_be_loaded_from_planner_json(self):
-        geometry = MolecularGeometry.from_dict(_geometry().to_dict())
-
-        self.assertEqual(geometry, _geometry())
+        self.assertNotIn('sha256', json.dumps(payload).lower())
+        self.assertEqual(MolecularGeometry.from_dict(payload), geometry)
 
     def test_finalizer_uses_self_describing_report_without_opening_remote_npz(self):
         spec = HamiltonianDatasetSpec(

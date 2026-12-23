@@ -69,6 +69,9 @@ class WorkflowGateCompilerTests(unittest.TestCase):
             'task.artifact_integrity',
         ))
         self.assertEqual(configuration.provenance['status'], 'compiled')
+        self.assertEqual(validate_gate_runtime_configuration(
+            configuration.to_dict(), get_default_gate_runtime_registry(),
+        ), ())
 
     def test_default_study_gates_resolve_to_runtime_adapters(self):
         configuration = compile_study_gates(
@@ -89,140 +92,63 @@ class WorkflowGateCompilerTests(unittest.TestCase):
         )
         self.assertIn('study.path_consistency', configuration['hooks']['study.after_review'])
 
-    def test_default_task_gates_resolve_to_runtime_adapters(self):
-        configuration = compile_task_gates(
-            {'task_type': 'molecular', 'method': {'name': 'hf'}},
-            self.registry.gates_for(scope='task'),
-        ).to_dict()
-        self.assertEqual(
-            validate_gate_runtime_configuration(
-                configuration,
-                get_default_gate_runtime_registry(),
-            ),
-            (),
-        )
+    def test_task_execution_gate_checks_reported_quality_evidence(self):
+        dmet = {'task_type': 'model_hamiltonian', 'solver': {'name': 'dmet'}}
+        hf = {'task_type': 'molecular', 'method': {'name': 'hf'}}
+        unconverged = {
+            'id': 'dmet_energy_change', 'category': 'convergence',
+            'observed': 1.0e-4, 'operator': 'absolute_less_than', 'limit': 1.0e-6,
+            'required': True, 'source': 'iteration_history.records[-1].energy_change',
+        }
+        missing = {
+            'id': 'dmet_impurity_sector', 'category': 'constraint',
+            'operator': 'equal', 'required': True,
+            'source': 'fragments[*].impurity_spin_sector', 'status': 'passed',
+        }
+        for task, evidence, status, eligible in (
+            (dmet, {'quality_checks': [unconverged]}, 'review_required', False),
+            (dmet, {'quality_checks': [missing]}, 'blocked', False),
+            (hf, {'energy': -1.0}, 'passed', None),
+        ):
+            with self.subTest(status=status):
+                configuration = compile_task_gates(task, self.registry.gates_for(scope='task')).to_dict()
+                result = get_default_gate_runtime_dispatcher().run_hook(
+                    {
+                        'execution_status': 'succeeded', 'retry_count': 0, 'max_retries': 1,
+                        'errors': [], 'structured_results': evidence,
+                    },
+                    configuration, 'task.after_recovery',
+                )
+                decision = next(item for item in result['gate_decisions']
+                                if item['gate_id'] == 'task.execution_quality')
+                self.assertEqual(decision['status'], status)
+                self.assertIs(decision['details']['publication_eligible'], eligible)
+                if status == 'blocked':
+                    check = next(item for item in decision['checks'] if item['id'] == missing['id'])
+                    self.assertEqual(check['status'], 'failed')
+                    self.assertIn('Invalid quality evidence', check['message'])
+                else:
+                    quality = 'legacy' if eligible is None else status
+                    self.assertEqual(decision['details']['quality_status'], quality)
 
-    def test_task_execution_gate_reviews_failed_convergence_checks(self):
-        configuration = compile_task_gates(
-            {'task_type': 'model_hamiltonian', 'solver': {'name': 'dmet'}},
-            self.registry.gates_for(scope='task'),
-        ).to_dict()
-        result = get_default_gate_runtime_dispatcher().run_hook(
-            {
-                'execution_status': 'succeeded',
-                'retry_count': 0,
-                'max_retries': 1,
-                'errors': [],
-                'structured_results': {
-                    'quality_checks': [{
-                        'id': 'dmet_energy_change',
-                        'category': 'convergence',
-                        'observed': 1.0e-4,
-                        'operator': 'absolute_less_than',
-                        'limit': 1.0e-6,
-                        'required': True,
-                        'source': 'iteration_history.records[-1].energy_change',
-                    }],
-                },
-            },
-            configuration,
-            'task.after_recovery',
-        )
-        decision = next(
-            item for item in result['gate_decisions']
-            if item['gate_id'] == 'task.execution_quality'
-        )
-
-        self.assertEqual(decision['status'], 'review_required')
-        self.assertEqual(decision['details']['quality_status'], 'review_required')
-        self.assertFalse(decision['details']['publication_eligible'])
-
-    def test_task_execution_gate_blocks_success_with_missing_equal_evidence(self):
-        configuration = compile_task_gates(
-            {'task_type': 'model_hamiltonian', 'solver': {'name': 'dmet'}},
-            self.registry.gates_for(scope='task'),
-        ).to_dict()
-        result = get_default_gate_runtime_dispatcher().run_hook(
-            {
-                'execution_status': 'succeeded', 'retry_count': 0,
-                'max_retries': 1, 'errors': [],
-                'structured_results': {'quality_checks': [{
-                    'id': 'dmet_impurity_sector', 'category': 'constraint',
-                    'operator': 'equal', 'required': True,
-                    'source': 'fragments[*].impurity_spin_sector', 'status': 'passed',
-                }]},
-            },
-            configuration,
-            'task.after_recovery',
-        )
-        decision = next(
-            item for item in result['gate_decisions']
-            if item['gate_id'] == 'task.execution_quality'
-        )
-        self.assertEqual(decision['status'], 'blocked')
-        self.assertFalse(decision['details']['publication_eligible'])
-        check = next(item for item in decision['checks'] if item['id'] == 'dmet_impurity_sector')
-        self.assertEqual(check['status'], 'failed')
-        self.assertIn('Invalid quality evidence', check['message'])
-
-    def test_task_execution_gate_keeps_legacy_success_compatible(self):
-        configuration = compile_task_gates(
-            {'task_type': 'molecular', 'method': {'name': 'hf'}},
-            self.registry.gates_for(scope='task'),
-        ).to_dict()
-        result = get_default_gate_runtime_dispatcher().run_hook(
-            {
-                'execution_status': 'succeeded',
-                'retry_count': 0,
-                'max_retries': 1,
-                'errors': [],
-                'structured_results': {'energy': -1.0},
-            },
-            configuration,
-            'task.after_recovery',
-        )
-        decision = next(
-            item for item in result['gate_decisions']
-            if item['gate_id'] == 'task.execution_quality'
-        )
-
-        self.assertEqual(decision['status'], 'passed')
-        self.assertEqual(decision['details']['quality_status'], 'legacy')
-        self.assertIsNone(decision['details']['publication_eligible'])
-
-
-    def test_unknown_requested_gate_is_rejected(self):
-        with self.assertRaises(GateCompilationError) as caught:
-            compile_task_gates(
-                {'quality_gates': {'gates': ['missing.gate']}},
-                self.registry.gates_for(scope='task'),
-            )
-        self.assertIn('unknown_gate', [item.code for item in caught.exception.issues])
-
-    def test_gate_dependency_cycle_is_rejected(self):
-        contracts = [
-            _gate('gate.a', after=('gate.b',)),
-            _gate('gate.b', after=('gate.a',)),
-        ]
-        with self.assertRaises(GateCompilationError) as caught:
-            compile_task_gates({}, contracts)
-        self.assertIn('gate_dependency_cycle', [item.code for item in caught.exception.issues])
-
-    def test_gate_configuration_schema_is_enforced(self):
-        contract = _gate('configured', config={
+    def test_gate_compilation_rejects_invalid_requests_and_dependencies(self):
+        configured = _gate('configured', config={
             'type': 'object',
             'properties': {'limit': {'type': 'integer', 'minimum': 1}},
             'additionalProperties': False,
         })
-        with self.assertRaises(GateCompilationError) as caught:
-            compile_task_gates({
-                'quality_gates': {
-                    'gate_config': {'configured': {'limit': 0, 'unknown': True}},
-                },
-            }, [contract])
-        codes = [item.code for item in caught.exception.issues]
-        self.assertIn('invalid_gate_configuration', codes)
-        self.assertIn('unknown_gate_configuration', codes)
+        cycle = [_gate('gate.a', after=('gate.b',)), _gate('gate.b', after=('gate.a',))]
+        for spec, contracts, codes in (
+            ({'quality_gates': {'gates': ['missing.gate']}},
+             self.registry.gates_for(scope='task'), {'unknown_gate'}),
+            ({}, cycle, {'gate_dependency_cycle'}),
+            ({'quality_gates': {'gate_config': {'configured': {'limit': 0, 'unknown': True}}}},
+             [configured], {'invalid_gate_configuration', 'unknown_gate_configuration'}),
+        ):
+            with self.subTest(codes=codes):
+                with self.assertRaises(GateCompilationError) as caught:
+                    compile_task_gates(spec, contracts)
+                self.assertLessEqual(codes, {item.code for item in caught.exception.issues})
 
     def test_runtime_validation_rejects_unknown_evaluator(self):
         configuration = compile_task_gates({}, [_gate('runtime')]).to_dict()
@@ -280,55 +206,28 @@ class WorkflowGateCompilerTests(unittest.TestCase):
         self.assertTrue(report['gate_decisions'])
         self.assertNotIn('gate_decisions', report['adaptive'])
 
-    def test_static_unconverged_dmet_requires_targeted_rerun(self):
-        report = {
-            'study_id': 'static-dmet-study',
-            'name': 'static-dmet-study',
-            'objective': 'scan an interaction parameter',
-            'system_type': 'model_hamiltonian',
-            'status': 'completed_with_issues',
-            'comparison_table': [
-                {'case_id': 'case-0001', 'status': 'succeeded', 'solver': 'dmet'},
-                {'case_id': 'case-0002', 'status': 'unconverged', 'solver': 'dmet'},
-            ],
-        }
-
-        workflow = build_report_workflow(report)
-
-        self.assertEqual(workflow['stage'], 'recovery_review_required')
-        self.assertEqual(workflow['active_plan_kind'], 'static')
-        self.assertEqual(workflow['pending_case_ids'], ['case-0002'])
-        self.assertEqual(workflow['current_case_ids'], ['case-0002'])
-        self.assertEqual(
-            [item['id'] for item in workflow['allowed_actions']],
-            ['increase_dmet_iterations', 'acknowledge'],
-        )
-        self.assertIn('must be rerun', workflow['message'])
-
-    def test_successful_case_with_failed_quality_is_not_complete(self):
-        report = {
-            'study_id': 'quality-study',
-            'name': 'quality-study',
-            'objective': 'verify result quality propagation',
-            'system_type': 'model_hamiltonian',
-            'status': 'completed_with_issues',
-            'comparison_table': [{
-                'case_id': 'case-0001',
-                'status': 'succeeded',
-                'solver': 'dmet',
-                'quality_status': 'review_required',
-                'publication_eligible': False,
-            }],
-        }
-
-        workflow = build_report_workflow(report)
-
-        self.assertEqual(workflow['stage'], 'recovery_review_required')
-        self.assertEqual(workflow['pending_case_ids'], ['case-0001'])
-        self.assertEqual(
-            [item['id'] for item in workflow['allowed_actions']],
-            ['show_case_guidance', 'acknowledge'],
-        )
+    def test_dmet_recovery_targets_unconverged_and_failed_quality_cases(self):
+        good = {'case_id': 'case-0001', 'status': 'succeeded', 'solver': 'dmet'}
+        unconverged = {'case_id': 'case-0002', 'status': 'unconverged', 'solver': 'dmet'}
+        review = dict(good, quality_status='review_required', publication_eligible=False)
+        for rows, target, action in (
+            ([good, unconverged], 'case-0002', 'increase_dmet_iterations'),
+            ([review], 'case-0001', 'show_case_guidance'),
+        ):
+            with self.subTest(action=action):
+                workflow = build_report_workflow({
+                    'study_id': 'quality-study', 'name': 'quality-study',
+                    'objective': 'verify result quality propagation',
+                    'system_type': 'model_hamiltonian', 'status': 'completed_with_issues',
+                    'comparison_table': rows,
+                })
+                self.assertEqual(workflow['stage'], 'recovery_review_required')
+                self.assertEqual(workflow['pending_case_ids'], [target])
+                self.assertEqual([item['id'] for item in workflow['allowed_actions']], [action, 'acknowledge'])
+                if action == 'increase_dmet_iterations':
+                    self.assertEqual(workflow['active_plan_kind'], 'static')
+                    self.assertEqual(workflow['current_case_ids'], [target])
+                    self.assertIn('must be rerun', workflow['message'])
 
     def test_active_space_gate_exposes_cross_case_contract_changes(self):
         report = {

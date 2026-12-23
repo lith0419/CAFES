@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from pyscf_agent.serialization import json_default
+from pyscf_agent.serialization import json_default, same_json
 
 import copy
-import hashlib
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -38,10 +37,14 @@ from .refinement import (
 from .path_diagnostics import deferred_scan_path_diagnostics
 from ..gates.presentation import build_report_workflow
 from ..gates.evaluators import active_space_approval_items
-from ..costing import CostApprovalRequired
-from ..executor import collect_study, run_study
-from ..normalization import normalize_system_type
-from ..schema import StudyPlan
+from ..costing import CostApprovalRequired, ensure_plan_cost_estimate
+from ..executor import _bind_stored_request, collect_study, run_study
+from ..study_state import case_index, read_json
+from ..study_store import StudyStore
+from pyscf_agent.backend.system_input import resolve_system_input
+from ..normalization import canonical_task_input, normalize_system_type
+from ..schema import StudyPlan, StudyReport, study_options
+from ..validation import StudyPlanValidationError
 from ..locking import study_lock
 
 
@@ -61,39 +64,30 @@ def _adaptive_study_id_for_resume(value: Optional[str]) -> Optional[str]:
 
 
 _ADAPTIVE_REQUEST_SCHEMA = 'pyscf-agent.adaptive-request.v1'
-_ADAPTIVE_REQUEST_FILENAME = 'adaptive-study-request.json'
 _ADAPTIVE_DECISION_LOG_SCHEMA = 'pyscf-agent.adaptive-decision-log.v1'
 _ADAPTIVE_STUDY_REPORT_SCHEMA = ADAPTIVE_STUDY_REPORT_SCHEMA
 
 
-def _adaptive_request_fingerprint(study_spec_payload: Dict[str, Any], adaptive_options: Dict[str, Any]) -> str:
-    """Fingerprint the computational request before reusing an adaptive run directory."""
-    canonical = json.dumps(
-        {
-            'study_spec': study_spec_payload,
-            'adaptive_options': adaptive_options,
-        },
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(',', ':'),
-        default=json_default, allow_nan=False,
-    )
-    return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
-
-
-def _adaptive_resume_matches_request(adaptive_work_dir: Path, fingerprint: str) -> bool:
-    manifest_path = adaptive_work_dir / _ADAPTIVE_REQUEST_FILENAME
-    if not manifest_path.is_file():
+def _adaptive_resume_matches_request(adaptive_work_dir: Path, study_spec: Dict[str, Any],
+                                     adaptive_options: Dict[str, Any]) -> bool:
+    """Compare the saved computational request before reusing a run directory."""
+    store = StudyStore(adaptive_work_dir)
+    if not store.request_path.is_file():
         return False
     try:
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+        manifest = store.load_request()
+    except ValueError:
         return False
-    return (
-        isinstance(manifest, dict)
-        and manifest.get('schema') == _ADAPTIVE_REQUEST_SCHEMA
-        and manifest.get('input_fingerprint') == fingerprint
+    if manifest.get('schema') != _ADAPTIVE_REQUEST_SCHEMA:
+        return False
+    # The normalized options already include embedded settings. Older
+    # manifests stored these only under adaptive_options.
+    saved_spec, current_spec = (
+        {key: value for key, value in (spec or {}).items() if key != 'adaptive'}
+        for spec in (manifest.get('study_spec'), study_spec)
     )
+    return (same_json(saved_spec, current_spec)
+            and same_json(manifest.get('adaptive_options'), adaptive_options))
 
 
 def _prepare_adaptive_work_dir(
@@ -105,12 +99,11 @@ def _prepare_adaptive_work_dir(
     *, persist: bool = True,
 ) -> tuple[str, Path]:
     root = resolve_work_dir(work_dir)
-    fingerprint = _adaptive_request_fingerprint(study_spec_payload, adaptive_options)
     requested_id = _adaptive_study_id_for_resume(resume_study_id)
     requested_new_id = _adaptive_study_id_for_resume(requested_study_id)
     if requested_id:
         candidate_dir = root / requested_id
-        if _adaptive_resume_matches_request(candidate_dir, fingerprint):
+        if _adaptive_resume_matches_request(candidate_dir, study_spec_payload, adaptive_options):
             adaptive_id = requested_id
             adaptive_work_dir = candidate_dir
         else:
@@ -129,40 +122,40 @@ def _prepare_adaptive_work_dir(
 
 
 def _write_adaptive_request(directory, study_spec_payload, adaptive_options):
-    _write_json(
-        directory / _ADAPTIVE_REQUEST_FILENAME,
+    StudyStore(directory).save_request(
         {
             'schema': _ADAPTIVE_REQUEST_SCHEMA,
-            'input_fingerprint': _adaptive_request_fingerprint(study_spec_payload, adaptive_options),
             'study_spec': study_spec_payload,
             'adaptive_options': adaptive_options,
         },
-        kind='adaptive-request-manifest',
-        description='Fingerprint used to validate safe adaptive-study resume requests',
+        description='Request compared before an adaptive study is resumed',
     )
 
 
 def save_adaptive_preparation(spec, options, prepared, *, work_dir=None):
     """Save the already validated input needed to start or resume by Study ID."""
     study_id, directory = _prepare_adaptive_work_dir(
-        work_dir, None, None, _as_study_spec_payload(spec), _normalize_options(options),
+        work_dir, None, None, _as_study_spec_payload(spec), _normalize_options(study_options(spec, options)),
     )
-    _write_json(directory / 'adaptive-initial-scan-plan.json', prepared['initial_scan_plan'],
+    _write_json(StudyStore(directory).preview_path, prepared['initial_scan_plan'],
                 kind='adaptive-initial-scan-plan')
     return study_id
 
 
 def save_adaptive_cost_approval(directory, spec, options):
     """Persist an approved initial request under its existing Study identity."""
-    directory = Path(directory)
-    saved = json.loads((directory / _ADAPTIVE_REQUEST_FILENAME).read_text(encoding='utf-8'))
+    store = StudyStore(Path(directory))
+    saved = store.load_request()
     before, after = copy.deepcopy(saved['study_spec']), copy.deepcopy(spec)
     for item in (before, after):
-        item.setdefault('resource_policy', {}).pop('approved', None)
+        policy = item.setdefault('resource_policy', {})
+        policy.pop('approved', None)
+        policy.pop('approval_scope', None)
     if before != after or saved['adaptive_options'] != options:
         raise ValueError('Initial cost approval cannot change the saved adaptive scientific request')
-    saved.update(study_spec=spec, input_fingerprint=_adaptive_request_fingerprint(spec, options))
-    _write_json(directory / _ADAPTIVE_REQUEST_FILENAME, saved, kind='adaptive-request-manifest')
+    saved.pop('input_fingerprint', None)
+    saved['study_spec'] = spec
+    store.save_request(saved)
 
 
 def _write_json(path: Path, payload: Any, *, kind: str, description: str = '') -> Dict[str, Any]:
@@ -201,17 +194,36 @@ def _case_report_by_id(report_payload: Dict[str, Any]) -> Dict[str, Dict[str, An
     }
 
 
-def _initial_scan_method(case_report: Dict[str, Any], row: Dict[str, Any]) -> Optional[str]:
+def _initial_scan_method(request: Dict[str, Any], row: Dict[str, Any]) -> Optional[str]:
     for value in (
-        row.get('solver') if isinstance(row, dict) else None,
-        row.get('method') if isinstance(row, dict) else None,
-        (case_report.get('request') or {}).get('solver') if isinstance(case_report, dict) and isinstance(case_report.get('request'), dict) else None,
-        (case_report.get('request') or {}).get('method') if isinstance(case_report, dict) and isinstance(case_report.get('request'), dict) else None,
+        row.get('solver'), row.get('method'),
+        request.get('solver', {}).get('name'), request.get('method', {}).get('name'),
     ):
         normalized = str(value or '').strip().lower()
         if normalized:
             return normalized
     return None
+
+
+def _blocked_model_scan(plan: StudyPlan, error: StudyPlanValidationError, directory: Path) -> StudyReport:
+    """Keep the initial-scan report for unsupported models without submitting a task."""
+    cases = []
+    rows = []
+    for index, case in enumerate(plan.cases):
+        reasons = [item.message for item in error.errors if item.path.startswith(f'cases[{index}].')]
+        if not reasons:
+            reasons = ['A different case failed validation before the initial scan could start.']
+        cases.append({**case.to_dict(), 'task_report': {
+            'execution_status': 'blocked', 'validation_errors': reasons,
+            'structured_results': {}, 'artifacts': [],
+        }})
+        rows.append({'case_id': case.case_id, 'label': case.label, 'status': 'blocked',
+                     'attempt_count': 0, 'publication_eligible': False})
+    return StudyReport(
+        study_id=plan.study_id, name=plan.name, objective=plan.objective, system_type=plan.system_type,
+        status='completed_with_issues', work_dir=str(directory / plan.study_id),
+        cases=cases, comparison_table=rows, summary=str(error),
+    )
 
 
 def _adaptive_initial_scan_artifacts(
@@ -221,7 +233,7 @@ def _adaptive_initial_scan_artifacts(
 ) -> List[Dict[str, Any]]:
     return [
         _write_json(
-            adaptive_work_dir / 'adaptive-initial-scan-plan.json',
+            StudyStore(adaptive_work_dir).preview_path,
             initial_scan_payload['initial_scan_plan'],
             kind='adaptive-initial-scan-plan',
             description='Initial diagnostic scan plan used before adaptive method selection',
@@ -453,12 +465,17 @@ def analyze_initial_scan_report(report_payload: Dict[str, Any], options: Optiona
             continue
         case_id = str(row.get('case_id') or '')
         case_report = case_reports.get(case_id, {})
-        request = case_report.get('request')
-        initial_atom = copy.deepcopy(request.get('atom')) if isinstance(request, dict) else None
+        request = canonical_task_input(case_report.get('request') or {})
         initial_scan_status = row.get('status')
         diagnostics = _diagnostics_from_case_report(case_report)
         system_type = _case_report_system_type(case_report)
-        initial_scan_method = _initial_scan_method(case_report, row)
+        geometry = {'initial_scan_atom': None}
+        if system_type == 'molecular':
+            system = resolve_system_input(request)
+            if system.atom:
+                geometry.update(initial_scan_atom=system.atom, initial_scan_unit=system.unit,
+                                initial_scan_spin=system.spin)
+        initial_scan_method = _initial_scan_method(request, row)
         active_space_contract = _active_space_contract_from_case_report(case_report)
         if initial_scan_status == 'unconverged':
             try:
@@ -487,7 +504,7 @@ def analyze_initial_scan_report(report_payload: Dict[str, Any], options: Optiona
                 'case_id': case_id,
                 'label': row.get('label') or case_id,
                 'variables': copy.deepcopy(case_report.get('variables') or {}),
-                'initial_scan_atom': initial_atom,
+                **geometry,
                 'initial_scan_status': initial_scan_status,
                 'initial_scan_method': initial_scan_method,
                 'initial_scan_run_dir': row.get('run_dir'),
@@ -565,7 +582,7 @@ def analyze_initial_scan_report(report_payload: Dict[str, Any], options: Optiona
             'case_id': case_id,
             'label': row.get('label') or case_id,
             'variables': copy.deepcopy(case_report.get('variables') or {}),
-            'initial_scan_atom': initial_atom,
+            **geometry,
             'initial_scan_status': row.get('status'),
             'initial_scan_method': initial_scan_method,
             'initial_scan_run_dir': row.get('run_dir'),
@@ -671,10 +688,8 @@ def _adaptive_pending_report(
         report['adaptive']['execution_pending_plan_kind'] = plan_kind
     report['adaptive']['workflow'] = build_report_workflow(report)
     _append_gate_artifacts(report, adaptive_work_dir, artifacts)
-    artifacts.append(_write_json(
-        adaptive_work_dir / 'adaptive-study-report.json',
+    artifacts.append(StudyStore(adaptive_work_dir).save_report(
         report,
-        kind='adaptive-study-report',
         description='Adaptive scan checkpoint awaiting the next Run or required approval',
     ))
     report['artifacts'] = artifacts
@@ -707,6 +722,28 @@ def collect_adaptive_study(spec: Any, *, study_id: str, options=None, work_dir=N
                                resource_profile=resource_profile, lifecycle=lifecycle, collect_only=True)
 
 
+def _initial_plan_for_execution(payload: Dict[str, Any], directory: Path) -> StudyPlan:
+    """Keep a prior preview's request spelling when rechecking its initial cost scope."""
+    plan = StudyPlan.from_dict(payload['initial_scan_plan'])
+    preview = StudyStore(directory).preview_path
+    if not preview.is_file():
+        return plan
+    saved = read_json(preview)
+    if saved.get('study_id') != plan.study_id or saved.get('system_type') != plan.system_type:
+        raise ValueError('Saved initial scan belongs to a different Study or system type')
+    prior = case_index(saved['cases'], 'Saved initial scan')
+    cases = [_bind_stored_request(case, prior.get(case.case_id)) for case in plan.cases]
+    if any(old is not new for old, new in zip(plan.cases, cases)):
+        # Recompute the budget against the submitted scope. Never import an
+        # approval or a stale cost estimate from the saved preview.
+        plan.cases = cases
+        plan.resource_policy = copy.deepcopy(payload['initial_scan_spec'].get('resource_policy') or {})
+        plan.cost_estimate = {}
+        payload['initial_scan_cost_estimate'] = ensure_plan_cost_estimate(plan)
+        payload['initial_scan_plan'] = plan.to_dict()
+    return plan
+
+
 def _run_adaptive_study(
     spec: Any,
     *,
@@ -720,7 +757,7 @@ def _run_adaptive_study(
     lifecycle: Optional[Dict[str, Any]] = None,
     collect_only: bool = False,
 ) -> Dict[str, Any]:
-    adaptive_options = _normalize_options(options)
+    adaptive_options = _normalize_options(study_options(spec, options))
     study_spec_payload = _as_study_spec_payload(spec)
     system_type = normalize_system_type(study_spec_payload.get('system_type'))
     if system_type not in ('model_hamiltonian', 'molecular'):
@@ -732,7 +769,7 @@ def _run_adaptive_study(
         if not adaptive_id:
             raise ValueError('An existing study_id is required for collection')
         adaptive_work_dir = resolve_work_dir(work_dir).resolve() / adaptive_id
-        if not _adaptive_resume_matches_request(adaptive_work_dir, _adaptive_request_fingerprint(study_spec_payload, adaptive_options)):
+        if not _adaptive_resume_matches_request(adaptive_work_dir, study_spec_payload, adaptive_options):
             raise ValueError('Collection request does not match the persisted adaptive study')
     else:
         adaptive_id, adaptive_work_dir = _prepare_adaptive_work_dir(
@@ -744,7 +781,7 @@ def _run_adaptive_study(
             persist=False,
         )
     with study_lock(adaptive_work_dir, wait_seconds=30.0 if collect_only else 0.0):
-        if not collect_only:
+        if not collect_only and adaptive_id != resume_study_id:
             _write_adaptive_request(adaptive_work_dir, study_spec_payload, adaptive_options)
         stage_runner = collect_study if collect_only else run_study
         adaptive_lifecycle = begin_study_execution(
@@ -753,18 +790,24 @@ def _run_adaptive_study(
             details={'source': 'adaptive_study_executor'},
         )
         initial_scan_payload = build_adaptive_initial_scan_plan(study_spec_payload, adaptive_options)
+        initial_scan_plan = _initial_plan_for_execution(initial_scan_payload, adaptive_work_dir)
         initial_scan_cost = initial_scan_payload.get('initial_scan_cost_estimate')
         if not collect_only and isinstance(initial_scan_cost, dict) and initial_scan_cost.get('approval_required') and not initial_scan_cost.get('approved'):
             raise CostApprovalRequired(initial_scan_cost)
-        initial_scan_plan = StudyPlan.from_dict(initial_scan_payload['initial_scan_plan'])
-        initial_scan_report = stage_runner(
-            initial_scan_plan,
-            work_dir=str(adaptive_work_dir / 'initial-scan'),
-            locale=locale,
-            task_executor=task_executor,
-            batch_independent=True,
-            resource_profile=resource_profile,
-        )
+        scan_directory = adaptive_work_dir / 'initial-scan'
+        try:
+            initial_scan_report = stage_runner(
+                initial_scan_plan,
+                work_dir=str(scan_directory),
+                locale=locale,
+                task_executor=task_executor,
+                batch_independent=True,
+                resource_profile=resource_profile,
+            )
+        except StudyPlanValidationError as exc:
+            if collect_only or any(item.code != 'invalid_case_model_spec' for item in exc.errors):
+                raise
+            initial_scan_report = _blocked_model_scan(initial_scan_plan, exc, scan_directory)
         initial_scan_report_payload = initial_scan_report.to_dict()
         initial_scan_decisions = analyze_initial_scan_report(initial_scan_report_payload, adaptive_options)
         initial_scan_issues = _initial_scan_issues_from_decisions(initial_scan_decisions)
@@ -826,10 +869,8 @@ def _run_adaptive_study(
             }
             report['adaptive']['workflow'] = build_report_workflow(report)
             _append_gate_artifacts(report, adaptive_work_dir, artifacts)
-            artifacts.append(_write_json(
-                adaptive_work_dir / 'adaptive-study-report.json',
+            artifacts.append(StudyStore(adaptive_work_dir).save_report(
                 report,
-                kind='adaptive-study-report',
                 description='Adaptive scan report stopped after a blocked initial scan',
             ))
             report['artifacts'] = artifacts
@@ -1054,10 +1095,8 @@ def _run_adaptive_study(
         }
         report['adaptive']['workflow'] = build_report_workflow(report)
         _append_gate_artifacts(report, adaptive_work_dir, artifacts)
-        artifacts.append(_write_json(
-            adaptive_work_dir / 'adaptive-study-report.json',
+        artifacts.append(StudyStore(adaptive_work_dir).save_report(
             report,
-            kind='adaptive-study-report',
             description='Full adaptive scan report',
         ))
         report['artifacts'] = artifacts

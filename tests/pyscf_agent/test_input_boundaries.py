@@ -36,17 +36,39 @@ class ScientificInputBoundaryTests(unittest.TestCase):
             {'unit': 'nm'}, {'unit': 'Bhor'}, {'unit': 5}, {'system': {'unit': 'pm'}},
             {'unit': 'Angstrom', 'system': {'unit': 'Bohr'}},
             {'unit': 'Bohr', 'system': {'unit': 'nm'}},
+            {'solver': 'CCSDT'}, {'solver': {'name': 'UnknownSolver'}},
+            {'active_space': {'target_solver': 'UnknownSolver'}},
+            {'active_space': {'target_method': 'CCSDT'}},
         ):
             with self.subTest(update=update):
                 result = self.service.validate_task_spec({**self.base, **update})
                 self.assertFalse(result['valid'])
                 self.assertTrue(result['errors'])
 
+        for name in ('CCSDT', 'fci'):
+            periodic = TaskSpec(task_type='periodic')
+            periodic.solver.name = name
+            result = self.service.validate_task_spec(periodic)
+            self.assertIn('unsupported_periodic_solver', [error['code'] for error in result['errors']])
+            self.assertEqual(result['task_spec']['solver']['name'], name)
+        result = self.service.validate_task_spec({'task_type': 'periodic', 'solver': {'options': {'nroots': 3}}})
+        self.assertIn('unsupported_periodic_solver', [error['code'] for error in result['errors']])
+
     def test_missing_defaults_and_lossless_aliases_remain_supported(self):
-        result = self.service.validate_task_spec({**self.base, 'charge': '0', 'symmetry': 'false', 'max_cycle': '50'})
+        result = self.service.validate_task_spec({
+            **self.base, 'charge': '0', 'symmetry': 'false', 'max_cycle': '50',
+            'method': 'Hartree-Fock', 'model_hamiltonian': {'spec': {}, 'input_file': None},
+        })
         self.assertTrue(result['valid'], result['errors'])
+        self.assertEqual(result['task_spec']['task_type'], 'molecular')
+        self.assertEqual(result['task_spec']['method']['name'], 'hf')
         self.assertEqual(result['task_spec']['runtime']['max_cycle'], 50)
         self.assertFalse(result['task_spec']['system']['symmetry'])
+        legacy = self.service.validate_task_spec({
+            **self.base, 'max_cycle': None, 'verbose': None, 'active_space': None, 'density_fit': None,
+        })
+        self.assertTrue(legacy['valid'], legacy['errors'])
+        self.assertEqual(legacy['task_spec']['runtime']['max_cycle'], 50)
         for expected, names in (('Angstrom', (None, 'angstrom', 'Å')), ('Bohr', ('bohr', 'AU', 'a.u.'))):
             for name in names:
                 with self.subTest(unit=name):
@@ -107,15 +129,18 @@ class ScientificInputBoundaryTests(unittest.TestCase):
         self.assertIn('md_profile_required', [error['code'] for error in result['errors']])
         self.assertEqual(result['task_spec']['system']['basis'], 'sto-3g')
 
-    def test_free_text_does_not_override_structured_method(self):
-        for text in ('Use MP2, not CASSCF.', 'Compare MP2 with FCI, keeping MP2.'):
-            result = _merge_structured_request(self.base, {'method': 'mp2'}, text)
-            self.assertEqual(result['method'], 'mp2')
-
-    def test_malformed_llm_parameters_remain_visible_to_validation(self):
-        request = _merge_structured_request(self.base, {'max_cycle': 'bad'}, 'Use 50 SCF cycles.')
-        self.assertEqual(request['max_cycle'], 'bad')
-        self.assertFalse(self.service.validate_task_spec(request)['valid'])
+    def test_structured_llm_fields_override_conflicting_text(self):
+        for text, fields in (
+            ('Use MP2, not CASSCF.', {'method': 'mp2'}),
+            ('Compare MP2 with FCI, keeping MP2.', {'method': 'mp2'}),
+            ('Use 50 SCF cycles.', {'max_cycle': 'bad'}),
+        ):
+            with self.subTest(text=text):
+                request = _merge_structured_request(self.base, fields, text)
+                for key, value in fields.items():
+                    self.assertEqual(request[key], value)
+                if 'max_cycle' in fields:
+                    self.assertFalse(self.service.validate_task_spec(request)['valid'])
 
 
 class PlannerBoundaryTests(unittest.TestCase):
@@ -130,15 +155,17 @@ class PlannerBoundaryTests(unittest.TestCase):
         return {'name': 'model-study', 'objective': 'Compare energies', 'system_type': 'model_hamiltonian',
                 'base_model_spec': hubbard_dimer_spec(), 'base_task': {'solver': solver}, 'observables': ['energy']}
 
-    def test_negated_solver_name_does_not_override_draft(self):
-        result = self.draft(self.model_spec('fci'), 'Use FCI, not DMET.')
-        self.assertEqual(result['study_spec']['base_task']['solver'], 'fci')
-        self.assertEqual(result['plan']['cases'][0]['request']['solver'], 'fci')
-
-    def test_impurity_solver_is_not_promoted_to_top_level(self):
-        solver = {'name': 'dmet', 'options': {'impurity_solver': 'block2_dmrg', 'execution_mode': 'finite_graph'}}
-        result = self.draft(self.model_spec(solver), 'Use DMET with block2_dmrg as the impurity solver.')
-        self.assertEqual(result['study_spec']['base_task']['solver'], solver)
+    def test_draft_keeps_top_level_solver_when_text_mentions_other_solvers(self):
+        dmet = {'name': 'dmet', 'options': {'impurity_solver': 'block2_dmrg', 'execution_mode': 'finite_graph'}}
+        for solver, goal in (
+            ('fci', 'Use FCI, not DMET.'),
+            (dmet, 'Use DMET with block2_dmrg as the impurity solver.'),
+        ):
+            with self.subTest(goal=goal):
+                result = self.draft(self.model_spec(solver), goal)
+                self.assertEqual(result['study_spec']['base_task']['solver'], solver)
+                if solver == 'fci':
+                    self.assertEqual(result['plan']['cases'][0]['request']['solver'], solver)
 
     def test_full_revision_preserves_global_and_local_changes(self):
         seed = {'name': 'bond-scan', 'objective': 'Scan bond lengths', 'system_type': 'molecular',

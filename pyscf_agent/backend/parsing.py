@@ -3,35 +3,20 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict, List
 
-from ..input_validation import integer_list, reject_unknown_fields
+from ..input_validation import reject_unknown_fields
 from ..lifecycle import ensure_lifecycle, transition_lifecycle
 
 from ..contracts import (
     DEFAULT_ANALYSIS,
-    DEFAULT_PERIODIC_BASIS_SET,
+    REQUEST_HINT_KEYS,
     SUPPORTED_ANALYSIS,
     SUPPORTED_JOBS,
     SUPPORTED_METHODS,
     SUPPORTED_MODEL_SOLVERS,
     SUPPORTED_TASK_TYPES,
     TaskSpec,
-    _coerce_band_path_special_points,
-    _coerce_bool,
-    _coerce_float,
-    _coerce_int,
-    _coerce_nelecas,
-    _coerce_orbital_indices,
-    _coerce_optional_float,
-    _coerce_optional_int,
-    _coerce_positive_int_tuple,
-    _coerce_float_window,
-    _coerce_float_tuple,
-    _coerce_optional_positive_int_tuple,
-    _normalize_optional_bool,
-    _normalize_outputs_value,
     task_spec_from_dict,
     task_spec_to_dict,
-    normalize_orbital_processing,
 )
 from .model_hamiltonian.solver import (
     load_model_spec_from_file,
@@ -39,24 +24,24 @@ from .model_hamiltonian.solver import (
     normalize_model_spec,
     validate_model_hamiltonian_spec,
 )
-from .periodic.solver import validate_periodic_task
+from .periodic.solver import periodic_solver_error, validate_periodic_settings
 from .state import (
     _append_errors_to_state,
     _append_validation_issue,
     append_log,
     append_message,
 )
-from ..registry.platform import task_input_aliases, task_input_fields
+from ..registry.platform import default_registry, periodic_solver_capability, task_input_fields
+from ..task_input import canonical_task_input, inferred_task_type
 from .request_parser import (
     _extract_basis_from_text as _extract_basis_from_text,
     _extract_first_match as _extract_first_match,
     _extract_json_object as _extract_json_object,
     _extract_key_value_block as _extract_key_value_block,
     _extract_xc_from_text as _extract_xc_from_text,
-    _normalize_method_name,
     parse_user_request,
 )
-from .system_input import resolve_system_input, validate_atom_format
+from .system_input import resolve_geometry, validate_atom_format
 from .validation import (
     MOLECULAR_MD_PROFILES,
     _validate_basis_format,
@@ -91,446 +76,38 @@ def intent_parser(state: Dict[str, Any]) -> Dict[str, Any]:
     return state
 
 
-# Alias groups and accepted fields are owned by the Registry input contract.
-_DENSITY_ENABLED_ALIASES = task_input_aliases('density_fitting.enabled')
-_DENSITY_AUXBASIS_ALIASES = task_input_aliases('density_fitting.auxbasis')
-
-
-def task_spec_from_partial(raw_spec: Dict[str, Any]) -> TaskSpec:
+def task_spec_from_partial(raw_spec: Dict[str, Any], *, applied_defaults=None) -> TaskSpec:
+    """Resolve shared input aliases, then apply TaskSpec validation and defaults."""
     if not isinstance(raw_spec, dict):
         raise ValueError('task_spec must be an object')
     reject_unknown_fields(raw_spec, task_input_fields(), 'task_spec')
-    explicit_task_type = 'task_type' in raw_spec
-    nested_keys = (
-        'method',
-        'job',
-        'analysis',
-        'runtime',
-        'molecular_dynamics',
-        'initial_state',
-        'model_hamiltonian',
-        'periodic',
-        'solver',
-        'orbital_processing',
-        'density_fitting',
-        'embedding',
-        'active_space',
-        'post_cas',
-        'workflow',
-        'quality_gates',
-    )
-    for key in nested_keys:
-        if key in raw_spec and not isinstance(raw_spec[key], dict) and key not in ('method', 'job', 'solver', 'orbital_processing', 'active_space', 'density_fitting'):
-            raise ValueError('task_spec.{0} must be an object'.format(key))
-    if any(isinstance(raw_spec.get(key), dict) for key in nested_keys):
-        task_spec = task_spec_from_dict({
-            key: raw_spec[key] for key in nested_keys if isinstance(raw_spec.get(key), dict)
-        }, strict=True)
-    else:
-        task_spec = TaskSpec()
+    inputs = canonical_task_input(raw_spec, check_conflicts=True)
+    # Request metadata is accepted by the intent parser but is not part of TaskSpec.
+    for key in ('schema', 'request_summary', *REQUEST_HINT_KEYS):
+        inputs.pop(key, None)
 
-    if 'task_type' in raw_spec:
-        task_spec.task_type = str(raw_spec['task_type']).strip() or task_spec.task_type
-    elif isinstance(raw_spec.get('periodic'), dict):
-        task_spec.task_type = 'periodic'
-
-    task_spec.system = resolve_system_input(raw_spec)
-
-    if 'method' in raw_spec:
-        method_payload = raw_spec['method']
-        if not isinstance(method_payload, dict):
-            task_spec.method.name = _normalize_method_name(method_payload)
-    if 'xc' in raw_spec:
-        xc_value = raw_spec['xc']
-        task_spec.method.xc = str(xc_value).strip() if xc_value is not None and str(xc_value).strip() else None
-    if 'restricted' in raw_spec:
-        task_spec.method.restricted = _normalize_optional_bool(raw_spec['restricted'])
-    if 'job' in raw_spec:
-        job_payload = raw_spec['job']
-        if not isinstance(job_payload, dict):
-            task_spec.job.name = job_payload
-    if 'outputs' in raw_spec:
-        task_spec.analysis.outputs = _normalize_outputs_value(raw_spec['outputs'])
-
-    if 'max_cycle' in raw_spec:
-        task_spec.runtime.max_cycle = _coerce_int(raw_spec['max_cycle'], task_spec.runtime.max_cycle)
-    if 'conv_tol' in raw_spec:
-        task_spec.runtime.conv_tol = _coerce_optional_float(raw_spec['conv_tol'])
-    if 'conv_tol_grad' in raw_spec:
-        task_spec.runtime.conv_tol_grad = _coerce_optional_float(raw_spec['conv_tol_grad'])
-    if 'grid_level' in raw_spec:
-        task_spec.runtime.grid_level = _coerce_optional_int(raw_spec['grid_level'])
-    if 'diis_space' in raw_spec:
-        task_spec.runtime.diis_space = _coerce_optional_int(raw_spec['diis_space'])
-    if 'verbose' in raw_spec:
-        task_spec.runtime.verbose = _coerce_int(raw_spec['verbose'], task_spec.runtime.verbose)
-    if 'scf_algorithm' in raw_spec:
-        task_spec.runtime.scf_algorithm = str(
-            raw_spec['scf_algorithm'] or 'standard'
-        ).strip().lower().replace('-', '_')
-
-    molecular_dynamics_payload = raw_spec.get('molecular_dynamics')
-    if isinstance(molecular_dynamics_payload, dict):
-        molecular_dynamics = task_spec.molecular_dynamics
-        if molecular_dynamics_payload.get('ensemble') is not None:
-            molecular_dynamics.ensemble = str(
-                molecular_dynamics_payload.get('ensemble') or 'nve'
-            ).strip().lower()
-        for field_name in ('temperature_kelvin', 'time_step_au'):
-            if molecular_dynamics_payload.get(field_name) is not None:
-                setattr(
-                    molecular_dynamics,
-                    field_name,
-                    _coerce_float(
-                        molecular_dynamics_payload[field_name],
-                        getattr(molecular_dynamics, field_name),
-                    ),
-                )
-        for field_name in ('steps', 'sample_stride', 'sample_offset', 'velocity_seed'):
-            if molecular_dynamics_payload.get(field_name) is not None:
-                setattr(
-                    molecular_dynamics,
-                    field_name,
-                    _coerce_int(
-                        molecular_dynamics_payload[field_name],
-                        getattr(molecular_dynamics, field_name),
-                    ),
-                )
-        if molecular_dynamics_payload.get('ao_convention') is not None:
-            molecular_dynamics.ao_convention = str(
-                molecular_dynamics_payload.get('ao_convention') or 'qh9'
-            ).strip().lower()
-        for field_name in ('store_velocities', 'store_fock', 'store_overlap'):
-            if field_name in molecular_dynamics_payload:
-                setattr(
-                    molecular_dynamics,
-                    field_name,
-                    _coerce_bool(
-                        molecular_dynamics_payload[field_name],
-                        getattr(molecular_dynamics, field_name),
-                    ),
-                )
-
-    if 'initial_state' in raw_spec:
-        initial_state_payload = raw_spec['initial_state']
-        if isinstance(initial_state_payload, dict):
-            mode = initial_state_payload.get('mode')
-            if mode is not None:
-                task_spec.initial_state.mode = str(mode or 'none').strip().lower()
-            source_case_id = initial_state_payload.get('source_case_id')
-            task_spec.initial_state.source_case_id = (
-                str(source_case_id).strip()
-                if source_case_id is not None and str(source_case_id).strip()
-                else None
-            )
-            source_artifact = initial_state_payload.get('source_artifact')
-            task_spec.initial_state.source_artifact = (
-                copy.deepcopy(source_artifact)
-                if isinstance(source_artifact, dict)
-                else {}
-            )
-
-    if 'solver' in raw_spec:
-        if isinstance(raw_spec['solver'], dict):
-            if raw_spec['solver'].get('name'):
-                task_spec.solver.name = normalize_solver_name(raw_spec['solver']['name'])
-            if isinstance(raw_spec['solver'].get('options'), dict):
-                task_spec.solver.options = copy.deepcopy(raw_spec['solver']['options'])
-        elif isinstance(raw_spec['solver'], str):
-            task_spec.solver.name = normalize_solver_name(raw_spec['solver'])
-
-    if 'orbital_processing' in raw_spec:
-        orbital_payload = raw_spec['orbital_processing']
-        if isinstance(orbital_payload, dict):
-            task_spec.orbital_processing.enabled = _coerce_bool(orbital_payload.get('enabled'), task_spec.orbital_processing.enabled)
-            if orbital_payload.get('localization_method') is not None:
-                task_spec.orbital_processing.localization_method = str(orbital_payload.get('localization_method') or 'none').strip().lower()
-            if orbital_payload.get('localization_scope') is not None:
-                task_spec.orbital_processing.localization_scope = str(orbital_payload.get('localization_scope') or 'analysis').strip().lower()
-            if 'localization_occupation_thresholds' in orbital_payload:
-                task_spec.orbital_processing.localization_occupation_thresholds = normalize_orbital_processing({
-                    **vars(task_spec.orbital_processing),
-                    'localization_occupation_thresholds': orbital_payload['localization_occupation_thresholds'],
-                })['localization_occupation_thresholds']
-            task_spec.orbital_processing.use_natural_orbitals = _coerce_bool(
-                orbital_payload.get('use_natural_orbitals'),
-                task_spec.orbital_processing.use_natural_orbitals,
-            )
-            if orbital_payload.get('orbital_ordering') is not None:
-                task_spec.orbital_processing.orbital_ordering = str(orbital_payload.get('orbital_ordering') or 'canonical').strip().lower()
-            if isinstance(orbital_payload.get('orbital_order'), (list, tuple)):
-                task_spec.orbital_processing.orbital_order = integer_list(orbital_payload['orbital_order'], 'orbital_processing.orbital_order')
-            if 'frozen_orbital_indices' in orbital_payload:
-                task_spec.orbital_processing.frozen_orbital_indices = normalize_orbital_processing({
-                    **vars(task_spec.orbital_processing),
-                    'frozen_orbital_indices': orbital_payload['frozen_orbital_indices'],
-                })['frozen_orbital_indices']
-            if 'continuation_policy' in orbital_payload:
-                task_spec.orbital_processing.continuation_policy = normalize_orbital_processing({
-                    **vars(task_spec.orbital_processing),
-                    'continuation_policy': orbital_payload['continuation_policy'],
-                })['continuation_policy']
-        else:
-            task_spec.orbital_processing.enabled = _coerce_bool(orbital_payload, task_spec.orbital_processing.enabled)
-    if 'localization_method' in raw_spec:
-        task_spec.orbital_processing.localization_method = str(raw_spec['localization_method'] or 'none').strip().lower()
-        task_spec.orbital_processing.enabled = task_spec.orbital_processing.localization_method not in ('', 'none')
-    if 'use_natural_orbitals' in raw_spec:
-        task_spec.orbital_processing.use_natural_orbitals = _coerce_bool(raw_spec['use_natural_orbitals'], task_spec.orbital_processing.use_natural_orbitals)
-
-    if 'density_fitting' in raw_spec:
-        density_payload = raw_spec['density_fitting']
-        if isinstance(density_payload, dict):
-            task_spec.density_fitting.enabled = _coerce_bool(density_payload.get('enabled'), task_spec.density_fitting.enabled)
-            if density_payload.get('auxbasis') is not None:
-                auxbasis = str(density_payload.get('auxbasis') or '').strip()
-                task_spec.density_fitting.auxbasis = auxbasis or None
-            if density_payload.get('apply_to') is not None:
-                task_spec.density_fitting.apply_to = str(density_payload.get('apply_to') or 'scf').strip().lower()
-        else:
-            task_spec.density_fitting.enabled = _coerce_bool(density_payload, task_spec.density_fitting.enabled)
-    for density_alias in _DENSITY_ENABLED_ALIASES:
-        if density_alias in raw_spec:
-            task_spec.density_fitting.enabled = _coerce_bool(raw_spec[density_alias], task_spec.density_fitting.enabled)
-    for auxbasis_key in _DENSITY_AUXBASIS_ALIASES:
-        if auxbasis_key in raw_spec:
-            auxbasis = str(raw_spec[auxbasis_key] or '').strip()
-            task_spec.density_fitting.auxbasis = auxbasis or None
-            task_spec.density_fitting.enabled = True
-
-    if 'active_space' in raw_spec:
-        active_payload = raw_spec['active_space']
-        if isinstance(active_payload, dict):
-            task_spec.active_space.enabled = _coerce_bool(active_payload.get('enabled'), task_spec.active_space.enabled)
-            if active_payload.get('selection_method') is not None:
-                task_spec.active_space.selection_method = str(active_payload.get('selection_method') or 'manual').strip().lower()
-            if active_payload.get('ncas') is not None:
-                task_spec.active_space.ncas = _coerce_optional_int(active_payload.get('ncas'))
-            if active_payload.get('nelecas') is not None:
-                task_spec.active_space.nelecas = _coerce_nelecas(active_payload.get('nelecas'))
-            if active_payload.get('orbital_indices') is not None:
-                task_spec.active_space.orbital_indices = _coerce_orbital_indices(active_payload.get('orbital_indices'))
-            if active_payload.get('occupation_window') is not None:
-                task_spec.active_space.occupation_window = _coerce_float_window(active_payload.get('occupation_window'), task_spec.active_space.occupation_window)
-            if active_payload.get('energy_window') is not None:
-                task_spec.active_space.energy_window = _coerce_optional_float(active_payload.get('energy_window'))
-            if active_payload.get('avas_targets') is not None:
-                raw_targets = active_payload.get('avas_targets')
-                if isinstance(raw_targets, str):
-                    raw_targets = [item.strip() for item in raw_targets.split(',') if item.strip()]
-                task_spec.active_space.avas_targets = [str(item).strip() for item in raw_targets] if isinstance(raw_targets, (list, tuple)) else []
-            if active_payload.get('avas_threshold') is not None:
-                threshold = _coerce_optional_float(active_payload.get('avas_threshold'))
-                if threshold is not None:
-                    task_spec.active_space.avas_threshold = threshold
-            if active_payload.get('avas_minimal_basis') is not None:
-                task_spec.active_space.avas_minimal_basis = str(active_payload.get('avas_minimal_basis') or 'minao').strip() or 'minao'
-            if active_payload.get('avas_with_iao') is not None:
-                task_spec.active_space.avas_with_iao = _coerce_bool(active_payload.get('avas_with_iao'), False)
-            if active_payload.get('avas_openshell_option') is not None:
-                task_spec.active_space.avas_openshell_option = _coerce_int(active_payload.get('avas_openshell_option'), 2)
-            if active_payload.get('avas_ncore') is not None:
-                task_spec.active_space.avas_ncore = _coerce_int(active_payload.get('avas_ncore'), 0)
-            if active_payload.get('initial_mo_coeff') is not None:
-                task_spec.active_space.initial_mo_coeff = copy.deepcopy(active_payload.get('initial_mo_coeff'))
-            if active_payload.get('target_method') is not None:
-                task_spec.active_space.target_method = _normalize_method_name(active_payload.get('target_method'))
-            if active_payload.get('target_solver') is not None:
-                task_spec.active_space.target_solver = normalize_solver_name(active_payload.get('target_solver'))
-            if isinstance(active_payload.get('target_solver_options'), dict):
-                task_spec.active_space.target_solver_options = copy.deepcopy(
-                    active_payload.get('target_solver_options')
-                )
-            task_spec.active_space.approved = _coerce_bool(active_payload.get('approved'), task_spec.active_space.approved)
-        else:
-            task_spec.active_space.enabled = _coerce_bool(active_payload, task_spec.active_space.enabled)
-    if 'active_space_method' in raw_spec:
-        task_spec.active_space.selection_method = str(raw_spec['active_space_method'] or 'manual').strip().lower()
-        task_spec.active_space.enabled = True
-    if 'selection_method' in raw_spec:
-        task_spec.active_space.selection_method = str(raw_spec['selection_method'] or 'manual').strip().lower()
-        task_spec.active_space.enabled = True
-    if 'ncas' in raw_spec:
-        task_spec.active_space.ncas = _coerce_optional_int(raw_spec['ncas'])
-        task_spec.active_space.enabled = True
-    if 'nelecas' in raw_spec:
-        task_spec.active_space.nelecas = _coerce_nelecas(raw_spec['nelecas'])
-        task_spec.active_space.enabled = True
-    if 'active_orbitals' in raw_spec:
-        task_spec.active_space.orbital_indices = _coerce_orbital_indices(raw_spec['active_orbitals'])
-        task_spec.active_space.enabled = True
-    if 'orbital_indices' in raw_spec:
-        task_spec.active_space.orbital_indices = _coerce_orbital_indices(raw_spec['orbital_indices'])
-        task_spec.active_space.enabled = True
-    if 'occupation_window' in raw_spec:
-        task_spec.active_space.occupation_window = _coerce_float_window(raw_spec['occupation_window'], task_spec.active_space.occupation_window)
-        task_spec.active_space.enabled = True
-    if 'energy_window' in raw_spec:
-        task_spec.active_space.energy_window = _coerce_optional_float(raw_spec['energy_window'])
-        task_spec.active_space.enabled = True
-    if 'avas_targets' in raw_spec:
-        raw_targets = raw_spec['avas_targets']
-        if isinstance(raw_targets, str):
-            raw_targets = [item.strip() for item in raw_targets.split(',') if item.strip()]
-        task_spec.active_space.avas_targets = [str(item).strip() for item in raw_targets] if isinstance(raw_targets, (list, tuple)) else []
-        task_spec.active_space.enabled = True
-    if 'avas_threshold' in raw_spec:
-        threshold = _coerce_optional_float(raw_spec['avas_threshold'])
-        if threshold is not None:
-            task_spec.active_space.avas_threshold = threshold
-        task_spec.active_space.enabled = True
-    if 'avas_minimal_basis' in raw_spec:
-        task_spec.active_space.avas_minimal_basis = str(raw_spec['avas_minimal_basis'] or 'minao').strip() or 'minao'
-        task_spec.active_space.enabled = True
-    if 'active_space_approved' in raw_spec:
-        task_spec.active_space.approved = _coerce_bool(raw_spec['active_space_approved'], task_spec.active_space.approved)
-
-    if 'post_cas' in raw_spec:
-        post_cas_payload = raw_spec['post_cas']
-        if isinstance(post_cas_payload, dict):
-            sc_nevpt2_payload = post_cas_payload.get('sc_nevpt2')
-            if isinstance(sc_nevpt2_payload, dict):
-                task_spec.post_cas.sc_nevpt2.enabled = _coerce_bool(
-                    sc_nevpt2_payload.get('enabled'),
-                    task_spec.post_cas.sc_nevpt2.enabled,
-                )
-                if sc_nevpt2_payload.get('root') is not None:
-                    task_spec.post_cas.sc_nevpt2.root = _coerce_int(sc_nevpt2_payload.get('root'), task_spec.post_cas.sc_nevpt2.root)
-                if sc_nevpt2_payload.get('density_fit') is not None:
-                    task_spec.post_cas.sc_nevpt2.density_fit = _coerce_bool(
-                        sc_nevpt2_payload.get('density_fit'),
-                        task_spec.post_cas.sc_nevpt2.density_fit,
-                    )
-            elif sc_nevpt2_payload is not None:
-                task_spec.post_cas.sc_nevpt2.enabled = _coerce_bool(sc_nevpt2_payload, task_spec.post_cas.sc_nevpt2.enabled)
-    if 'sc_nevpt2' in raw_spec:
-        task_spec.post_cas.sc_nevpt2.enabled = _coerce_bool(raw_spec['sc_nevpt2'], task_spec.post_cas.sc_nevpt2.enabled)
-    if 'sc_nevpt2_root' in raw_spec:
-        task_spec.post_cas.sc_nevpt2.root = _coerce_int(raw_spec['sc_nevpt2_root'], task_spec.post_cas.sc_nevpt2.root)
-    if 'sc_nevpt2_density_fit' in raw_spec:
-        task_spec.post_cas.sc_nevpt2.density_fit = _coerce_bool(raw_spec['sc_nevpt2_density_fit'], task_spec.post_cas.sc_nevpt2.density_fit)
-
-    if 'model_hamiltonian' in raw_spec:
-        model_payload = raw_spec['model_hamiltonian']
-        if isinstance(model_payload, dict):
-            wrapped_spec = model_payload.get('spec')
-            input_file = model_payload.get('input_file')
-            is_wrapped_contract = 'spec' in model_payload or 'input_file' in model_payload
-            has_wrapped_input = bool(input_file) or (
-                isinstance(wrapped_spec, dict) and bool(wrapped_spec)
-            )
-            if is_wrapped_contract and has_wrapped_input:
-                task_spec.model_hamiltonian.spec = copy.deepcopy(wrapped_spec or {})
-                if input_file:
-                    task_spec.model_hamiltonian.input_file = str(input_file)
-            elif not is_wrapped_contract and model_payload:
-                task_spec.model_hamiltonian.spec = copy.deepcopy(model_payload)
-                has_wrapped_input = True
-            if has_wrapped_input and not explicit_task_type:
-                task_spec.task_type = 'model_hamiltonian'
-    if 'model_hamiltonian_input_file' in raw_spec:
-        task_spec.model_hamiltonian.input_file = str(raw_spec['model_hamiltonian_input_file']).strip()
-        if not explicit_task_type:
-            task_spec.task_type = 'model_hamiltonian'
-
-    if 'periodic_structure_format' in raw_spec:
-        task_spec.periodic.structure_format = str(raw_spec['periodic_structure_format'] or 'poscar').strip().lower()
-        if not explicit_task_type:
-            task_spec.task_type = 'periodic'
-    if 'periodic_structure_text' in raw_spec:
-        task_spec.periodic.structure_text = str(raw_spec['periodic_structure_text'] or '')
-        if not explicit_task_type:
-            task_spec.task_type = 'periodic'
-    if 'periodic_basis' in raw_spec:
-        task_spec.periodic.basis = str(raw_spec['periodic_basis'] or DEFAULT_PERIODIC_BASIS_SET).strip().lower()
-        if not explicit_task_type:
-            task_spec.task_type = 'periodic'
-    if 'periodic_pseudo' in raw_spec:
-        task_spec.periodic.pseudo = str(raw_spec['periodic_pseudo'] or 'gth-pbe').strip().lower()
-        if not explicit_task_type:
-            task_spec.task_type = 'periodic'
-    if 'kmesh' in raw_spec:
-        task_spec.periodic.kmesh = _coerce_positive_int_tuple(raw_spec['kmesh'], (0, 0, 0))
-    if 'kpoint_scheme' in raw_spec:
-        task_spec.periodic.kpoint_scheme = str(raw_spec['kpoint_scheme'] or 'gamma_centered').strip().lower()
-    if 'kpoint_shift' in raw_spec:
-        task_spec.periodic.kpoint_shift = _coerce_float_tuple(
-            raw_spec['kpoint_shift'],
-            (1.0, 1.0, 1.0),
-        )
-    if 'dimension' in raw_spec:
-        task_spec.periodic.dimension = _coerce_int(raw_spec['dimension'], task_spec.periodic.dimension)
-    if 'periodic_precision' in raw_spec:
-        precision = _coerce_optional_float(raw_spec['periodic_precision'])
-        task_spec.periodic.precision = precision if precision is not None else -1.0
-    if 'periodic_ke_cutoff' in raw_spec:
-        raw_ke_cutoff = raw_spec['periodic_ke_cutoff']
-        task_spec.periodic.ke_cutoff = _coerce_optional_float(raw_ke_cutoff)
-        if raw_ke_cutoff not in (None, '') and task_spec.periodic.ke_cutoff is None:
-            task_spec.periodic.ke_cutoff = -1.0
-    if 'periodic_fft_mesh' in raw_spec:
-        task_spec.periodic.fft_mesh = _coerce_optional_positive_int_tuple(raw_spec['periodic_fft_mesh'])
-    if 'periodic_density_fitting_method' in raw_spec:
-        task_spec.periodic.density_fitting_method = str(
-            raw_spec['periodic_density_fitting_method'] or 'fft'
-        ).strip().lower()
-    if 'periodic_density_fitting_auxbasis' in raw_spec:
-        auxbasis = raw_spec['periodic_density_fitting_auxbasis']
-        task_spec.periodic.density_fitting_auxbasis = (
-            str(auxbasis).strip() if auxbasis is not None and str(auxbasis).strip() else None
-        )
-    if 'periodic_exxdiv' in raw_spec:
-        task_spec.periodic.exxdiv = str(raw_spec['periodic_exxdiv'] or 'ewald').strip().lower()
-    if 'periodic_smearing_method' in raw_spec:
-        task_spec.periodic.smearing_method = str(
-            raw_spec['periodic_smearing_method'] or 'none'
-        ).strip().lower()
-    if 'periodic_smearing_sigma' in raw_spec:
-        task_spec.periodic.smearing_sigma = _coerce_optional_float(raw_spec['periodic_smearing_sigma'])
-    if 'periodic_smearing_fix_spin' in raw_spec:
-        task_spec.periodic.smearing_fix_spin = _coerce_bool(
-            raw_spec['periodic_smearing_fix_spin'],
-            task_spec.periodic.smearing_fix_spin,
-        )
-    if 'periodic_band_path_mode' in raw_spec:
-        task_spec.periodic.band_path_mode = str(
-            raw_spec['periodic_band_path_mode'] or 'auto'
-        ).strip().lower()
-    if 'periodic_band_path' in raw_spec:
-        raw_band_path = raw_spec['periodic_band_path']
-        task_spec.periodic.band_path = (
-            str(raw_band_path).strip()
-            if raw_band_path is not None and str(raw_band_path).strip()
-            else None
-        )
-    if 'periodic_band_path_special_points' in raw_spec:
-        task_spec.periodic.band_path_special_points = _coerce_band_path_special_points(
-            raw_spec['periodic_band_path_special_points']
-        )
-    if 'periodic_band_path_npoints' in raw_spec:
-        task_spec.periodic.band_path_npoints = _coerce_int(
-            raw_spec['periodic_band_path_npoints'],
-            0,
-        )
-    if 'periodic_band_path_reference_distance' in raw_spec:
-        reference_distance = _coerce_optional_float(raw_spec['periodic_band_path_reference_distance'])
-        task_spec.periodic.band_path_reference_distance = (
-            reference_distance if reference_distance is not None else -1.0
-        )
-    if 'periodic_band_path_symprec' in raw_spec:
-        symprec = _coerce_optional_float(raw_spec['periodic_band_path_symprec'])
-        task_spec.periodic.band_path_symprec = symprec if symprec is not None else -1.0
-
-    explicit_outputs = 'outputs' in raw_spec or (
-        isinstance(raw_spec.get('analysis'), dict) and 'outputs' in raw_spec['analysis']
-    )
-    if not explicit_outputs:
+    inputs['task_type'] = inferred_task_type(raw_spec, inputs)
+    for section in ('method', 'solver'):
+        entry = inputs.get(section)
+        if isinstance(entry, dict) and 'name' in entry:
+            if entry['name'] is not None and not isinstance(entry['name'], str):
+                raise ValueError(f'task_spec.{section}.name must be a string')
+            if not (entry['name'] or '').strip():
+                entry.pop('name')
+    task_spec = task_spec_from_dict(inputs, strict=True)
+    if (applied_defaults is not None and task_spec.task_type == 'periodic'
+            and not (inputs.get('periodic') or {}).get('density_fitting_method')):
+        solver = periodic_solver_capability(task_spec.solver.name)
+        if solver and solver.metadata.get('required_density_fitting_method'):
+            applied_defaults.append({
+                'field': 'periodic.density_fitting_method', 'value': task_spec.periodic.density_fitting_method,
+                'reason': f'required_by_periodic_{solver.id}',
+            })
+    task_spec.system.atom, task_spec.system.unit = resolve_geometry(inputs)
+    if task_spec.model_hamiltonian.input_file:
+        task_spec.model_hamiltonian.input_file = task_spec.model_hamiltonian.input_file.strip()
+    if 'outputs' not in inputs.get('analysis', {}):
         task_spec.analysis.outputs = _default_outputs(task_spec.task_type)
-
-    task_spec.method.name = _normalize_method_name(task_spec.method.name)
-    task_spec.solver.name = normalize_solver_name(task_spec.solver.name)
-    if task_spec.task_type == 'model_hamiltonian' and 'solver' not in raw_spec and task_spec.method.name in SUPPORTED_MODEL_SOLVERS:
-        task_spec.solver.name = task_spec.method.name
 
     return task_spec
 
@@ -546,16 +123,9 @@ def _default_outputs(task_type: str) -> List[str]:
 def spec_builder(state: Dict[str, Any]) -> Dict[str, Any]:
     state = copy.deepcopy(state)
     raw_spec = state.get('task_spec') or {}
-    explicit_model_solver = 'solver' in raw_spec or (
-        'method' in raw_spec
-        and _normalize_method_name(
-            raw_spec.get('method', {}).get('name')
-            if isinstance(raw_spec.get('method'), dict)
-            else raw_spec.get('method')
-        ) in SUPPORTED_MODEL_SOLVERS
-    )
     try:
-        task_spec = task_spec_from_partial(raw_spec)
+        state['applied_defaults'] = []
+        task_spec = task_spec_from_partial(raw_spec, applied_defaults=state['applied_defaults'])
     except (TypeError, ValueError) as exc:
         error = {'stage': 'validation', 'code': 'invalid_task_input', 'message': str(exc)}
         state.setdefault('errors', []).append(error)
@@ -576,19 +146,17 @@ def spec_builder(state: Dict[str, Any]) -> Dict[str, Any]:
             task_spec.model_hamiltonian.spec = {
                 '_load_error': str(exc),
             }
-    if (
-        task_spec.task_type == 'model_hamiltonian'
-        and not explicit_model_solver
-        and isinstance(task_spec.model_hamiltonian.spec, dict)
-        and task_spec.model_hamiltonian.spec.get('solver')
-    ):
-        task_spec.solver.name = normalize_solver_name(task_spec.model_hamiltonian.spec['solver'])
+        # A file takes precedence over stale inline metadata. An options-only
+        # solver does not override the name in the selected file.
+        if not task_spec.solver.name:
+            task_spec.solver.name = normalize_solver_name(task_spec.model_hamiltonian.spec.get('solver'))
     if (
         task_spec.task_type == 'model_hamiltonian'
         and isinstance(task_spec.model_hamiltonian.spec, dict)
         and '_load_error' not in task_spec.model_hamiltonian.spec
     ):
-        task_spec.model_hamiltonian.spec['solver'] = normalize_solver_name(task_spec.solver.name)
+        task_spec.solver.name = normalize_solver_name(task_spec.solver.name)
+        task_spec.model_hamiltonian.spec['solver'] = task_spec.solver.name
     state['task_spec'] = task_spec_to_dict(task_spec)
     append_log(state, 'info', 'workflow.spec_built', {
         'task_type': task_spec.task_type,
@@ -645,7 +213,7 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
     errors: List[Dict[str, Any]] = []
     validation_errors: List[str] = []
     questions: List[str] = []
-    applied_defaults: List[Dict[str, Any]] = []
+    applied_defaults = list(state.get('applied_defaults') or [])
 
     for embedding_error in _validate_embedding_spec(task_spec):
         errors.append(embedding_error)
@@ -669,6 +237,23 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
 
     if task_spec.task_type == 'model_hamiltonian':
         task_spec.solver.name = normalize_solver_name(task_spec.solver.name)
+        if (
+            task_spec.method.name not in ('hf', task_spec.solver.name)
+            and task_spec.method.name not in SUPPORTED_MODEL_SOLVERS
+        ):
+            _append_validation_issue(
+                errors, validation_errors, questions, 'unsupported_method',
+                f'Unsupported Model Hamiltonian method: {task_spec.method.name}. '
+                f'Supported solvers: {", ".join(SUPPORTED_MODEL_SOLVERS)}.',
+                details={'method': task_spec.method.name},
+            )
+        elif task_spec.method.name not in ('hf', task_spec.solver.name) and task_spec.solver.name in SUPPORTED_MODEL_SOLVERS:
+            _append_validation_issue(
+                errors, validation_errors, questions, 'conflicting_model_solver',
+                f'Conflicting model method {task_spec.method.name} and solver {task_spec.solver.name}. '
+                'Specify one model solver.',
+                details={'method': task_spec.method.name, 'solver': task_spec.solver.name},
+            )
         model_spec = task_spec.model_hamiltonian.spec or {}
         if model_spec.get('_load_error'):
             _append_validation_issue(
@@ -694,13 +279,16 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
                 validation_errors,
                 questions,
                 'unsupported_model_solver',
-                'Unsupported Model Hamiltonian solver: {0}'.format(task_spec.solver.name),
+                f'Unsupported Model Hamiltonian solver: {task_spec.solver.name}. '
+                f'Supported solvers: {", ".join(SUPPORTED_MODEL_SOLVERS)}.',
                 details={'solver': task_spec.solver.name},
             )
         if model_spec and not model_spec.get('_load_error'):
             # An inline model gets the same defaults and checks as one from a file.
             model_spec = normalize_model_spec(model_spec)
-            for message in validate_model_hamiltonian_spec(model_spec, solver_name=task_spec.solver.name):
+            for message in validate_model_hamiltonian_spec(
+                model_spec, solver_name=task_spec.solver.name, restricted=task_spec.method.restricted,
+            ):
                 _append_validation_issue(
                     errors,
                     validation_errors,
@@ -747,7 +335,13 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
             })
         if task_spec.method.name == 'dft' and task_spec.method.xc:
             task_spec.method.xc = str(task_spec.method.xc).strip().lower()
-        for message in validate_periodic_task(task_spec):
+        solver_error = periodic_solver_error(task_spec)
+        if solver_error:
+            _append_validation_issue(
+                errors, validation_errors, questions, 'unsupported_periodic_solver',
+                solver_error, details={'solver': task_spec.solver.name},
+            )
+        for message in validate_periodic_settings(task_spec):
             _append_validation_issue(
                 errors,
                 validation_errors,
@@ -806,6 +400,23 @@ def spec_validator(state: Dict[str, Any]) -> Dict[str, Any]:
         errors.append(basis_error)
         validation_errors.append(basis_error['message'])
         questions.append(t('question_basis_format'))
+
+    # CAS solvers have their own method-specific validation. Check explicit
+    # choices on reference tasks and active-space probes before execution.
+    choices = [
+        ('active_space.target_method', task_spec.active_space.target_method, 'molecular.method'),
+        ('active_space.target_solver', task_spec.active_space.target_solver, 'molecular.active_space_solver'),
+    ]
+    if task_spec.method.name not in ('casci', 'casscf'):
+        choices.append(('solver', task_spec.solver.name, 'molecular.active_space_solver'))
+    for field, name, namespace in choices:
+        if name and not default_registry().capability_is_allowed(name, namespace=namespace):
+            _append_validation_issue(
+                errors, validation_errors, questions, 'unsupported_' + field.rsplit('.', 1)[-1],
+                f'Unsupported {field}: {name}. Supported names: ' +
+                ', '.join(c.id for c in default_registry().capabilities(namespace=namespace, backend_allowed=True)),
+                details={field: name},
+            )
 
     if task_spec.method.name not in SUPPORTED_METHODS:
         _append_validation_issue(

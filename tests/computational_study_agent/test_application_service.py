@@ -32,15 +32,12 @@ class StudyApplicationServiceTests(unittest.TestCase):
             'observables': ['energy'],
         }
 
-    def test_prepare_plan_returns_plan_and_validation_evidence(self):
-        result = StudyApplicationService().prepare_plan(self._valid_spec())
-
-        self.assertEqual(result.plan.name, 'application-service-dimer')
-        self.assertEqual(len(result.plan.cases), 2)
-        self.assertIsInstance(result.validation_issues, tuple)
-
     def test_prepare_plan_binds_selected_slurm_profile_memory_limit(self):
+        from tests.computational_study_agent.test_study_background import H2_STUDY
+
         class SchedulerExecutor:
+            limit = 65536
+
             @staticmethod
             def execute_task(_request, **_kwargs):
                 return {}
@@ -50,15 +47,19 @@ class StudyApplicationServiceTests(unittest.TestCase):
                 return {
                     'default_resource_limits': {'memory_mb': 8192},
                     'resource_profile_options': [
-                        {'id': 'memory_intensive', 'label': 'Memory Intensive', 'memory_mb': 65536},
+                        {'id': 'memory_intensive', 'label': 'Memory Intensive', 'memory_mb': SchedulerExecutor.limit},
                     ],
                 }
 
-        service = StudyApplicationService(task_executor=SchedulerExecutor())
+        runner = mock.Mock(return_value={})
+        service = StudyApplicationService(task_executor=SchedulerExecutor(), adaptive_runner=runner)
         result = service.prepare_plan(
             self._valid_spec(),
             resource_profile='memory_intensive',
         )
+        self.assertEqual(result.plan.name, 'application-service-dimer')
+        self.assertEqual(len(result.plan.cases), 2)
+        self.assertIsInstance(result.validation_issues, tuple)
 
         self.assertEqual(result.plan.resource_policy['memory_limit_mb'], 65536)
         self.assertEqual(result.plan.resource_policy['resource_profile'], 'memory_intensive')
@@ -66,6 +67,14 @@ class StudyApplicationServiceTests(unittest.TestCase):
             result.plan.cost_estimate['policy']['memory_limit_source'],
             'slurm_profile',
         )
+        SchedulerExecutor.limit = 6000
+        adaptive = dict(H2_STUDY, study_mode='adaptive', resource_policy=result.plan.resource_policy)
+        with self.assertRaisesRegex(ValueError, 'resource profile changed'):
+            service.run_adaptive_study(adaptive, resume_study_id='saved')
+        runner.assert_not_called()
+        service.run_adaptive_study(adaptive)
+        self.assertEqual(runner.call_args.args[0].resource_policy['memory_limit_mb'], 6000)
+        self.assertEqual(result.plan.resource_policy['memory_limit_mb'], 65536)
 
     def test_prepare_plan_does_not_mask_unexpected_builder_errors(self):
         service = StudyApplicationService(plan_builder=mock.Mock(side_effect=TypeError('implementation bug')))
@@ -144,41 +153,16 @@ class StudyApplicationServiceTests(unittest.TestCase):
                 'direct_active_space_review_report': {'status': 'succeeded'}}))
             self.assertIs(service._finish_probe_review(plan, completed), completed)
 
-    def test_adaptive_plan_rejects_model_hamiltonian_studies(self):
-        spec = self._valid_spec()
-
-        with self.assertRaises(StudyApplicationValidationError) as raised:
-            StudyApplicationService().build_adaptive_plan(
-                spec,
-                options={'initial_scan_strategy': 'mp2'},
-            )
-
-        self.assertEqual(raised.exception.stage, 'adaptive_study')
-        self.assertTrue(any(
-            issue.code == 'unsupported_study_mode'
-            for issue in raised.exception.issues
-        ))
-
-    def test_adaptive_run_rejects_model_before_calling_runner(self):
-        runner = mock.Mock(return_value={'status': 'succeeded'})
-        task_executor = mock.Mock()
-        service = StudyApplicationService(
-            adaptive_runner=runner,
-            task_executor=task_executor,
-        )
-        spec = self._valid_spec()
-
-        with self.assertRaises(StudyApplicationValidationError) as raised:
-            service.run_adaptive_study(
-                spec,
-                options={'initial_scan_strategy': 'mp2'},
-            )
-
-        self.assertTrue(any(
-            issue.code == 'unsupported_study_mode'
-            for issue in raised.exception.issues
-        ))
-        runner.assert_not_called()
+    def test_adaptive_plan_and_run_reject_model_studies_before_execution(self):
+        runner = mock.Mock()
+        service = StudyApplicationService(adaptive_runner=runner, task_executor=mock.Mock())
+        for operation in (service.build_adaptive_plan, service.run_adaptive_study):
+            with self.subTest(operation=operation.__name__):
+                with self.assertRaises(StudyApplicationValidationError) as raised:
+                    operation(self._valid_spec(), options={'initial_scan_strategy': 'mp2'})
+                self.assertEqual(raised.exception.stage, 'adaptive_study')
+                self.assertIn('unsupported_study_mode', {issue.code for issue in raised.exception.issues})
+                runner.assert_not_called()
 
     def test_direct_active_space_review_returns_authoritative_study_state(self):
         plan = {
@@ -459,13 +443,12 @@ class StudyApplicationServiceTests(unittest.TestCase):
             )
         return result, captured['request']
 
-    def test_result_analysis_retrieves_wiki_guidance_by_default(self):
+    def test_result_analysis_wiki_guidance_is_enabled_unless_disabled(self):
         result, request = self._dmet_branch_analysis()
         self.assertTrue(result['result_analysis_wiki_pages'])
         self.assertIn('wiki_evidence', request)
         self.assertIn('planner_study_result', request)
 
-    def test_result_analysis_wiki_retrieval_can_be_disabled(self):
         result, request = self._dmet_branch_analysis('0')
         self.assertEqual(result['result_analysis_wiki_pages'], [])
         self.assertNotIn('wiki_evidence', request)
@@ -727,7 +710,6 @@ class StudyApplicationServiceTests(unittest.TestCase):
                 llm_request_builder=DummyLLM(),
                 path_restart_approval={
                     'decision': 'approve',
-                    'approval_token': approval['approval_token'],
                 },
             )
             persisted_report = json.loads(
@@ -751,6 +733,10 @@ class StudyApplicationServiceTests(unittest.TestCase):
         )
         self.assertEqual(approval_items['case-0003']['right_source_method'], 'casscf')
         self.assertEqual(runner.call_count, 2)
+        for direction, invocation in zip(('left', 'right'), runner.call_args_list):
+            grant = invocation.args[0].cost_estimate['approval']
+            self.assertEqual(grant['stage'], 'path_restart_' + direction)
+            self.assertEqual(grant['budget'], approval['cost_scopes'][direction]['budget'])
         self.assertEqual(result['path_restart']['status'], 'validated')
         self.assertTrue(result['report']['comparison_table'][1]['path_restart_applied'])
         self.assertEqual(
@@ -894,7 +880,6 @@ class StudyApplicationServiceTests(unittest.TestCase):
                 diagnostics,
                 approval={
                     'decision': 'skip',
-                    'approval_token': pending['approval']['approval_token'],
                 },
             )
 

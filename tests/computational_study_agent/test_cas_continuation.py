@@ -89,20 +89,19 @@ class SolutionJumpDiagnosticsTests(unittest.TestCase):
             xs = [round(0.8 + step * i, 6) for i in range(int(2.2 / step) + 1)]
             self.assertEqual(self._jumps(_report(xs, [_morse(x) for x in xs])), [], step)
 
-    def test_a_point_on_another_branch_is_flagged(self):
+    def test_branch_shift_must_exceed_one_kcal_per_mol(self):
         xs = [round(1.7 + 0.1 * i, 6) for i in range(14)]
-        energies = [_morse(x) for x in xs]
-        energies[4] += 0.004  # 2.1 on a solution 4 mEh higher
-        jumps = self._jumps(_report(xs, energies))
-        self.assertEqual(len(jumps), 1)
-        self.assertEqual(jumps[0]['target_case_ids'], ['case-0004', 'case-0005', 'case-0006'])
-        self.assertAlmostEqual(jumps[0]['transition']['leave_one_out_residual'], 0.004, delta=3e-4)
-
-    def test_a_shift_below_one_kcal_per_mol_is_not_flagged(self):
-        xs = [round(1.7 + 0.1 * i, 6) for i in range(14)]
-        energies = [_morse(x) for x in xs]
-        energies[4] += 0.001
-        self.assertEqual(self._jumps(_report(xs, energies)), [])
+        for shift in (0.001, 0.004):
+            with self.subTest(shift=shift):
+                energies = [_morse(x) for x in xs]
+                energies[4] += shift
+                jumps = self._jumps(_report(xs, energies))
+                if shift == 0.001:
+                    self.assertEqual(jumps, [])
+                else:
+                    self.assertEqual(len(jumps), 1)
+                    self.assertEqual(jumps[0]['target_case_ids'], ['case-0004', 'case-0005', 'case-0006'])
+                    self.assertAlmostEqual(jumps[0]['transition']['leave_one_out_residual'], shift, delta=3e-4)
 
 
 if __name__ == '__main__':

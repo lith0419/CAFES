@@ -8,7 +8,6 @@
       "sources": [
         {
           "path": "sources/lutein-provenance.template.json",
-          "sha256": "0b470d39a1262f3e8cb456751c08584ad0aa3ffc961a41913658935b8ebdcb17",
           "original_archive": {
             "kind": "author_local_archive",
             "path": "source://workspace/reports/lutein-local-20261001/provenance.json",
@@ -28,7 +27,6 @@
       "sources": [
         {
           "path": "sources/lutein-provenance.template.json",
-          "sha256": "0b470d39a1262f3e8cb456751c08584ad0aa3ffc961a41913658935b8ebdcb17",
           "original_archive": {
             "kind": "author_local_archive",
             "path": "source://workspace/reports/lutein-local-20261001/provenance.json",
@@ -48,7 +46,6 @@
       "sources": [
         {
           "path": "studies/example-honeycomb-afm/source-snapshot.json",
-          "sha256": "4cfeca35ebba43a802d98c8634f5d4c652a00f03cfa143ce33ed7a7b7c56d304",
           "original_archive": {
             "kind": "author_local_archive",
             "path": "source://workspace/runs/honeycomb-accepted-refinement-20260930/exports/afm239-cdw84-english-reports/afm-239-snapshot.json",
@@ -60,7 +57,6 @@
         },
         {
           "path": "sources/afm-study-plan.template.json",
-          "sha256": "27b4acc7df51a9a1674d9af9e1c79b071d2c0080a22ae1b85191216d17bfae1c",
           "original_archive": {
             "kind": "author_local_archive",
             "path": "source://workspace/runs/honeycomb-accepted-refinement-20260930/afm-study-plan.json",
@@ -80,7 +76,6 @@
       "sources": [
         {
           "path": "studies/example-honeycomb-cdw/source-snapshot.json",
-          "sha256": "4f65e9895713e48ca36cffe5e0fec1a865f7636ddcae9dace08bf09050a29c18",
           "original_archive": {
             "kind": "author_local_archive",
             "path": "source://workspace/runs/honeycomb-accepted-refinement-20260930/exports/afm239-cdw84-english-reports/cdw-84-snapshot.json",
@@ -92,7 +87,6 @@
         },
         {
           "path": "sources/cdw-study-plan.template.json",
-          "sha256": "5555159e3ab224287efb3d52a6cd2c9b7be70212ad72156a329215b09219660d",
           "original_archive": {
             "kind": "author_local_archive",
             "path": "source://workspace/runs/honeycomb-accepted-refinement-20260930/cdw-study-plan.json",

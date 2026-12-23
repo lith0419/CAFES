@@ -117,48 +117,34 @@ def _report():
 
 
 class EntanglementActiveSpaceTests(unittest.TestCase):
-    def test_builder_creates_reviewable_orbital_only_restart(self):
-        payload = build_entanglement_active_space_review_plan(_plan(), _report())
-
-        self.assertIsNotNone(payload)
-        plan = payload['entanglement_active_space_plan']
-        request = plan['cases'][0]['request']
-        options = request['solver']['options']
-        self.assertEqual(plan['study_id'], 'entanglement-active-space-review')
-        self.assertFalse(request['active_space']['approved'])
-        self.assertEqual(request['active_space']['ncas'], 6)
-        self.assertIn('orbital_restart_manifest', options)
-        self.assertNotIn('restart_manifest', options)
-        self.assertEqual(
-            options['orbital_restart_provenance']['selection'],
-            'entanglement_active_space_expansion',
-        )
-        self.assertIn('cost_estimate', plan)
-
-    def test_builder_accepts_structured_taskspec_method(self):
-        plan = _plan()
-        plan.cases[0].request['method'] = {
-            'name': 'casscf',
-            'restricted': True,
-        }
-
-        payload = build_entanglement_active_space_review_plan(plan, _report())
-
-        self.assertIsNotNone(payload)
-        request = payload['entanglement_active_space_plan']['cases'][0]['request']
-        self.assertEqual(request['method']['name'], 'casscf')
-        self.assertFalse(request['active_space']['approved'])
-
     def test_review_plan_uses_shared_active_space_approval_gate(self):
-        payload = build_entanglement_active_space_review_plan(_plan(), _report())
-        report = _report()
-        report['adaptive'] = {
-            'entanglement_active_space_plan': payload['entanglement_active_space_plan'],
-            'entanglement_active_space_decisions': payload[
-                'entanglement_active_space_decisions'
-            ],
-        }
+        for method in ('casscf', {'name': 'casscf', 'restricted': True}):
+            with self.subTest(method=method):
+                source = _plan()
+                source.cases[0].request['method'] = method
+                report = _report()
+                payload = build_entanglement_active_space_review_plan(source, report)
+                self.assertIsNotNone(payload)
+                plan = payload['entanglement_active_space_plan']
+                request = plan['cases'][0]['request']
+                if isinstance(method, dict):
+                    self.assertEqual(request['method']['name'], 'casscf')
+                self.assertEqual(plan['study_id'], 'entanglement-active-space-review')
+                self.assertIn('cost_estimate', plan)
+                self.assertFalse(request['active_space']['approved'])
+                self.assertEqual(request['active_space']['ncas'], 6)
+                options = request['solver']['options']
+                self.assertIn('orbital_restart_manifest', options)
+                self.assertNotIn('restart_manifest', options)
+                self.assertEqual(options['orbital_restart_provenance']['selection'],
+                                 'entanglement_active_space_expansion')
+                report['adaptive'] = {
+                    'entanglement_active_space_plan': plan,
+                    'entanglement_active_space_decisions': payload['entanglement_active_space_decisions'],
+                }
+                self._assert_review_gate(report)
 
+    def _assert_review_gate(self, report):
         items = active_space_approval_items(report)
 
         self.assertEqual(len(items), 1)

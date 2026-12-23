@@ -56,38 +56,26 @@ class AgentWebServerTests(unittest.TestCase):
                 self.assertEqual({route for route in re.findall(r'/api/[a-z][\w-]*', script)
                                   if route not in server}, set())
 
-    def test_builder_static_assets_are_loaded_from_package_resources(self):
-        index_asset = web._read_model_hamiltonian_builder_asset('index.html')
-        self.assertIsNotNone(index_asset)
-        asset_path, body = index_asset
-        self.assertEqual(asset_path, 'index.html')
-        self.assertIn(b'id="return-agent-ui"', body)
-
-        example_asset = web._read_model_hamiltonian_builder_asset('examples/hubbard_chain.json')
-        self.assertIsNotNone(example_asset)
-        self.assertEqual(example_asset[0], 'examples/hubbard_chain.json')
-        self.assertIn(b'"model"', example_asset[1])
-
-        self.assertIsNone(web._read_model_hamiltonian_builder_asset('../setup.py'))
-        self.assertIsNone(web._read_model_hamiltonian_builder_asset('/index.html'))
-
-    def test_agent_and_planner_assets_are_loaded_from_package_resources(self):
-        assistant_asset = web._read_agent_web_asset('assistant-core.js')
-        self.assertIsNotNone(assistant_asset)
-        self.assertEqual(assistant_asset[0], 'assistant-core.js')
-        self.assertIn(b'function escapeHtml', assistant_asset[1])
-
-        execution_target_asset = web._read_agent_web_asset('execution-targets.js')
-        self.assertIsNotNone(execution_target_asset)
-        self.assertIn(b'initializeExecutionTargetSelect', execution_target_asset[1])
-
-        planner_asset = web._read_study_web_asset('planner-core.js')
-        self.assertIsNotNone(planner_asset)
-        self.assertEqual(planner_asset[0], 'planner-core.js')
-        self.assertIn(b'function escapeHtml', planner_asset[1])
-
-        self.assertIsNone(web._read_agent_web_asset('../setup.py'))
-        self.assertIsNone(web._read_study_web_asset('/planner-core.js'))
+    def test_static_assets_are_loaded_only_from_their_package(self):
+        builder = web._read_model_hamiltonian_builder_asset
+        agent = web._read_agent_web_asset
+        planner = web._read_study_web_asset
+        for reader, name, marker in (
+            (builder, 'index.html', b'id="return-agent-ui"'),
+            (builder, 'examples/hubbard_chain.json', b'"model"'),
+            (agent, 'assistant-core.js', b'function escapeHtml'),
+            (agent, 'execution-targets.js', b'initializeExecutionTargetSelect'),
+            (planner, 'planner-core.js', b'function escapeHtml'),
+        ):
+            with self.subTest(asset=name):
+                asset = reader(name)
+                self.assertIsNotNone(asset)
+                self.assertEqual(asset[0], name)
+                self.assertIn(marker, asset[1])
+        for reader, path in ((builder, '../setup.py'), (builder, '/index.html'),
+                             (agent, '../setup.py'), (planner, '/planner-core.js')):
+            with self.subTest(reader=reader.__name__, path=path):
+                self.assertIsNone(reader(path))
 
     @unittest.skipUnless(shutil.which('node'), 'node is not installed')
     def test_builder_cell_grid_segments_subdivide_orthogonal_and_skew_cells(self):
@@ -539,6 +527,12 @@ process.stdout.write(JSON.stringify({ chainOpen, chainPeriodic, quasiPeriodic })
         with tempfile.TemporaryDirectory() as tmpdir:
             content = 'model_spec = {"model": "hubbard"}\n'
 
+            with self.subTest('empty input'):
+                output_path = Path(tmpdir) / 'pyscf_model_hamiltonian_input.py'
+                with self.assertRaises(ValueError):
+                    web.save_model_hamiltonian_input_file('', output_path)
+                self.assertFalse(output_path.exists())
+
             with self.subTest('explicit output path'):
                 output_path = Path(tmpdir) / 'nested' / 'pyscf_model_hamiltonian_input.py'
                 result = web.save_model_hamiltonian_input_file(content, output_path)
@@ -577,15 +571,6 @@ process.stdout.write(JSON.stringify({ chainOpen, chainPeriodic, quasiPeriodic })
                 self.assertEqual(result['run_dir'], str(run_dir))
                 self.assertEqual(result['path'], str(expected_path))
                 self.assertFalse((run_dir / 'builder-run').exists())
-
-    def test_save_model_hamiltonian_input_file_rejects_empty_text(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output_path = Path(tmpdir) / 'pyscf_model_hamiltonian_input.py'
-
-            with self.assertRaises(ValueError):
-                web.save_model_hamiltonian_input_file('', output_path)
-
-            self.assertFalse(output_path.exists())
 
 
 if __name__ == '__main__':

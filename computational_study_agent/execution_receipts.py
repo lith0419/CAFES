@@ -138,43 +138,19 @@ def jobs_from_receipt(receipt: Dict[str, Any]) -> Dict[str, JobHandle]:
     return jobs
 
 
-def receipt_matches(
-    receipt: Optional[Dict[str, Any]],
-    *,
-    study_id: str,
-    study_fingerprint: str,
-    task_fingerprints: Dict[str, str],
-    executor: Any,
-) -> bool:
-    if not isinstance(receipt, dict):
-        return False
-    return (
-        receipt.get('study_id') == study_id
-        and receipt.get('study_fingerprint') == study_fingerprint
-        and receipt.get('task_fingerprints') == task_fingerprints
-        and same_executor(receipt.get('executor'), executor)
-        and bool(receipt.get('batches'))
-    )
-
-
 def new_receipt(
     *,
     study_id: str,
-    study_fingerprint: str,
-    task_fingerprints: Dict[str, str],
+    task_ids: Sequence[str],
     executor: Any,
     batches: Sequence[BatchHandle],
     resource_profile: Optional[str] = None,
-    case_fingerprints: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     now = _timestamp()
     return {
         'schema': EXECUTION_RECEIPT_SCHEMA,
         'study_id': study_id,
-        'study_fingerprint': study_fingerprint,
-        'task_fingerprints': copy.deepcopy(task_fingerprints),
-        'case_fingerprints': copy.deepcopy(case_fingerprints or {}),
-        'task_ids': list(task_fingerprints),
+        'task_ids': list(task_ids),
         'executor': executor_identity(executor),
         'requested_resource_profile': resource_profile or 'auto',
         'status': 'submitted',
@@ -191,8 +167,8 @@ def receipt_subset(receipt: Dict[str, Any], task_ids: Sequence[str]) -> Dict[str
 
     selected = set(task_ids)
     subset = copy.deepcopy(receipt)
-    for key in ('task_fingerprints', 'case_fingerprints'):
-        subset[key] = {k: v for k, v in (receipt.get(key) or {}).items() if k in selected}
+    if 'run_ids' in receipt:
+        subset['run_ids'] = {key: value for key, value in receipt['run_ids'].items() if key in selected}
     subset['task_ids'] = [item for item in receipt['task_ids'] if item in selected]
     return subset
 
@@ -464,6 +440,8 @@ def inspect_execution_tree(root: Path, executor: Any) -> Dict[str, Any]:
             receipt['jobs'] = {key: handle for key, handle in (receipt.get('jobs') or {}).items()
                                if key in active and handle['run_id'] == active[key]['run_id']}
             receipt['task_ids'] = [key for key in receipt.get('task_ids', []) if key in active]
+        if receipt.get('status') == 'prepared':
+            continue  # No job has crossed the transport boundary yet.
         inspected = inspect_receipt(receipt, executor)
         summary = inspected.get('status_summary') or {}
         for key in totals:
@@ -523,7 +501,6 @@ __all__ = [
     'inspect_receipt',
     'load_receipt',
     'new_receipt',
-    'receipt_matches',
     'receipt_subset',
     'same_executor',
     'receipt_path',

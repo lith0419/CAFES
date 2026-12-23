@@ -1,8 +1,7 @@
 """Check that a local Study's optional providers are installed before it runs.
 
-Each case is compiled with the same task workflow compiler used at execution,
-so the required providers come from the module bindings in the registry rather
-than from a separate list of solver names. Only optional providers with an
+Reuse the module bindings compiled during task validation. Standalone calls
+can also inspect a draft that has not been validated yet. Only providers with an
 availability check are tested; PySCF and the CAFES runtime are dependencies of
 the package itself. Remote and Slurm targets are not checked here, because the
 providers must be installed on the execution host, not on this one.
@@ -13,9 +12,8 @@ import importlib
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from pyscf_agent import default_registry
-from pyscf_agent.application.calculation_service import CalculationApplicationService
 
-from .task_input import molecular_execution_request
+from .task_input import task_workflow_modules
 from .validation import ValidationIssue
 
 AVAILABILITY_CHECKS = {
@@ -43,37 +41,35 @@ def runs_locally(task_executor: Any) -> bool:
     if task_executor is None:
         return True
     try:
+        shared = getattr(task_executor, 'uses_current_provider_environment', None)
+        if isinstance(shared, bool):
+            return shared
         return task_executor.describe().get('executor_id') in LOCAL_EXECUTOR_IDS
     except Exception:  # noqa: BLE001 - an unknown executor is not assumed to be local
         return False
 
 
-def _case_items(cases: Iterable[Any]) -> Iterable[Tuple[str, Mapping[str, Any]]]:
+def _case_items(cases: Iterable[Any]) -> Iterable[Tuple[Any, str, Mapping[str, Any]]]:
     for case in cases:
         if isinstance(case, Mapping):
             case_id, request = case.get('case_id'), case.get('request')
         else:
             case_id, request = getattr(case, 'case_id', ''), getattr(case, 'request', None)
         if isinstance(request, Mapping):
-            yield str(case_id or ''), request
+            yield case, str(case_id or ''), request
 
 
 def required_providers(cases: Iterable[Any]) -> Dict[str, Dict[str, Any]]:
     """Map each optional provider to the cases and task types that need it."""
     registry = default_registry()
-    service = CalculationApplicationService()
     required: Dict[str, Dict[str, Any]] = {}
-    for case_id, request in _case_items(cases):
+    for case, case_id, request in _case_items(cases):
         try:
-            result = service.validate_task_spec(molecular_execution_request(dict(request)))
+            task_type, modules = task_workflow_modules(case, request)
         except (TypeError, ValueError):
             continue  # Invalid input is reported by the ordinary plan validation.
-        configuration = result.get('workflow_configuration')
-        if not result.get('valid') or not isinstance(configuration, Mapping):
-            continue
-        task_type = str((result.get('task_spec') or {}).get('task_type') or request.get('task_type') or '')
-        for node in configuration.get('nodes') or ():
-            binding = registry.provider_binding(node.get('module_id'))
+        for module in modules:
+            binding = registry.provider_binding(module)
             provider_id = binding.provider_id if binding is not None else ''
             if provider_id not in AVAILABILITY_CHECKS:
                 continue

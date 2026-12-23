@@ -75,6 +75,14 @@ class OrbitalContinuationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             report = run_study(plan, work_dir=directory, task_executor=executor)
             resumed = run_study(plan, work_dir=directory, task_executor=executor)
+            from pathlib import Path
+            from computational_study_agent.retry import current_retry_plan
+            from computational_study_agent.study_state import load_checkpoint
+
+            root = Path(directory) / plan.study_id
+            state = load_checkpoint(root / 'study-state.json', plan.study_id, include_reports=False)
+            submitted, _ = current_retry_plan(plan, state, root, submitted=True)
+            self.assertEqual(submitted.cases[1].request, report.cases[1]['request'])
         self.assertEqual(report.status, 'succeeded')
         self.assertEqual(resumed.execution['counts']['resumed'], 3)
         self.assertEqual([[t.task_id for t in batch] for batch in executor.batch_calls], [['case-0001']])
@@ -110,6 +118,9 @@ class OrbitalContinuationTests(unittest.TestCase):
         self.assertIsNone(error)
         self.assertNotEqual(resolved.request, retried.request)
 
+        report['structured_results']['converged'] = False
+        self.assertIn('converged source', _resolve_case_initial_state(chain_plan().cases[1], state)[1])
+
     def test_invalid_reference_and_mps_conflict_are_blocked(self):
         for reference, joint in [
             ({'source_case_id': 'case-0002', 'artifact_kind': 'manifest'}, False),
@@ -124,9 +135,3 @@ class OrbitalContinuationTests(unittest.TestCase):
                 if joint:
                     options['restart_manifest'] = '/mps.json'
                 self.assertIsNotNone(_resolve_case_initial_state(case, {})[1])
-
-    def test_completed_but_unconverged_source_is_blocked(self):
-        report = OrbitalExecutor()._report('case-0001')
-        report['structured_results']['converged'] = False
-        state = {'cases': {'case-0001': {'task_report': report}}}
-        self.assertIn('converged source', _resolve_case_initial_state(chain_plan().cases[1], state)[1])

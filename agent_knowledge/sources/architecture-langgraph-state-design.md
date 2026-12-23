@@ -35,9 +35,9 @@ multi-round approval/recovery, not the conversation transcript.
 ## Study Checkpoints
 
 Each `Study` keeps a versioned `pyscf-agent.study-state.v1` checkpoint under
-its work directory. The state stores each case's computational-contract
-fingerprint, reusable `TaskReport`, status, and study-level attempt count. Checkpoint
-writes are atomic. Fingerprint-matched successful cases resume without a new
+its work directory. The state stores each case's computational
+request, reusable `TaskReport`, status, and study-level attempt count. Checkpoint
+writes are atomic. Successful cases with an unchanged request resume without a new
 PySCF run; blocked cases wait for an input change or an explicit rerun, and
 failed/unconverged cases stop automatic retries at the bounded attempt count.
 

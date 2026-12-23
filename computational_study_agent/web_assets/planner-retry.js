@@ -23,24 +23,17 @@ function closeRetryEditor() {
   if (preview && !plannerState.pendingAction) preview.hidden = true;
 }
 
-async function openRetryEditor(caseIds) {
+function openRetryEditor(caseIds) {
   const identity = plannerState.savedStudy;
   if (!identity) return;
-  const version = ++retryPreviewVersion;
-  try {
-    const context = await postJson('/api/study-retry-context', savedStudyRequest());
-    if (identity !== plannerState.savedStudy || version !== retryPreviewVersion) return;
-    retrySelection = {identity, context, caseIds: [...caseIds]};
-    document.getElementById('preview-retry').disabled = false;
-    document.getElementById('retry-case-label').textContent = caseIds.join(', ');
-    document.getElementById('retry-editor').hidden = false;
-    document.getElementById('retry-dependents').checked = false;
-    document.getElementById('retry-parameter').value = '';
-    document.getElementById('retry-value').value = '';
-  } catch (error) {
-    if (identity !== plannerState.savedStudy || version !== retryPreviewVersion) return;
-    setStatus('run-status', error.message, 'error');
-  }
+  retryPreviewVersion += 1;
+  retrySelection = {identity, caseIds: [...caseIds]};
+  document.getElementById('preview-retry').disabled = false;
+  document.getElementById('retry-case-label').textContent = caseIds.join(', ');
+  document.getElementById('retry-editor').hidden = false;
+  document.getElementById('retry-dependents').checked = false;
+  document.getElementById('retry-parameter').value = '';
+  document.getElementById('retry-value').value = '';
 }
 
 async function prepareSelectedRetry() {
@@ -54,7 +47,7 @@ async function prepareSelectedRetry() {
     const patch = path ? {[path]: JSON.parse(document.getElementById('retry-value').value)} : {};
     const result = await postJson('/api/study-retry-prepare', {
       ...savedStudyRequest(), retry_action: {
-        ...selection.context, case_ids: selection.caseIds,
+        study_id: selection.identity.studyId, case_ids: selection.caseIds,
         case_overrides: Object.fromEntries(selection.caseIds.map(id => [id, patch])),
         include_dependents: document.getElementById('retry-dependents').checked,
         reason: 'Retry selected result rows',

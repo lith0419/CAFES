@@ -18,14 +18,13 @@ class Block2BenchmarkTests(unittest.TestCase):
         return _assess_rdms(self.h1, self.g2, 0.0, (1, 1), energy, self.dm1,
                             self.dm2 if dm2 is None else dm2, reference)
 
-    def test_sweep_minimum_gap_is_not_a_finite_m_rdm_failure(self):
+    def test_sweep_and_rdm_energy_agreement_is_required_only_for_fci_validation(self):
         energies, _, checks = self.assess()
         self.assertAlmostEqual(energies['rdm_energy_hartree'], -1.5)
         self.assertAlmostEqual(energies['rdm_minus_sweep_energy_hartree'], 0.01)
         self.assertTrue(all(checks.values()))
         self.assertNotIn('rdm_energy', checks)
 
-    def test_fci_validation_still_requires_energy_and_rdm_agreement(self):
         reference = {'energy': -1.5, 'rdm1': self.dm1, 'rdm2': self.dm2}
         _, _, checks = self.assess(reference=reference)
         self.assertFalse(checks['energy'])
@@ -62,11 +61,9 @@ Time sweep = 0.500 | 247 GFLOP/SWP
         self.assertEqual(result['final_site_energy_hartree'], -1.09)
         self.assertFalse(result['energy_converged'])
 
-    def test_one_sweep_does_not_establish_energy_convergence(self):
+    def test_insufficient_sweep_evidence_cannot_establish_energy_convergence(self):
         result = _native_sweep_details(
             'Time elapsed = 1 | E = -1 | DW = 0\nTime sweep = 1\n', 1e-8)
         self.assertIsNone(result['energy_converged'])
-
-    def test_missing_sweep_evidence_is_reported(self):
         with self.assertRaisesRegex(ValueError, 'no DMRG sweep summaries'):
             _native_sweep_details('Build NPDM MPO\nTime sweep = 1\n', 1e-8)

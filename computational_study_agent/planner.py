@@ -3,16 +3,19 @@ from __future__ import annotations
 import copy
 import itertools
 import math
+from dataclasses import fields
 from typing import Any, Dict, Iterable, List
 
+from pyscf_agent.contracts import DEFAULT_ANALYSIS, MethodSpec, SolverSpec, TaskSpec
 from pyscf_agent.identifiers import make_run_id
 from pyscf_agent.backend.system_input import resolve_geometry, validate_atom_format
-from pyscf_agent.input_validation import integer
+from pyscf_agent.input_validation import integer, validate_dataclass_input
 from pyscf_agent.backend.model_hamiltonian.solver import load_model_spec_from_file, normalize_model_spec
 from pyscf_agent.backend.model_hamiltonian.lattice_resize import SIZE_AXES, resize_periodic_lattice
 from pyscf_agent.backend.model_hamiltonian.operations import set_model_parameter
 from pyscf_agent.registry import default_registry as default_platform_capability_registry
 from pyscf_agent.registry.platform import task_input_fields
+from pyscf_agent.registry.solvers import solver_policy
 from pyscf_agent.workflow_modules import compile_study_workflow
 from pyscf_agent.workflow_gates import compile_study_gates
 
@@ -25,11 +28,14 @@ from .costing import ensure_plan_cost_estimate, normalize_resource_policy
 from .gates.runtime import validate_study_gate_runtime
 from .module_runtime import validate_study_module_runtime
 from .normalization import (
+    merge_task_inputs,
+    canonical_task_input,
+    model_solver_input,
+    project_task_input,
     normalize_molecular_geometry_fields,
     normalize_study_mode,
     normalize_system_type,
     solver_contract,
-    solver_payload,
     supported_study_modes,
 )
 from .schema import StudyCase, StudyPlan, StudySpec, observables_shape_issue
@@ -40,7 +46,7 @@ from .transformations import (
 
 
 def _as_study_spec(spec: Any) -> StudySpec:
-    study_spec = spec if isinstance(spec, StudySpec) else StudySpec.from_dict(spec)
+    study_spec = spec if isinstance(spec, StudySpec) else StudySpec.from_input(spec)
     # Check raw inputs before static or adaptive planning adds diagnostic outputs.
     issue = observables_shape_issue(study_spec.observables)
     if issue:
@@ -54,6 +60,68 @@ def _model_study_observables(observables: Any, registry: StudyCapabilityView) ->
     if 'strong_correlation_diagnostics' not in values:
         values.append('strong_correlation_diagnostics')
     return list(dict.fromkeys(values))
+
+
+def _include_molecular_outputs(inputs: Dict[str, Any], required: List[str]) -> None:
+    """Preserve explicit case outputs and implicit defaults when they already suffice."""
+    analysis = inputs.get('analysis', {})
+    if not required or not isinstance(analysis, dict):
+        return
+    current = analysis.get('outputs')
+    if isinstance(current, str):
+        current = [current]
+    if current is not None and not isinstance(current, (tuple, list)):
+        return  # Leave invalid input for the task validator.
+    outputs = list(current or DEFAULT_ANALYSIS)
+    for output in required:
+        if output not in outputs:
+            outputs.append(output)
+    if len(outputs) > len(current or DEFAULT_ANALYSIS):
+        inputs['analysis'] = {**analysis, 'outputs': outputs}
+
+
+def _molecular_solver(inputs: Dict[str, Any]) -> str:
+    """Name the solver behind a case: its method, or the active-space solver of a CAS method."""
+    method = inputs['method']['name']
+    if method not in ('casci', 'casscf'):
+        return method
+    name = solver_contract(inputs.get('solver'))[0]
+    policy = solver_policy(name or 'fci')
+    return policy.name if policy else name
+
+
+def _required_molecular_outputs(observables: List[Any], solvers: List[str]) -> List[List[str]]:
+    """Give each case the Study observables its solver can report.
+
+    An observable that no case supports stays on every case, so that task
+    validation explains the problem instead of the Study dropping it.
+    """
+    required: List[List[str]] = [[] for _ in solvers]
+    for item in observables:
+        supported = [not item.requires_solvers or solver in item.requires_solvers for solver in solvers]
+        for outputs, include in zip(required, supported):
+            if include or not any(supported):
+                outputs.append(item.id)
+    return required
+
+
+def _model_base_task(spec: StudySpec, solver: str, registry: StudyCapabilityView) -> Dict[str, Any]:
+    """Base outputs may extend the Study diagnostics. Case overrides still apply last."""
+    task = _merge_model_inputs(spec.base_task)
+    analysis = task.setdefault('analysis', {})
+    if not isinstance(analysis, dict):
+        return task  # Preserve malformed inputs for per-case TaskSpec validation.
+    extra = analysis.get('outputs', [])
+    if isinstance(extra, str):
+        extra = [extra]
+    if not isinstance(extra, (list, tuple)) or not all(isinstance(item, str) for item in extra):
+        return task
+    required = (
+        [registry.model_observable_output(value) or value for value in spec.observables or ['energy']]
+        if solver == 'kuhf' else _model_study_observables(spec.observables, registry)
+    )
+    analysis['outputs'] = list(dict.fromkeys([*required, *extra]))
+    return task
 
 
 def _cartesian_product(sweep: Dict[str, List[Any]]) -> Iterable[Dict[str, Any]]:
@@ -223,13 +291,25 @@ def _case_design_operations(
     )
 
 
-def _case_design_request_updates(
+def _merge_model_inputs(*layers: Dict[str, Any]) -> Dict[str, Any]:
+    """Only the operation engine may change the planned Hamiltonian."""
+    for layer in layers:
+        for key in ('model_hamiltonian', 'model_hamiltonian_input_file'):
+            if key in layer:
+                raise ValueError(
+                    f'{key} cannot replace the planned Hamiltonian. '
+                    'Use base_model_spec or base_model_input_file and case operations.'
+                )
+    return merge_task_inputs(*layers, check_conflicts=True, task_type='model_hamiltonian')
+
+
+def _case_design_inputs(
     case_design: Dict[str, Any],
     case_item: Dict[str, Any],
     *,
     base_task: Dict[str, Any] | None = None,
     used_variables: set[str] | None = None,
-) -> Dict[str, Any]:
+):
     variables = case_item.get('variables') or {}
     template = _case_design_template(case_design)
     updates = template.get('request_updates', {})
@@ -242,20 +322,41 @@ def _case_design_request_updates(
         case_updates = {}
     if not isinstance(case_updates, dict):
         raise ValueError('case_design.cases[].request_updates must be an object')
-    merged = {**updates, **case_updates}
+    layers = [updates, case_updates]
     for override in _matching_case_design_overrides(case_design, variables):
         override_updates = override.get('request_updates', {})
         if override_updates is None:
             override_updates = {}
         if not isinstance(override_updates, dict):
             raise ValueError('case_design.overrides[].request_updates must be an object')
-        merged.update(override_updates)
+        layers.append(override_updates)
         if override_updates and used_variables is not None:
             used_variables.update(override['selector'])
     if base_task is not None:
-        normalize_molecular_geometry_fields(merged)
-        merged = {**base_task, **merged}
-    return resolve_templates(merged, variables, used_variables=used_variables)
+        layers.insert(0, base_task)
+    # A variable can supply an entire section (e.g. a solver with options).
+    # Resolve those shapes first. For ordinary fields track only references
+    # that survive the overrides, so a shadowed coordinate stays unbound.
+    sections = {field.name for field in fields(TaskSpec)} | {'localization_method'}
+    layers = [dict(layer) for layer in layers]
+    for layer in layers:
+        for key in sections.intersection(layer):
+            if isinstance(layer[key], str) and '$' in layer[key]:
+                references = set()
+                value = resolve_templates(layer[key], variables, used_variables=references)
+                if key in ('method', 'solver') and isinstance(value, str):
+                    # The name can still be shadowed. Resolve it after merging,
+                    # exactly like a nested name in the same section.
+                    continue
+                layer[key] = value
+                if used_variables is not None:
+                    used_variables.update(references)
+    if base_task is None:
+        merged = _merge_model_inputs(*layers)
+    else:
+        merged = merge_task_inputs(*layers, check_conflicts=True)
+    resolved = resolve_templates(merged, variables, used_variables=used_variables)
+    return canonical_task_input(resolved, task_type='model_hamiltonian' if base_task is None else 'molecular'), layers
 
 
 def _case_design_label(case_item: Dict[str, Any]) -> str:
@@ -266,61 +367,107 @@ def _case_design_label(case_item: Dict[str, Any]) -> str:
 
 
 def _validate_molecular_case(request: Dict[str, Any], registry: StudyCapabilityView) -> None:
-    method = registry.canonical_molecular_method(request.get('method') or 'hf')
+    # Validate before the diagnostic probe can replace the method object.
+    method_fields = validate_dataclass_input(request.get('method', {}), MethodSpec, 'task_spec.method')
+    method = registry.canonical_molecular_method(method_fields.get('name') or 'hf')
     if not method:
-        raise ValueError('Unsupported molecular method in study case: {0}'.format(request.get('method') or 'hf'))
-    request['method'] = method
+        raise ValueError(registry.unsupported_method_message(method_fields.get('name')))
+    request['method'] = {**method_fields, 'name': method}
     atom, unit = resolve_geometry(request)
     atom_error = validate_atom_format(atom)
     if atom_error:
         entry = (atom_error.get('details') or {}).get('entry')
         raise ValueError(atom_error['message'] + (' Entry: {0}'.format(entry) if entry else ''))
-    # Keep the public request shape while recording the same geometry and
-    # units that the task builder will hand to PySCF.
-    for fields in (request, request.get('system', {})):
-        if 'unit' in fields:
-            fields['unit'] = unit
-        if 'atom' in fields:
-            fields['atom'] = atom
-    if method == 'dft' and not request.get('xc'):
+    system = request['system']
+    if 'unit' in system:
+        system['unit'] = unit
+    system['atom'] = atom
+    if method == 'dft' and not method_fields.get('xc'):
         raise ValueError('DFT study cases require an xc functional')
 
 
-def _molecular_cases(spec: StudySpec, registry: StudyCapabilityView) -> List[StudyCase]:
+def _record_input_names(resolutions, case_id, inputs, layers, variables):
+    """Group only effective name changes, never a shadowed base name or a default."""
+    if resolutions is None:
+        return
+    paths = ['method.name', 'solver.name', 'active_space.target_method', 'active_space.target_solver']
+    if 'solver' not in inputs and inputs.get('method', {}).get('name') in ('casci', 'casscf'):
+        paths.append('active_space_solver')
+    for path in paths:
+        section, _, field = path.partition('.')
+        entry = inputs.get(section)
+        resolved = entry.get(field) if isinstance(entry, dict) else entry if not field else None
+        if not isinstance(resolved, str):
+            continue
+        for layer in reversed(layers):
+            if section not in layer:
+                continue
+            source = layer[section]
+            if isinstance(source, dict):
+                if field not in source and section != 'solver':
+                    continue
+                source = source.get(field)
+            elif field and field != 'name':
+                continue
+            if isinstance(source, str) and '$' in source:
+                source = resolve_templates(source, variables)
+            if isinstance(source, str) and source != resolved:
+                resolutions.setdefault((path, source, resolved), []).append(case_id)
+            break
+
+
+def _molecular_cases(spec: StudySpec, registry: StudyCapabilityView, resolutions=None) -> List[StudyCase]:
     base_task = copy.deepcopy(spec.base_task)
     if spec.workflow:
         base_task['workflow'] = copy.deepcopy(spec.workflow)
     normalize_molecular_geometry_fields(base_task)
     base_task['task_type'] = 'molecular'
+    # Adaptive probes own their outputs until the requested method is selected.
+    observables = []
+    if normalize_study_mode(spec.study_mode) == 'static':
+        for name in spec.observables or []:
+            item = registry.platform_registry.observable(name, namespace='molecular.observable')
+            if item and item.planner_allowed and item.requestable_output:
+                observables.append(item)
     input_fields = set(task_input_fields())
-    cases = []
+    prepared = []
     grid_bindings: set[str] = set()
     case_items = _case_design_case_items(spec.case_design) if spec.case_design else ({'variables': variables} for variables in _cartesian_product(spec.sweep))
-    for index, case_item in enumerate(case_items, start=1):
+    for case_item in case_items:
         variables = case_item.get('variables') or {}
         used_variables: set[str] = set()
         if spec.case_design:
-            request = _case_design_request_updates(
+            inputs, layers = _case_design_inputs(
                 spec.case_design, case_item, base_task=base_task, used_variables=grid_bindings,
             )
         else:
-            request = resolve_templates(base_task, variables, used_variables=used_variables)
+            resolved = resolve_templates(base_task, variables, used_variables=used_variables)
+            updates = {}
             for name, value in variables.items():
                 if name in input_fields:
-                    request[name] = copy.deepcopy(value)
+                    updates[name] = value
                 elif name not in used_variables:
                     raise ValueError(
                         'Molecular sweep variable {0!r} is neither a registered task input '
                         'nor referenced by a base_task template. Bind scan coordinates in '
                         'atom (for example "N 0 0 0; N 0 0 $bond_length").'.format(name)
                     )
-        normalize_molecular_geometry_fields(request)
-        _validate_molecular_case(request, registry)
+            layers = [resolved, updates]
+            inputs = merge_task_inputs(*layers, check_conflicts=True)
+        normalize_molecular_geometry_fields(inputs.get('system'))
+        _validate_molecular_case(inputs, registry)
+        prepared.append((case_item, variables, inputs, layers))
+    required = _required_molecular_outputs(observables, [_molecular_solver(item[2]) for item in prepared])
+    cases = []
+    for index, (case_item, variables, inputs, layers) in enumerate(prepared, start=1):
+        _include_molecular_outputs(inputs, required[index - 1])
         case_id = 'case-{0:04d}'.format(index)
-        cases.append(StudyCase(
+        _record_input_names(resolutions, case_id, inputs, layers, variables)
+        cases.append(StudyCase.from_inputs(
             case_id=case_id,
             label=_case_design_label(case_item),
-            request=request,
+            inputs=inputs,
+            request=project_task_input(inputs, *layers),
             variables=copy.deepcopy(variables),
             operations=[],
         ))
@@ -347,18 +494,19 @@ def _validate_model_sweep(sweep: Dict[str, List[Any]], registry: StudyCapability
             raise ValueError('Unsupported model Hamiltonian sweep parameter: {0}'.format(parameter))
 
 
-def _effective_model_request(case: StudyCase) -> Dict[str, Any]:
+def _effective_grid_request(case: StudyCase) -> Dict[str, Any]:
     # A later site or bond edit can supersede a global assignment. The solver
     # reads the final coefficients, while globals retains the earlier value.
-    model = case.request.get('model_hamiltonian')
+    inputs = case.inputs
+    model = inputs.get('model_hamiltonian')
     if not isinstance(model, dict) or not isinstance(model.get('spec'), dict):
-        return case.request
+        return inputs
     spec = {k: v for k, v in model['spec'].items() if k != 'globals'}
-    return {**case.request, 'model_hamiltonian': {**model, 'spec': spec}}
+    return {**inputs, 'model_hamiltonian': {**model, 'spec': spec}}
 
 
-def _check_model_grid_effects(case_design: Dict[str, Any], cases: List[StudyCase]) -> None:
-    """Detect varying operations erased across an entire axis by subsequent edits."""
+def _check_grid_effects(case_design: Dict[str, Any], cases: List[StudyCase]) -> None:
+    """Whole-section templates and selectors can be bound but fully overwritten."""
     from .grid.refinement import key
 
     for axis, values in _case_design_variables(case_design).items():
@@ -373,7 +521,7 @@ def _check_model_grid_effects(case_design: Dict[str, Any], cases: List[StudyCase
             anchor = anchors.setdefault(key(fixed), case)
             if anchor is case:
                 continue
-            if _effective_model_request(anchor) != _effective_model_request(case):
+            if _effective_grid_request(anchor) != _effective_grid_request(case):
                 break
             if anchor.operations != case.operations:
                 operations_vary = True
@@ -383,22 +531,37 @@ def _check_model_grid_effects(case_design: Dict[str, Any], cases: List[StudyCase
                     'Grid variable {0} changes operations but never changes the final request. '
                     'Check for overwritten parameters or use explicit cases for repeated inputs.'.format(axis)
                 )
+            raise ValueError(
+                f'Unbound grid variables: {axis}. This axis never changes the final request. '
+                'Check for overwritten settings or use explicit cases for repeated inputs.'
+            )
+
+
+def _model_solver_contract(value: Any) -> tuple[str, Dict[str, Any]]:
+    # solver_contract extracts only name and options. Validate the envelope
+    # before that conversion can hide a misspelled field or malformed options.
+    if isinstance(value, dict):
+        validate_dataclass_input(value, SolverSpec, 'solver')
+    return solver_contract(value)
 
 
 def _model_cases(
     spec: StudySpec,
     registry: StudyCapabilityView,
     *,
+    resolutions=None,
     reciprocal_template: Dict[str, Any] | None = None,
 ) -> List[StudyCase]:
+    if not isinstance(spec.base_task, dict):
+        raise ValueError('base_task must be an object')
     base_model_spec = reciprocal_template if reciprocal_template is not None else _load_base_model_spec(spec)
     base_model_solver, base_model_solver_options = solver_contract(base_model_spec.get('solver'))
-    base_model_solver = base_model_solver.lower()
-    default_solver_value = spec.base_task.get('solver') or base_model_solver
+    default_solver_value = model_solver_input(spec.base_task, base_model_solver)
+    base_model_solver = registry.canonical_model_solver(base_model_solver) or base_model_solver
     if not default_solver_value and not (isinstance(spec.sweep, dict) and spec.sweep.get('solver')):
         raise ValueError('Model Hamiltonian studies require an explicit solver')
-    default_solver_name, default_solver_options = solver_contract(default_solver_value)
-    default_solver = default_solver_name.lower()
+    default_solver_name, default_solver_options = _model_solver_contract(default_solver_value)
+    default_solver = registry.canonical_model_solver(default_solver_name) or default_solver_name
     if not default_solver_options and default_solver == base_model_solver:
         default_solver_options = base_model_solver_options
     cases = []
@@ -416,12 +579,10 @@ def _model_cases(
         if sizes and reciprocal_template is None:
             model_spec = resize_periodic_lattice(model_spec, sizes)
         operations: List[Dict[str, Any]] = []
-        request_updates: Dict[str, Any] = {}
+        updates, layers = {}, []
         if spec.case_design:
             operations = _case_design_operations(spec.case_design, case_item, used_variables=grid_bindings)
-            request_updates = _case_design_request_updates(
-                spec.case_design, case_item, used_variables=grid_bindings,
-            )
+            updates, layers = _case_design_inputs(spec.case_design, case_item, used_variables=grid_bindings)
             if operations or not sizes:
                 model_spec = apply_model_operations(
                     model_spec, operations, path='cases[{0}].operations'.format(index - 1),
@@ -435,16 +596,18 @@ def _model_cases(
                     continue
                 set_model_parameter(model_spec, parameter, value)
         model_solver_name, model_solver_options = solver_contract(model_spec.get('solver'))
-        model_solver = model_solver_name.lower()
-        solver_changed = any(str(op.get('op') or op.get('operation')).strip() == 'change_solver'
-                             for op in operations)
-        operation_solver = model_solver if solver_changed else None
-        solver_value = request_updates.get('solver') or variables.get('solver') or operation_solver or default_solver
-        solver_name, solver_options = solver_contract(solver_value)
+        model_solver = registry.canonical_model_solver(model_solver_name) or model_solver_name
+        operation_solver = next((
+            op.get('solver') or op.get('value') for op in reversed(operations)
+            if str(op.get('op') or op.get('operation')).strip() == 'change_solver'
+        ), None)
+        source_solver = variables.get('solver') or operation_solver or default_solver_value
+        solver_value = model_solver_input(updates, source_solver)
+        solver_name, solver_options = _model_solver_contract(solver_value)
         solver = registry.canonical_model_solver(solver_name)
         if not solver:
             if solver_name:
-                raise ValueError('Unsupported model Hamiltonian solver in study case: {0}'.format(solver_name))
+                raise ValueError(registry.unsupported_solver_message(solver_name))
             raise ValueError('Model Hamiltonian study case requires an explicit solver')
         if not solver_options:
             if solver == default_solver:
@@ -454,7 +617,7 @@ def _model_cases(
             elif solver == model_solver:
                 solver_options = copy.deepcopy(model_solver_options)
         if is_grid and 'solver' in variables:
-            axis_solver, axis_options = solver_contract(variables['solver'])
+            axis_solver, axis_options = _model_solver_contract(variables['solver'])
             if (registry.canonical_model_solver(axis_solver) != solver
                     or any(solver_options.get(k) != v for k, v in axis_options.items())):
                 raise ValueError(
@@ -464,48 +627,38 @@ def _model_cases(
             grid_bindings.add('solver')
         # The model carries the solver name. Options belong to the task's solver payload.
         model_spec['solver'] = solver
-        if sizes:
-            if 'model_hamiltonian' in request_updates:
-                raise ValueError('Lx/Ly scans cannot replace the resized model through request_updates')
-            if solver == 'dmet' and solver_options.get('impurity_shape'):
-                shape = solver_options['impurity_shape']
-                if isinstance(shape, str):
-                    shape = shape.lower().replace('x', ',').replace(' ', ',').split(',')
-                    shape = [value for value in shape if value]
-                shape = [integer(value, 'impurity_shape') for value in shape]
-                lengths = model_spec['primitive_cell']['repetitions']
-                if len(shape) != 2 or any(n <= 0 or length % n for length, n in zip(lengths, shape)):
-                    raise ValueError('Lx/Ly must be divisible by the fixed DMET impurity_shape; partial fragments are not allowed in size scans')
-        request = {
-            'task_type': 'model_hamiltonian',
-            'model_hamiltonian': {'spec': model_spec},
-            'solver': solver_payload(solver, solver_options),
-            'analysis': {'outputs': (
-                [registry.model_observable_output(value) or value for value in spec.observables or ['energy']]
-                if solver == 'kuhf' else _model_study_observables(spec.observables, registry)
-            )},
-        }
-        if 'embedding' in spec.base_task:
-            request['embedding'] = copy.deepcopy(spec.base_task['embedding'])
-        if isinstance(spec.base_task.get('runtime'), dict):
-            request['runtime'] = copy.deepcopy(spec.base_task['runtime'])
+        if sizes and solver == 'dmet' and solver_options.get('impurity_shape'):
+            shape = solver_options['impurity_shape']
+            if isinstance(shape, str):
+                shape = shape.lower().replace('x', ',').replace(' ', ',').split(',')
+                shape = [value for value in shape if value]
+            shape = [integer(value, 'impurity_shape') for value in shape]
+            lengths = model_spec['primitive_cell']['repetitions']
+            if len(shape) != 2 or any(n <= 0 or length % n for length, n in zip(lengths, shape)):
+                raise ValueError('Lx/Ly must be divisible by the fixed DMET impurity_shape; partial fragments are not allowed in size scans')
+        base = _model_base_task(spec, solver, registry)
+        # Once the case changes its solver, a matching base method is an
+        # overridden shorthand. Keep independent fields such as restricted.
+        if solver != default_solver and isinstance(base.get('method'), dict):
+            if base['method'].get('name') == default_solver:
+                base['method'].pop('name')
         if spec.workflow:
-            request['workflow'] = copy.deepcopy(spec.workflow)
-        for field in ('embedding', 'runtime'):
-            update = request_updates.get(field)
-            if isinstance(request.get(field), dict) and isinstance(update, dict):
-                request_updates[field] = {**request[field], **update}
-        request.update({
-            key: value
-            for key, value in request_updates.items()
-            if key != 'solver'
-        })
-        request['task_type'] = 'model_hamiltonian'
+            base['workflow'] = spec.workflow
+        inputs = _merge_model_inputs(base, updates)
+        if 'task_type' in inputs and normalize_system_type(inputs['task_type']) != 'model_hamiltonian':
+            raise ValueError('task_type must be model_hamiltonian for a model Study')
+        inputs['task_type'] = 'model_hamiltonian'
+        inputs['model_hamiltonian'] = {'spec': model_spec}
+        inputs['solver'] = {'name': solver}
+        if solver_options:
+            inputs['solver']['options'] = solver_options
         case_id = 'case-{0:04d}'.format(index)
-        cases.append(StudyCase(
+        _record_input_names(resolutions, case_id, inputs, [{'solver': source_solver}, *layers], variables)
+        cases.append(StudyCase.from_inputs(
             case_id=case_id,
             label=_case_design_label(case_item),
-            request=request,
+            inputs=inputs,
+            request=project_task_input(inputs, spec.base_task, {'analysis': base['analysis']}, *layers, {'solver': solver}),
             variables=copy.deepcopy(variables),
             operations=copy.deepcopy(operations),
             model_spec=model_spec,
@@ -515,12 +668,10 @@ def _model_cases(
         'Use each one in an operation, for example {"op": "set_global_parameter", "parameter": "V", "value": "$V"}, '
         'in a request template or in a matching override.',
     )
-    if is_grid:
-        _check_model_grid_effects(spec.case_design, cases)
     return cases
 
 
-def _lattice_size_cases(study_spec: StudySpec, registry: StudyCapabilityView, policy: Dict[str, Any]):
+def _lattice_size_cases(study_spec: StudySpec, registry: StudyCapabilityView, policy: Dict[str, Any], resolutions):
     from . import lattice_size_convergence as size_check
 
     model_template = _load_base_model_spec(study_spec)
@@ -533,10 +684,10 @@ def _lattice_size_cases(study_spec: StudySpec, registry: StudyCapabilityView, po
         template_size = {axis: min(size, 4) for axis, size in zip(SIZE_AXES, repetitions)}
         model_template = resize_periodic_lattice(model_template, template_size)
     case_spec = copy.copy(study_spec)
-    _, options = solver_contract(study_spec.base_task.get('solver'))
+    _, options = _model_solver_contract(study_spec.base_task.get('solver'))
     case_spec.base_task = {**study_spec.base_task, 'solver': size_check.SOLVER_ID}
     case_spec.case_design = size_check.case_design(policy, options)
-    return _model_cases(case_spec, registry, reciprocal_template=model_template), policy
+    return _model_cases(case_spec, registry, resolutions=resolutions, reciprocal_template=model_template), policy
 
 
 def build_study_plan(spec: Any, registry: StudyCapabilityView = None) -> StudyPlan:
@@ -556,18 +707,21 @@ def build_study_plan(spec: Any, registry: StudyCapabilityView = None) -> StudyPl
         raise ValueError(
             'Model Hamiltonian studies support static scans only; choose an explicit solver for the planned cases.'
         )
+    resolutions = {}
     if size_policy:
-        cases, size_policy = _lattice_size_cases(study_spec, capability_registry, size_policy)
+        cases, size_policy = _lattice_size_cases(study_spec, capability_registry, size_policy, resolutions)
     elif system_type == 'molecular':
-        cases = _molecular_cases(study_spec, capability_registry)
+        cases = _molecular_cases(study_spec, capability_registry, resolutions)
     elif system_type == 'model_hamiltonian':
-        cases = _model_cases(study_spec, capability_registry)
+        cases = _model_cases(study_spec, capability_registry, resolutions=resolutions)
     else:
         raise ValueError('Unsupported study system_type: {0}'.format(study_spec.system_type))
     if not cases:
         raise ValueError('Study plan contains no cases')
     if study_spec.case_design and not size_policy:
         _check_override_selectors(study_spec.case_design, cases)
+        if _case_design_mode(study_spec.case_design) == 'grid':
+            _check_grid_effects(study_spec.case_design, cases)
     resource_policy = normalize_resource_policy(study_spec.resource_policy)
     platform_registry = default_platform_capability_registry()
     workflow_configuration = compile_study_workflow(
@@ -598,6 +752,10 @@ def build_study_plan(spec: Any, registry: StudyCapabilityView = None) -> StudyPl
         objective=study_spec.objective,
         system_type=system_type,
         cases=cases,
+        input_resolutions=[
+            {'field': path, 'supplied': supplied, 'resolved': resolved, 'case_ids': case_ids}
+            for (path, supplied, resolved), case_ids in resolutions.items()
+        ],
         observables=observables,
         comparison=copy.deepcopy(study_spec.comparison),
         capability_snapshot=study_capability_snapshot(capability_registry),

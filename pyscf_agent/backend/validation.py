@@ -6,7 +6,9 @@ from typing import Any, Dict, List, Optional
 
 from ..input_validation import finite_float, integer_list
 from ..registry import default_registry
-from ..registry.platform import DENSITY_FITTING_AUXBASIS_RECOMMENDATIONS, density_fitting_scopes
+from ..registry.platform import (
+    DENSITY_FITTING_AUXBASIS_RECOMMENDATIONS, density_fitting_scopes, unsupported_active_space_solver_message,
+)
 from ..providers.block2.bond_dimension import target_sector_dimension
 from ..contracts import SAFE_TOKEN_PATTERN, SUPPORTED_AUXBASIS_SETS, TaskSpec, normalize_orbital_processing
 from .active_space_probe import ACTIVE_SPACE_PROBE_MODULE_ID
@@ -613,7 +615,9 @@ def _total_electrons(task_spec: TaskSpec) -> Optional[int]:
 
 def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any]) -> List[Dict[str, Any]]:
     errors = []
-    solver_name = str(task_spec.solver.name or '').strip().lower().replace('-', '_')
+    solver_name = default_registry().canonical_capability_id(
+        task_spec.solver.name, namespace='model_hamiltonian.solver',
+    ) or task_spec.solver.name
     options = task_spec.solver.options if isinstance(task_spec.solver.options, dict) else {}
     if task_spec.embedding.provider == 'libdmet2' and solver_name != 'dmet':
         return [_make_error('validation', 'unsupported_libdmet2_model_solver',
@@ -717,10 +721,11 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
 def _validate_total_spin_scope(task_spec: TaskSpec) -> List[Dict[str, Any]]:
     if not {'total_spin', 'spin_penalty_shift'}.intersection(task_spec.solver.options):
         return []
-    solver = str(task_spec.solver.name or 'fci').strip().lower().replace('-', '_')
+    solver = task_spec.solver.name or 'fci'
     # Molecular CAS defaults to restricted when no reference is specified.
     if (task_spec.task_type == 'molecular' and task_spec.method.name in ('casci', 'casscf')
-            and task_spec.method.restricted is not False and solver == 'fci'):
+            and task_spec.method.restricted is not False
+            and default_registry().canonical_capability_id(solver, namespace='molecular.active_space_solver') == 'fci'):
         return []
     return [_make_error(
         'validation', 'total_spin_requires_restricted_fci_cas',
@@ -732,16 +737,15 @@ def _validate_total_spin_scope(task_spec: TaskSpec) -> List[Dict[str, Any]]:
 
 def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any]]:
     errors = _validate_total_spin_scope(task_spec)
-    solver = str(task_spec.solver.name or '').lower().replace('-', '_')
-    if solver in ('block2', 'dmrg', 'block2_dmrg'):
+    active_space_solver = default_registry().canonical_capability_id(
+        task_spec.solver.name or 'fci', namespace='molecular.active_space_solver',
+    ) or task_spec.solver.name
+    if active_space_solver == 'block2_dmrg':
         from ..providers.block2.config import normalize_block2_options
         try:
             normalize_block2_options(task_spec.solver.options)
         except (TypeError, ValueError) as exc:
             errors.append(_make_error('validation', 'invalid_block2_options', str(exc)))
-    active_space_solver = str(task_spec.solver.name or 'fci').strip().lower().replace('-', '_')
-    if active_space_solver in ('dmrg', 'block2'):
-        active_space_solver = 'block2_dmrg'
     solver_options = task_spec.solver.options if isinstance(task_spec.solver.options, dict) else {}
     spin_target = None
     if 'total_spin' in solver_options or 'spin_penalty_shift' in solver_options:
@@ -814,6 +818,13 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
             details={'nroots': raw_nroots},
         ))
 
+    if (nroots_valid and state_capable_method and requested_nroots == 1
+            and 'excited_states' in task_spec.analysis.outputs):
+        errors.append(_make_error(
+            'validation', 'excited_states_require_multiple_roots',
+            'Request at least two roots for excited_states or omit solver.options.nroots.',
+            details={'nroots': requested_nroots},
+        ))
     if ((requests_state_roots or spin_target) and nroots_valid
             and task_spec.method.name in ('casci', 'casscf')):
         ncas_value = task_spec.active_space.ncas
@@ -986,7 +997,7 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
             'unused_manual_orbital_order',
             'orbital_order is only valid when orbital_ordering is manual.',
         ))
-    block2_solver = str(task_spec.solver.name or '').strip().lower().replace('-', '_') in ('block2_dmrg', 'block2', 'dmrg')
+    block2_solver = active_space_solver == 'block2_dmrg'
     if orbital_ordering != 'canonical' and not block2_solver and not active_space_probe:
         errors.append(_make_error(
             'validation',
@@ -1010,7 +1021,7 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
             errors.append(_make_error(
                 'validation',
                 'unsupported_active_space_solver',
-                'Unsupported active-space solver: {0}.'.format(task_spec.solver.name),
+                unsupported_active_space_solver_message(task_spec.solver.name),
                 details={'supported_solvers': ['fci', 'block2_dmrg']},
             ))
         if active_space_solver == 'block2_dmrg':

@@ -1,18 +1,18 @@
 from __future__ import annotations
 
-from pyscf_agent.serialization import json_fingerprint
+from pyscf_agent.serialization import json_fingerprint, same_json
 
 
 import copy
 import json
 import time
+from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
 from uuid import uuid4
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 from pyscf_agent.artifacts import default_artifact_repository
-from pyscf_agent.registry import default_registry as default_platform_capability_registry
 from pyscf_agent.paths import resolve_work_dir
 from pyscf_agent.executors import (
     BatchExecutionResult,
@@ -33,13 +33,24 @@ from pyscf_agent.lifecycle import (
 )
 from pyscf_agent.workflow_gates import gate_artifact_documents
 
+from .case_runs import (
+    current_run, discard_unsubmitted, finish_run, is_pending, prepare_run,
+    record_blocked, report_case, retired_receipt, run_binding, update_submission, used_run_id,
+)
 from .locking import study_lock
 from .planner import build_study_plan
 from .study_state import REPORT_LOCK, case_index, load_checkpoint, read_json, checkpoint_payload
-from .study_state import checkpoint_artifact as _checkpoint_artifact
+from .case_dependencies import (
+    blocked_dependency_report, resolve_case_initial_state as _resolve_case_initial_state,
+    uses_projected_1rdm, uses_solver_continuation,
+)
 from .reports import merge_case_records, update_study_report
-from pyscf_agent.schema_contracts import ADAPTIVE_STUDY_REPORT_SCHEMA
-from .costing import require_plan_cost_approval
+from .study_store import StudyStore
+from .case_summary import case_summary as _case_summary, comparison_table_text, observable_artifact_payload, study_summary
+from .costing import (
+    CostApprovalRequired, check_retry_budget, ensure_plan_cost_estimate,
+    execution_resource_policy, merge_resource_policy,
+)
 from .execution_receipts import (
     StudyExecutionInterrupted,
     StudyExecutionBusy as StudyExecutionBusy,
@@ -59,59 +70,9 @@ from .gates.runtime import evaluate_study_gates
 from .gates.presentation import build_report_workflow_from_gate_decisions
 from .postprocessing import run_postprocessing
 from .schema import StudyCase, StudyPlan, StudyReport
+from .normalization import normalize_system_type
 from computational_study_agent.datasets.hamiltonian.finalize import finalize_hamiltonian_dataset
 
-
-MODEL_ENERGY_PARAMETER_COLUMNS = {
-    'u',
-    't',
-    'v',
-    'epsilon',
-    'effective_t',
-    'effective_v',
-    'omega',
-    'phononomega',
-    'phonon_omega',
-    'electronphonong',
-    'electron_phonon_g',
-    'g',
-}
-MODEL_ENERGY_PARAMETER_PREFIXES = (
-    'u_',
-    't_',
-    'v_',
-    'epsilon_',
-    'omega_',
-    'phonon_omega_',
-    'phononomega_',
-    'g_',
-    'electron_phonon_g_',
-    'electronphonong_',
-)
-
-MODEL_ENERGY_OBSERVABLE_COLUMNS = {
-    item.id
-    for item in default_platform_capability_registry().observables(
-        namespace='model_hamiltonian.observable',
-        planner_allowed=True,
-    )
-    if item.unit == 'energy'
-}
-MODEL_OBSERVABLE_SUMMARY_COLUMNS = {
-    item.id: item.comparison_field
-    for item in default_platform_capability_registry().observables(
-        namespace='model_hamiltonian.observable',
-        planner_allowed=True,
-    )
-    if item.comparison_field
-}
-MODEL_POSTPROCESSING_METRICS = tuple(
-    default_platform_capability_registry().observables(
-        namespace='postprocessing.metric',
-        system_type='model_hamiltonian',
-        backend_allowed=True,
-    )
-)
 
 STUDY_STATE_SCHEMA = 'pyscf-agent.study-state.v1'
 AWAITING_RESULTS_SUMMARY = 'Awaiting updated task results.'
@@ -133,30 +94,27 @@ def _serialized_execution(function):
     return guarded
 
 
-def _case_fingerprint(case) -> str:
-    """Fingerprint the computational contract, rather than its display label."""
-    return json_fingerprint({
-        'request': case.request,
-        'variables': case.variables,
-        'operations': case.operations,
-        'model_spec': case.model_spec,
-    })
+def _same_case(case, record) -> bool:
+    """Compare the saved computational inputs, not the display label."""
+    return isinstance(record.get('request'), dict) and all(
+        same_json(getattr(case, key), record[key])
+        for key in ('request', 'variables', 'operations') if key in record
+    )
 
 
-def _study_fingerprint(plan: StudyPlan) -> str:
-    payload = {
-        'system_type': plan.system_type,
-        'observables': plan.observables,
-        'comparison': plan.comparison,
-        'resource_policy': plan.resource_policy,
-        'cases': [
-            {'case_id': case.case_id, 'fingerprint': _case_fingerprint(case)}
-            for case in plan.cases
-        ],
-    }
-    if plan.lattice_size_convergence:
-        payload['lattice_size_convergence'] = plan.lattice_size_convergence
-    return json_fingerprint(payload)
+def _dependency_block(checkpoint):
+    """The reason a case was blocked before it could be submitted."""
+    run = current_run(checkpoint)
+    if run.get('status') != 'blocked' or run.get('run_id'):
+        return None
+    return ((checkpoint.get('task_report') or {}).get('validation_errors') or [None])[0]
+
+
+def bound_case_request(case, checkpoint, attempt):
+    """Recover the exact submitted inputs while the case definition is unchanged."""
+    if not attempt or not same_json(attempt['definition'], case.request):
+        return None
+    return replace(case, request=current_run(checkpoint)['request'])
 
 
 def _sanitize_run_token(value: str) -> str:
@@ -216,7 +174,6 @@ def _load_study_state(path: Path, plan: StudyPlan, *, initial_cases=None) -> Dic
     default = {
         'schema': STUDY_STATE_SCHEMA,
         'study_id': plan.study_id,
-        'study_fingerprint': _study_fingerprint(plan),
         'orbital_storage': 'artifacts',
         'lifecycle': copy.deepcopy(plan.lifecycle),
         'cases': initial_cases or {},
@@ -228,20 +185,30 @@ def _load_study_state(path: Path, plan: StudyPlan, *, initial_cases=None) -> Dic
     payload = load_checkpoint(path, plan.study_id)
     if payload.get('parent_study'):
         raise ValueError('Historical child execution is read-only; resume tasks under the original Study')
-    payload['study_fingerprint'] = _study_fingerprint(plan)
+    payload.pop('study_fingerprint', None)
     if not isinstance(payload.get('lifecycle'), dict):
         payload['lifecycle'] = copy.deepcopy(plan.lifecycle)
     return payload
 
 
-def _study_context(study_dir, plan, supplied_report, *, review_kind, collect_only):
+def _bind_stored_request(case, stored):
+    """Recover an unchanged case's original spelling without relaxing its identity."""
+    if not stored or same_json(case.request, stored.get('request')):
+        return case
+    original = StudyCase.from_dict(stored)
+    if (_same_case(replace(case, request=original.request), stored)
+            and same_json(case.inputs, original.inputs)):
+        return replace(case, request=original.request, prepared_task=original.prepared_task)
+    return case
+
+
+def _study_context(study_dir, plan, supplied_report, *, review_kind, collect_only, retry=False):
     """Load one Study and keep its complete task plan across subset executions."""
     if supplied_report is not None and supplied_report.get('study_id') != plan.study_id:
         raise ValueError('The reviewed plan and report must belong to the same Study')
-    adaptive_path = study_dir / 'adaptive-study-report.json'
-    report_path = adaptive_path if adaptive_path.exists() or (
-        (supplied_report or {}).get('schema') == ADAPTIVE_STUDY_REPORT_SCHEMA
-    ) else study_dir / 'study-report.json'
+    store = StudyStore(study_dir)
+    adaptive_path = store.adaptive_report_path
+    report_path = store.report_path(supplied_report)
     persisted = report_path.is_file()
     previous = read_json(report_path) if persisted else copy.deepcopy(supplied_report or {})
     if previous and (previous.get('study_id') != plan.study_id or previous.get('system_type') != plan.system_type):
@@ -252,11 +219,13 @@ def _study_context(study_dir, plan, supplied_report, *, review_kind, collect_onl
         for case in previous_cases.values()
     ):
         raise ValueError('Historical results require saved execution evidence; the supplied report is read-only')
-    plan_path = study_dir / 'study-plan.json'
+    plan_path = store.plan_path
     saved = read_json(plan_path) if plan_path.is_file() else None
     if saved and saved.get('study_id') != plan.study_id:
         raise ValueError('Saved plan belongs to a different Study')
     known = case_index(saved['cases'] if saved else list(previous_cases.values()), 'Stored Study plan')
+    if saved and not retry and not review_kind:
+        plan.cases = [_bind_stored_request(case, known.get(case.case_id)) for case in plan.cases]
     selected = case_index([case.to_dict() for case in plan.cases], 'Execution plan')
     if review_kind and known and not set(selected).issubset(known):
         raise ValueError('Review contains tasks outside the Study')
@@ -264,16 +233,21 @@ def _study_context(study_dir, plan, supplied_report, *, review_kind, collect_onl
     base_cases = saved['cases'] if saved else [
         StudyCase.from_dict(case).to_dict() for case in previous_cases.values()
     ]
-    if collect_only and saved:
+    if retry:
+        # An approved retry describes one attempt, never a new Study definition.
+        if not saved or not set(selected).issubset(known):
+            raise ValueError('Retry requires a saved Study containing every selected case')
+    elif collect_only and saved:
         # The persisted plan defines the work already submitted. A subset is a view, not a new plan.
-        if any(key not in known or _case_fingerprint(StudyCase.from_dict(case)) !=
-               _case_fingerprint(StudyCase.from_dict(known[key])) for key, case in selected.items()):
+        if any(key not in known or not _same_case(StudyCase.from_dict(case), known[key])
+               for key, case in selected.items()):
             raise ValueError('Collect inputs differ from the executed plan')
     else:
         full['cases'] = merge_case_records(base_cases, list(selected.values()))
         full['observables'] = list(dict.fromkeys((full.get('observables') or []) + plan.observables))
-        full['resource_policy'] = copy.deepcopy(plan.resource_policy)
-        full['cost_estimate'] = copy.deepcopy(plan.cost_estimate)
+        if len(full['cases']) == len(selected):
+            full['resource_policy'] = copy.deepcopy(plan.resource_policy)
+            full['cost_estimate'] = copy.deepcopy(plan.cost_estimate)
     full_plan = StudyPlan.from_dict(full)
 
     # Import completed pre-existing stage/child results once, without submitting or moving runs.
@@ -286,6 +260,7 @@ def _study_context(study_dir, plan, supplied_report, *, review_kind, collect_onl
         reference = case.pop('task_reference', None)
         source = Path(reference['checkpoint']).resolve() if reference else state_path
         if source != state_path:
+            source.relative_to(study_dir.resolve().parent)
             if source not in loaded:
                 loaded[source] = load_checkpoint(source, reference['study_id'])
             state = loaded[source]
@@ -293,7 +268,7 @@ def _study_context(study_dir, plan, supplied_report, *, review_kind, collect_onl
             if owner and owner.get('study_id') != plan.study_id:
                 raise ValueError('Historical execution belongs to a different Study')
             case = copy.deepcopy(state['cases'].get(key) or {})
-            if not case or (case.get('execution') or {}).get('pending'):
+            if not case or is_pending(case):
                 raise ValueError('Collect the historical execution before migrating its tasks')
             initial_cases = initial_cases or {}
         if initial_cases is not None:
@@ -301,7 +276,6 @@ def _study_context(study_dir, plan, supplied_report, *, review_kind, collect_onl
             case.pop('task_reference', None)
             case.setdefault('attempt_count', 1 if case.get('task_report') else 0)
             case.setdefault('task_report', {'execution_status': 'not_executed', 'structured_results': {}})
-            case.setdefault('case_fingerprint', _case_fingerprint(StudyCase.from_dict(case)))
             initial_cases[key] = case
     if initial_cases:
         # Historical retries may have changed the request as well as the result.
@@ -323,7 +297,7 @@ def _complete_task_view(plan, state, updated_cases, previous, study_dir):
     cases, comparison = [], []
     for case in plan.cases:
         key = case.case_id
-        record = copy.deepcopy(changed.get(key) or state['cases'].get(key) or case.to_dict())
+        record = copy.deepcopy(report_case(changed.get(key) or state['cases'].get(key) or case.to_dict()))
         record.pop('task_reference', None)
         execution = record.get('execution') or {}
         if execution.get('pending') or not record.get('task_report'):
@@ -374,7 +348,6 @@ def _checkpoint_case_report(
     case,
     task_report: Dict[str, Any],
     *,
-    case_fingerprint: str,
     attempt_count: int,
     execution_source: str,
 ) -> Dict[str, Any]:
@@ -385,146 +358,9 @@ def _checkpoint_case_report(
         'operations': copy.deepcopy(case.operations),
         'request': copy.deepcopy(case.request),
         'task_report': copy.deepcopy(task_report),
-        'case_fingerprint': case_fingerprint,
         'attempt_count': int(attempt_count),
         'execution_source': execution_source,
     }
-
-
-def _resolve_case_density_state(
-    case,
-    study_state: Dict[str, Any],
-):
-    """Resolve an adjacent-case 1RDM dependency immediately before execution."""
-    resolved_case = copy.deepcopy(case)
-    request = resolved_case.request if isinstance(resolved_case.request, dict) else {}
-    initial_state = request.get('initial_state') if isinstance(request.get('initial_state'), dict) else None
-    if not initial_state or initial_state.get('mode') != 'projected_1rdm':
-        return resolved_case, None
-    artifact = initial_state.get('source_artifact')
-    if isinstance(artifact, dict) and artifact.get('path'):
-        return resolved_case, None
-
-    source_case_id = str(
-        initial_state.get('source_case_id')
-        or (artifact.get('deferred_case_id') if isinstance(artifact, dict) else '')
-        or ''
-    ).strip()
-    if not source_case_id:
-        return resolved_case, 'Projected-1RDM continuation is missing source_case_id.'
-    source_checkpoint = (
-        study_state.get('cases', {}).get(source_case_id)
-        if isinstance(study_state.get('cases'), dict)
-        else None
-    )
-    source_report = (
-        source_checkpoint.get('task_report')
-        if isinstance(source_checkpoint, dict)
-        and isinstance(source_checkpoint.get('task_report'), dict)
-        else {}
-    )
-    source_status = str(source_report.get('execution_status') or '').strip().lower()
-    source_artifact = _checkpoint_artifact(source_checkpoint or {}, 'one_particle_state')
-    if source_status != 'succeeded' or not source_artifact:
-        return resolved_case, (
-            'Projected-1RDM continuation for {0} requires the succeeded preceding branch case {1} '
-            'and its one_particle_state artifact; the dependency is currently unavailable.'
-        ).format(case.case_id, source_case_id)
-    initial_state['source_case_id'] = source_case_id
-    initial_state['source_artifact'] = source_artifact
-    request['initial_state'] = initial_state
-    resolved_case.request = request
-    return resolved_case, None
-
-
-def _resolve_case_initial_state(case, study_state: Dict[str, Any]):
-    """Resolve density and orbital artifact dependencies using the saved parent Run.
-
-    An orbital_restart_manifest or restart_manifest may be a deferred reference containing
-    source_case_id and artifact_kind. It becomes the parent's persisted artifact
-    path; checkpoint compatibility remains the receiving solver's responsibility.
-    """
-    resolved, error = _resolve_case_density_state(case, study_state)
-    if error:
-        return resolved, error
-    from .dmet_continuation import resolve_dmet_density
-    error = resolve_dmet_density(resolved, study_state)
-    if error:
-        return resolved, error
-    request = resolved.request if isinstance(resolved.request, dict) else {}
-    solver = request.get('solver') if isinstance(request.get('solver'), dict) else {}
-    options = solver.get('options') if isinstance(solver.get('options'), dict) else {}
-    if options.get('orbital_restart_manifest') and options.get('restart_manifest'):
-        return resolved, 'Orbital-only continuation cannot also request an MPS restart.'
-    option_key = 'restart_manifest' if options.get('restart_manifest') else 'orbital_restart_manifest'
-    reference = options.get(option_key)
-    if not isinstance(reference, dict) or 'source_case_id' not in reference:
-        return resolved, None
-    source_id = str(reference.get('source_case_id') or '').strip()
-    artifact_kind = str(reference.get('artifact_kind') or '').strip()
-    if (set(reference) - {'source_case_id', 'artifact_kind'} or not source_id
-            or not artifact_kind or source_id == case.case_id):
-        return resolved, 'Invalid deferred orbital artifact reference: require a preceding source_case_id and artifact_kind only.'
-    cases = study_state.get('cases') or {}
-    checkpoint = cases.get(source_id) or {}
-    source_report = checkpoint.get('task_report') or {}
-    artifact = _checkpoint_artifact(checkpoint, artifact_kind)
-    if source_report.get('execution_status') != 'succeeded' or not artifact:
-        return resolved, (
-            'Orbital continuation for {0} requires the succeeded preceding case {1} '
-            'and its {2} artifact; the dependency is currently unavailable.'
-        ).format(case.case_id, source_id, artifact_kind)
-    results = source_report.get('structured_results') or {}
-    if results.get('converged') is False:
-        return resolved, 'Orbital continuation requires a converged source case: {0}.'.format(source_id)
-    options[option_key] = artifact['path']
-    provenance_key = 'restart_provenance' if option_key == 'restart_manifest' else 'orbital_restart_provenance'
-    provenance = copy.deepcopy(options.get(provenance_key) or {})
-    provenance.update(source_case_id=source_id, source_run_id=source_report.get('run_id'),
-                      source_artifact=artifact,
-                      transfer='orbitals_and_mps' if option_key == 'restart_manifest' else 'orbitals_only')
-    options[provenance_key] = provenance
-    return resolved, None
-
-
-def _blocked_dependency_report(
-    case,
-    *,
-    message: str,
-    work_dir: Path,
-    run_id: str,
-) -> Dict[str, Any]:
-    request = case.request if isinstance(case.request, dict) else {}
-    return {
-        'execution_status': 'blocked',
-        'work_dir': str(work_dir),
-        'run_id': run_id,
-        'validation_errors': [message],
-        'analysis_summary': 'Task was not executed: {0}'.format(message),
-        'structured_results': {
-            'task_type': request.get('task_type') or 'molecular',
-            'method': request.get('method'),
-        },
-        'artifacts': [],
-    }
-
-
-def _uses_projected_1rdm(case: Any) -> bool:
-    request = case.request if isinstance(getattr(case, 'request', None), dict) else {}
-    initial_state = (
-        request.get('initial_state')
-        if isinstance(request.get('initial_state'), dict)
-        else {}
-    )
-    return str(initial_state.get('mode') or '').strip().lower() == 'projected_1rdm'
-
-
-def _uses_solver_continuation(case: Any) -> bool:
-    request = case.request if isinstance(getattr(case, 'request', None), dict) else {}
-    solver = request.get('solver') if isinstance(request.get('solver'), dict) else {}
-    options = solver.get('options') if isinstance(solver.get('options'), dict) else {}
-    return bool(options.get('orbital_restart_manifest') or options.get('restart_manifest')
-                or options.get('reference_density_source'))
 
 
 def _supports_independent_batch(executor: TaskExecutor) -> bool:
@@ -544,19 +380,15 @@ def _case_execution_context(
     max_case_attempts: int,
 ) -> Dict[str, Any]:
     execution_case, dependency_error = _resolve_case_initial_state(case, study_state)
-    fingerprint = _case_fingerprint(execution_case)
-    if dependency_error:
-        fingerprint = json_fingerprint({
-            'case': fingerprint,
-            'dependency_error': dependency_error,
-        })
     checkpoint = study_state['cases'].get(case.case_id)
-    checkpoint_matches = (
-        resume
-        and isinstance(checkpoint, dict)
-        and checkpoint.get('case_fingerprint') == fingerprint
+    same_inputs = (
+        isinstance(checkpoint, dict)
         and isinstance(checkpoint.get('task_report'), dict)
+        and _dependency_block(checkpoint) == dependency_error
+        # A blocked case saves its definition because its donor is unresolved.
+        and _same_case(case if dependency_error else execution_case, checkpoint)
     )
+    checkpoint_matches = resume and same_inputs
     previous_status = str(
         (checkpoint.get('task_report') or {}).get('execution_status')
         if isinstance(checkpoint, dict)
@@ -598,7 +430,7 @@ def _case_execution_context(
     return {
         'execution_case': execution_case,
         'dependency_error': dependency_error,
-        'fingerprint': fingerprint,
+        'same_inputs': same_inputs,
         'checkpoint': checkpoint,
         'checkpoint_matches': checkpoint_matches,
         'previous_attempts': previous_attempts,
@@ -643,6 +475,14 @@ def _save_state(path: Path, state: Dict[str, Any]) -> None:
                            description='Per-case results and current execution association')
 
 
+def _check_receipt_job(checkpoint, job):
+    run = current_run(checkpoint)
+    if (not job or run.get('run_id') != job.run_id
+            or run.get('job_id', job.job_id) != job.job_id
+            or run.get('backend_job_id', job.backend_job_id) != job.backend_job_id):
+        raise ValueError('Execution receipt does not match the current task run')
+
+
 def _collect_receipt(executor, path: Path, state, contexts, state_path, *, wait: bool) -> BatchExecutionResult:
     receipt = load_receipt(path)
     jobs = jobs_from_receipt(receipt) if receipt else {}
@@ -653,6 +493,18 @@ def _collect_receipt(executor, path: Path, state, contexts, state_path, *, wait:
     # Validate the target before querying or fetching a persisted handle.
     if not same_executor(receipt.get('executor'), executor):
         raise ValueError('Execution receipt belongs to a different executor')
+    recovered = {}
+    for context in contexts:
+        key = context['execution_case'].case_id
+        checkpoint = state['cases'][key]
+        _check_receipt_job(checkpoint, jobs.get(key))
+        # A crash can leave the submitted receipt durable before its job IDs
+        # reached the checkpoint. Repair that association without resubmission.
+        if 'runs' in checkpoint and not current_run(checkpoint).get('job_id'):
+            recovered[key] = update_submission(checkpoint, job=jobs[key])
+    if recovered:
+        state['cases'].update(recovered)
+        _save_state(state_path, state)
     batches = batches_from_receipt(receipt)
     if not wait and receipt.get('status') != 'collected':
         inspected = inspect_receipt(receipt, executor)
@@ -698,7 +550,7 @@ def _finish_cases(state, contexts, result, state_path, *, expected_runs=None):
     if not isinstance(result, BatchExecutionResult):
         raise ExecutorContractError('Batch executor must return a BatchExecutionResult')
     current = {
-        c['execution_case'].case_id: state['cases'][c['execution_case'].case_id]['execution']['run_id']
+        c['execution_case'].case_id: current_run(state['cases'][c['execution_case'].case_id])['run_id']
         for c in contexts
     }
     expected = expected_runs if expected_runs is not None else current
@@ -716,18 +568,11 @@ def _finish_cases(state, contexts, result, state_path, *, expected_runs=None):
     for context in contexts:
         case = context['execution_case']
         previous = state['cases'][case.case_id]
-        execution = copy.deepcopy(previous['execution'])
-        task_report = copy.deepcopy(result.reports[case.case_id])
-        execution['pending'] = False
-        execution.pop('previous', None)
         checkpoint = _checkpoint_case_report(
-            case, task_report, case_fingerprint=context['fingerprint'],
-            attempt_count=execution['attempt_count'], execution_source='executed',
+            case, result.reports[case.case_id],
+            attempt_count=current_run(previous)['attempt_count'], execution_source='executed',
         )
-        checkpoint['execution'] = execution
-        from .dmet_branches import preserve_candidates
-        preserve_candidates(previous, checkpoint)
-        state['cases'][case.case_id] = checkpoint
+        state['cases'][case.case_id] = finish_run(previous, checkpoint)
     _save_state(state_path, state)
     return result
 
@@ -753,15 +598,17 @@ def _settle_submission(receipt, path, state, state_path, *, submitted, unknown):
         accepted = receipt_subset(receipt, submitted)
         accepted.update(status='submitted')
         write_receipt(path, accepted)
+    jobs = jobs_from_receipt(receipt)
     for case_id in receipt['task_ids']:
         checkpoint = state['cases'][case_id]
-        execution = checkpoint['execution']
         if case_id in submitted:
-            checkpoint['attempt_count'] = execution['attempt_count']
+            updated = update_submission(checkpoint, job=jobs[case_id])
         elif case_id in unknown:
-            execution['receipt_path'] = str(unknown_path)
-        elif execution.get('previous'):
-            state['cases'][case_id] = execution['previous']
+            updated = update_submission(checkpoint, unknown_path=unknown_path)
+        else:
+            updated = discard_unsubmitted(checkpoint)
+        if updated:
+            state['cases'][case_id] = updated
         else:
             del state['cases'][case_id]
     _save_state(state_path, state)
@@ -786,26 +633,30 @@ def _raise_incomplete_submission(message, receipt, *, submitted, unknown, unsubm
 
 def _execute_contexts(plan, executor, contexts, study_work_dir, state, *, locale,
                       resource_profile, independent):
+    from .provider_preflight import runs_locally, unavailable_provider_issues
+    from .task_input import resolve_study_task
+
     state_path = study_work_dir / 'study-state.json'
+    system_type = normalize_system_type(plan.system_type)
     tasks = []
     for context in contexts:
         case = context['execution_case']
         attempt = context['previous_attempts'] + 1
         run_id = _case_run_id(case.case_id)
-        if (attempt > 1 or (study_work_dir / 'cases' / run_id).exists()
-                or any(run_id == task.run_id for task in tasks)):
+        if (attempt > 1 or used_run_id(context['checkpoint'], run_id)
+                or (study_work_dir / 'cases' / run_id).exists() or any(run_id == task.run_id for task in tasks)):
             run_id += '-attempt-{0}-{1}'.format(attempt, uuid4().hex[:8])
-        request = case.request
-        if plan.system_type == 'molecular':
-            from .task_input import prepare_molecular_task
-
-            request, errors = prepare_molecular_task(case)
-            if errors:
-                raise ValueError('{0}: {1}'.format(
-                    case.case_id, '; '.join(error['message'] for error in errors)))
-        tasks.append(BatchTask(task_id=case.case_id, request=_request_text(request),
+        resolved = resolve_study_task(case, system_type, reuse_compiled=True)
+        if resolved.errors or resolved.deferred or resolved.task_spec is None:
+            message = '; '.join(error['message'] for error in resolved.errors)
+            raise ValueError('{0}: {1}'.format(case.case_id, message or 'Unresolved task dependency'))
+        tasks.append(BatchTask(task_id=case.case_id, request=_request_text(resolved.task_spec),
                                channel='study', locale=locale,
                                work_dir=str(study_work_dir / 'cases'), run_id=run_id))
+    if runs_locally(executor):
+        issues = unavailable_provider_issues(context['execution_case'] for context in contexts)
+        if issues:
+            raise ValueError('; '.join(issue.message for issue in issues))
     recoverable_batch = _supports_recoverable_batch(executor)
     recoverable = recoverable_batch or _supports_process_submission(executor)
     path = None
@@ -814,31 +665,22 @@ def _execute_contexts(plan, executor, contexts, study_work_dir, state, *, locale
                 study_work_dir / 'execution-receipts' / tasks[0].run_id / 'execution-receipt.json')
         if path.exists():
             path = study_work_dir / 'execution-receipts' / ('batch-' + uuid4().hex) / 'execution-receipt.json'
+        if not state_path.exists():
+            _save_state(state_path, state)
     for context, task in zip(contexts, tasks):
-        checkpoint = copy.deepcopy(context['checkpoint'] or {})
-        checkpoint.update(case_id=task.task_id, case_fingerprint=context['fingerprint'],
-                          attempt_count=context['previous_attempts'])
-        checkpoint['execution'] = {
-            'run_id': task.run_id, 'pending': True,
-            'attempt_count': context['previous_attempts'] + 1,
-            'receipt_path': str(path) if path else None,
-        }
-        if context['checkpoint']:
-            checkpoint['execution']['previous'] = copy.deepcopy(context['checkpoint'])
-        state['cases'][task.task_id] = checkpoint
-    _save_state(state_path, state)
+        state['cases'][task.task_id] = prepare_run(context, task, path)
     kwargs = {'resource_profile': resource_profile} if resource_profile else {}
     if recoverable:
         receipt = new_receipt(
-            study_id=plan.study_id, study_fingerprint=_study_fingerprint(plan),
-            task_fingerprints={t.task_id: json_fingerprint({'request': t.request, 'channel': t.channel,
-                                                      'locale': t.locale, 'run_id': t.run_id}) for t in tasks},
+            study_id=plan.study_id, task_ids=[task.task_id for task in tasks],
             executor=executor, batches=[], resource_profile=resource_profile,
-            case_fingerprints={context['execution_case'].case_id: context['fingerprint']
-                               for context in contexts},
         )
-        # Persist intent BEFORE crossing the transport boundary. If submission
-        # raises or the process dies before handle persistence, do not resubmit.
+        # Publish a recoverable intent before publishing its checkpoint link.
+        # Only a prepared receipt proves we never crossed the transport boundary.
+        receipt['status'] = 'prepared'
+        receipt['run_ids'] = {task.task_id: task.run_id for task in tasks}
+        write_receipt(path, receipt)
+        _save_state(state_path, state)
         receipt['status'] = 'submission_unknown'
         write_receipt(path, receipt)
         try:
@@ -870,20 +712,22 @@ def _execute_contexts(plan, executor, contexts, study_work_dir, state, *, locale
         except Exception as exc:
             receipt['last_error'] = '{0}: {1}'.format(type(exc).__name__, exc)
             write_receipt(path, receipt)
+            for task in tasks:
+                state['cases'][task.task_id] = update_submission(state['cases'][task.task_id], unknown_path=path)
+            _save_state(state_path, state)
             raise StudyExecutionInterrupted(
                 'Submission outcome is unknown. Reconcile the existing job before starting another execution.',
                 receipt,
             ) from exc
         receipt['status'] = 'submitted'
         write_receipt(path, receipt)
-        for task in tasks:
-            state['cases'][task.task_id]['attempt_count'] = state['cases'][task.task_id]['execution']['attempt_count']
-        _save_state(state_path, state)
+    jobs = jobs_from_receipt(receipt) if recoverable else {}
+    for task in tasks:
+        state['cases'][task.task_id] = update_submission(state['cases'][task.task_id], job=jobs.get(task.task_id))
+    _save_state(state_path, state)
+    if recoverable:
         result = _collect_receipt(executor, path, state, contexts, state_path, wait=True)
     else:
-        for task in tasks:
-            state['cases'][task.task_id]['attempt_count'] = state['cases'][task.task_id]['execution']['attempt_count']
-        _save_state(state_path, state)
         if independent:
             result = executor.execute_independent_tasks(tasks, **kwargs)
         else:
@@ -895,31 +739,67 @@ def _execute_contexts(plan, executor, contexts, study_work_dir, state, *, locale
     return result
 
 
-def _adopt_legacy_receipts(plan, executor, state, study_work_dir):
+def _recover_prepared_receipt(receipt, path, state, study_work_dir):
+    """Discard a pre-transport intent, restoring prior attempts as a unit."""
+    path.resolve().relative_to(study_work_dir.resolve())
+    if jobs_from_receipt(receipt) or not receipt.get('run_ids'):
+        raise ValueError('Invalid prepared submission receipt')
+    linked = {
+        key: case['execution'] for key, case in state['cases'].items()
+        if (case.get('execution') or {}).get('receipt_path') == str(path)
+    }
+    if not linked:
+        # Interrupted after writing intent but before indexing any pending cases.
+        path.unlink(missing_ok=True)
+        return
+    if (set(linked) != set(receipt['task_ids']) or any(
+        not entry['pending'] or entry['run_id'] != receipt['run_ids'].get(key)
+        for key, entry in linked.items()
+    )):
+        raise ValueError('Prepared receipt does not match its pending attempts')
+    _settle_submission(receipt, path, state, study_work_dir / 'study-state.json',
+                       submitted=[], unknown=[])
+
+
+def _adopt_legacy_receipts(plan, executor, state, study_work_dir, stored_cases):
     changed = False
     for path in discover_receipts(study_work_dir):
         receipt = load_receipt(path)
         if receipt.get('study_id') != plan.study_id:
+            continue
+        if receipt.get('status') == 'prepared':
+            _recover_prepared_receipt(receipt, path, state, study_work_dir)
             continue
         handles = jobs_from_receipt(receipt)
         for case in plan.cases:
             checkpoint = state['cases'].get(case.case_id) or {}
             if checkpoint.get('execution') or case.case_id not in handles:
                 continue
+            # A dependency block records a decision without launching a Run.
+            # Its retired receipt must never be adopted as the current result.
+            if current_run(checkpoint).get('status') == 'blocked':
+                if receipt.get('status') != 'collected' or not retired_receipt(
+                    checkpoint, path, handles[case.case_id].run_id,
+                ):
+                    raise ValueError('Execution receipt conflicts with a blocked task: ' + case.case_id)
+                continue
             if state.get('execution_associations_version') == 1:
                 raise ValueError('Execution association is missing for a persisted receipt')
             # A complete v1 checkpoint remains usable without inventing a retry.
             resolved, error = _resolve_case_initial_state(case, state)
             finished = isinstance(checkpoint.get('task_report'), dict)
-            if not finished and (error or receipt.get('study_fingerprint') != _study_fingerprint(plan)
+            if not finished and (error or not _same_case(case, stored_cases.get(case.case_id) or {})
                                  or not same_executor(receipt.get('executor'), executor)):
                 raise ValueError('Legacy pending receipt does not match the execution request')
             attempt = checkpoint.get('attempt_count', 1)
             checkpoint.update(case_id=case.case_id, attempt_count=attempt)
-            checkpoint.setdefault('case_fingerprint', _case_fingerprint(resolved))
+            for key in ('request', 'variables', 'operations') if finished else ():
+                checkpoint.setdefault(key, copy.deepcopy(getattr(resolved, key)))
             checkpoint['execution'] = {'run_id': handles[case.case_id].run_id,
                                        'receipt_path': str(path), 'pending': not finished,
                                        'attempt_count': attempt}
+            if not finished:
+                checkpoint['execution']['pending_request'] = resolved.request
             state['cases'][case.case_id] = checkpoint
             changed = True
     if changed:
@@ -927,24 +807,68 @@ def _adopt_legacy_receipts(plan, executor, state, study_work_dir):
     state['execution_associations_version'] = 1
 
 
+def _recall_submitted_requests(state, stored_cases):
+    """Pending runs saved before 0.3.1 left their request only in the Study plan."""
+    for case_id, checkpoint in state['cases'].items():
+        if is_pending(checkpoint) and current_run(checkpoint).get('request') is None and case_id in stored_cases:
+            resolved, _error = _resolve_case_initial_state(StudyCase.from_dict(stored_cases[case_id]), state)
+            checkpoint['execution']['pending_request'] = resolved.request
+
+
+def _verify_collected_association(study_dir, study_id, case_id, checkpoint, executor):
+    """Check the receipt owner, including completed runs imported from earlier stages."""
+    execution = checkpoint['execution']
+    receipt_file = Path(execution['receipt_path']).resolve()
+    root = study_dir.resolve()
+    if len(receipt_file.relative_to(root.parent).parts) < 2:
+        raise ValueError('Execution receipt is outside the Study directory')
+    # Nested adaptive stages and legacy siblings both own their own receipts.
+    # Resolve the closest checkpoint without leaving the runs directory.
+    owner = receipt_file.parent
+    while owner != root.parent and not (owner / 'study-state.json').is_file():
+        owner = owner.parent
+    if owner == root.parent:
+        raise ValueError('Execution receipt has no owning Study checkpoint')
+    if owner != root:
+        study_id = owner.name
+        source_path = (owner / 'study-state.json').resolve()
+        source_path.relative_to(owner)
+        original = load_checkpoint(source_path, study_id, include_reports=False)
+        parent = original.get('parent_study') or {}
+        if parent and parent.get('study_id') != root.name:
+            raise ValueError('Historical execution belongs to a different Study')
+        source = original['cases'].get(case_id) or {}
+        origin = source.get('execution') or {}
+        if (origin.get('pending') or origin.get('run_id') != execution['run_id']
+                or origin.get('receipt_path') != execution['receipt_path']
+                or not same_json(source.get('request'), checkpoint.get('request'))):
+            raise ValueError('Execution receipt does not match the historical run')
+    receipt = load_receipt(receipt_file)
+    if not receipt or receipt.get('study_id') != study_id:
+        raise ValueError('Execution receipt missing or belongs to a different study')
+    if not same_executor(receipt.get('executor'), executor):
+        raise ValueError('Collection target differs from the submitted execution')
+    handle = jobs_from_receipt(receipt).get(case_id)
+    _check_receipt_job(checkpoint, handle)
+
+
 def _resume_pending_cases(plan, executor, state, study_work_dir, *, collect_only):
     results = BatchExecutionResult(reports={}, batches=[])
     pending = {}
     for case in plan.cases:
         checkpoint = state['cases'].get(case.case_id) or {}
-        execution = checkpoint.get('execution') or {}
-        if not execution.get('pending'):
+        if not is_pending(checkpoint):
             continue
+        execution = current_run(checkpoint)
         case_resolved, error = _resolve_case_initial_state(case, state)
-        if error or checkpoint.get('case_fingerprint') != _case_fingerprint(case_resolved):
+        if error or not same_json(execution.get('request'), case_resolved.request):
             raise ValueError('A pending execution has different inputs; collect its original plan first')
         path = execution.get('receipt_path')
         if not path:
             raise ValueError('Interrupted local execution has no recoverable handle; reconcile its TaskReport before retrying')
         path = Path(path).resolve()
         path.relative_to(study_work_dir.resolve())
-        pending.setdefault(path, []).append({'execution_case': case_resolved,
-                                             'fingerprint': checkpoint['case_fingerprint']})
+        pending.setdefault(path, []).append({'execution_case': case_resolved})
     for path, contexts in pending.items():
         result = _collect_receipt(executor, path, state, contexts,
                                   study_work_dir / 'study-state.json', wait=not collect_only)
@@ -967,362 +891,13 @@ def _request_text(request: Dict[str, Any]) -> str:
     return json.dumps(request, ensure_ascii=False)
 
 
-def _observable_value(results: Dict[str, Any], observable: str) -> Any:
-    summary_column = MODEL_OBSERVABLE_SUMMARY_COLUMNS.get(observable)
-    if summary_column:
-        return results.get(summary_column)
-    if observable == 'energy_gap':
-        return results.get('gap')
-    if observable in results:
-        value = results[observable]
-        if isinstance(value, dict) and value.get('kind') in ('site_vector', 'pair_matrix', 'q_vector'):
-            return None
-        return value
-    return None
-
-
-def _relative_run_dir(task_report: Dict[str, Any], study_work_dir: Path) -> str:
-    work_dir = task_report.get('work_dir')
-    run_id = task_report.get('run_id')
-    if not work_dir or not run_id:
-        return ''
-    run_dir = Path(str(work_dir)) / str(run_id)
-    try:
-        return str(run_dir.relative_to(study_work_dir))
-    except ValueError:
-        return str(run_dir)
-
-
-def _with_energy_unit(value: Any, unit: str) -> Any:
-    if value is None or not unit:
-        return value
-    if isinstance(value, (int, float)):
-        return '{0} {1}'.format(value, unit)
-    return value
-
-
-def _is_model_energy_parameter_column(name: str) -> bool:
-    normalized = str(name or '').strip()
-    if not normalized:
-        return False
-    lowered = normalized.lower()
-    compact = lowered.replace('-', '_')
-    if compact in MODEL_ENERGY_PARAMETER_COLUMNS:
-        return True
-    return any(compact.startswith(prefix) for prefix in MODEL_ENERGY_PARAMETER_PREFIXES)
-
-
-def _case_variables_with_units(case, energy_unit: str) -> Dict[str, Any]:
-    variables = copy.deepcopy(case.variables)
-    if not case.model_spec or not energy_unit:
-        return variables
-    for key, value in list(variables.items()):
-        if _is_model_energy_parameter_column(key):
-            variables[key] = _with_energy_unit(value, energy_unit)
-    return variables
-
-
-def _observable_artifact_payload(results: Dict[str, Any], observable: str) -> Any:
-    value = results.get(observable)
-    if isinstance(value, dict) and value.get('kind') in ('site_vector', 'pair_matrix', 'q_vector'):
-        return value
-    if isinstance(value, list):
-        return {'kind': 'array', 'values': value}
-    return None
-
-
-def _diagnostic_value(results: Dict[str, Any], name: str, key: str = None) -> Any:
-    diagnostics = results.get('strong_correlation_diagnostics')
-    items = diagnostics.get('diagnostics') if isinstance(diagnostics, dict) else None
-    if not isinstance(items, list):
-        return None
-    for item in items:
-        if not isinstance(item, dict) or item.get('name') != name:
-            continue
-        value = item.get('value')
-        if key and isinstance(value, dict):
-            return value.get(key)
-        return value
-    return None
-
-
-def _model_filling(case, results: Dict[str, Any]) -> Any:
-    diagnostics = results.get('strong_correlation_diagnostics')
-    parameter_summary = diagnostics.get('parameter_summary') if isinstance(diagnostics, dict) else None
-    if isinstance(parameter_summary, dict) and parameter_summary.get('filling') is not None:
-        return parameter_summary.get('filling')
-    sites = case.model_spec.get('sites') if isinstance(case.model_spec, dict) else None
-    nelec = case.model_spec.get('nelec') if isinstance(case.model_spec, dict) else None
-    if not isinstance(sites, list) or not sites or not isinstance(nelec, list) or len(nelec) != 2:
-        return None
-    try:
-        return float((float(nelec[0]) + float(nelec[1])) / len(sites))
-    except (TypeError, ValueError, ZeroDivisionError):
-        return None
-
-
-def _add_model_scalar_summary(row: Dict[str, Any], case, results: Dict[str, Any], energy_unit: str) -> None:
-    if results.get('task_type') != 'model_hamiltonian':
-        return
-    if str(results.get('solver') or '').strip().lower() != 'dmet':
-        for column in ('reference_energy',):
-            if results.get(column) is not None:
-                row[column] = _with_energy_unit(results.get(column), energy_unit)
-    filling = _model_filling(case, results)
-    if filling is not None:
-        row['filling'] = filling
-    gap = results.get('gap')
-    if gap is None:
-        gap = _diagnostic_value(results, 'many_body_gap', 'gap')
-    if gap is not None:
-        row['gap'] = _with_energy_unit(gap, energy_unit)
-    mean_field_gap = results.get('mean_field_gap')
-    if mean_field_gap is None:
-        mean_field_gap = _diagnostic_value(results, 'mean_field_homo_lumo_gap', 'gap')
-    if mean_field_gap is not None:
-        row['mean_field_gap'] = _with_energy_unit(mean_field_gap, energy_unit)
-    natural_fractionality = results.get('natural_occupation_fractionality')
-    if natural_fractionality is None:
-        natural_fractionality = _diagnostic_value(results, 'natural_orbital_occupations', 'average_fractionality')
-    if natural_fractionality is None:
-        natural_fractionality = _diagnostic_value(results, 'natural_orbital_occupations', 'max_fractionality')
-    if natural_fractionality is not None:
-        row['natural_occupation_fractionality'] = natural_fractionality
-    fractional_count = results.get('fractional_natural_orbital_count')
-    if fractional_count is None:
-        fractional_count = _diagnostic_value(results, 'natural_orbital_occupations', 'fractional_orbital_count')
-    if fractional_count is not None:
-        row['fractional_natural_orbital_count'] = fractional_count
-    max_t2 = results.get('max_double_excitation_amplitude')
-    if max_t2 is None:
-        max_t2 = _diagnostic_value(results, 'max_double_excitation_amplitude', 'max_abs_t2')
-    if max_t2 is not None:
-        row['max_double_excitation_amplitude'] = max_t2
-    for metric in MODEL_POSTPROCESSING_METRICS:
-        field = metric.comparison_field or metric.id
-        diagnostic_name = metric.metadata.get('diagnostic_name')
-        if not diagnostic_name:
-            continue
-        value = _diagnostic_value(
-            results,
-            str(diagnostic_name),
-            key=metric.metadata.get('diagnostic_key'),
-        )
-        if value is not None:
-            row[field] = value
-
-
-def _add_molecular_scalar_summary(row: Dict[str, Any], results: Dict[str, Any]) -> None:
-    if results.get('task_type') != 'molecular':
-        return
-    spin_state = results.get('spin_state')
-    if isinstance(spin_state, dict) and spin_state.get('status') in ('matched', 'mismatch'):
-        root_spin_square = spin_state.get('root_spin_square') or []
-        if root_spin_square:
-            row['cas_spin_square'] = root_spin_square[0]
-        row['cas_target_total_spin'] = spin_state.get('target_total_spin')
-        row['cas_spin_target_source'] = spin_state.get('target_source')
-        row['cas_spin_state'] = spin_state['status']
-    diagnostics = results.get('correlation_diagnostics')
-    if not isinstance(diagnostics, dict):
-        return
-    t1_d1 = diagnostics.get('ccsd_t1_d1')
-    if not isinstance(t1_d1, dict) or t1_d1.get('status') != 'available':
-        return
-    if t1_d1.get('t1') is not None:
-        row['ccsd_t1'] = t1_d1['t1']
-    if t1_d1.get('d1') is not None:
-        row['ccsd_d1'] = t1_d1['d1']
-
-
-def _block2_dmrg_result(results: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    direct = results.get('dmrg_result')
-    if isinstance(direct, dict):
-        return direct
-    cas_result = results.get('cas_result')
-    nested = cas_result.get('dmrg_result') if isinstance(cas_result, dict) else None
-    return nested if isinstance(nested, dict) else None
-
-
-def _add_block2_scalar_summary(row: Dict[str, Any], results: Dict[str, Any], energy_unit: str) -> None:
-    dmrg = _block2_dmrg_result(results)
-    if not isinstance(dmrg, dict):
-        return
-    state_energies = dmrg.get('state_energies')
-    if isinstance(state_energies, list):
-        row['dmrg_state_count'] = len(state_energies)
-    excitation_energies = dmrg.get('excitation_energies')
-    if isinstance(excitation_energies, list) and len(excitation_energies) > 1:
-        row['first_excitation_energy'] = _with_energy_unit(excitation_energies[1], energy_unit)
-    entanglement = dmrg.get('entanglement_diagnostics')
-    if isinstance(entanglement, dict):
-        scalar_fields = {
-            'max_single_orbital_entropy': 'max_single_orbital_entropy',
-            'mean_single_orbital_entropy': 'mean_single_orbital_entropy',
-            'max_mutual_information': 'max_mutual_information',
-            'max_bipartite_entanglement': 'max_bipartite_entanglement',
-        }
-        for source, target in scalar_fields.items():
-            if entanglement.get(source) is not None:
-                row[target] = entanglement[source]
-    symmetry = dmrg.get('symmetry_analysis')
-    if isinstance(symmetry, dict):
-        for source, target in (
-            ('particle_number', 'dmrg_particle_number'),
-            ('spin_square', 'dmrg_spin_square'),
-            ('inferred_total_spin', 'dmrg_inferred_total_spin'),
-            ('spin_square_deviation', 'dmrg_spin_square_deviation'),
-        ):
-            if symmetry.get(source) is not None:
-                row[target] = symmetry[source]
-    convergence = dmrg.get('convergence')
-    if isinstance(convergence, dict):
-        if convergence.get('final_discarded_weight') is not None:
-            row['dmrg_final_discarded_weight'] = convergence['final_discarded_weight']
-        if convergence.get('final_energy_change') is not None:
-            row['dmrg_final_energy_change'] = _with_energy_unit(
-                convergence['final_energy_change'],
-                energy_unit,
-            )
-    error_estimate = dmrg.get('energy_error_estimate')
-    if isinstance(error_estimate, dict) and error_estimate.get('status') == 'available':
-        if error_estimate.get('estimated_absolute_error') is not None:
-            row['dmrg_estimated_energy_error'] = _with_energy_unit(
-                error_estimate['estimated_absolute_error'],
-                energy_unit,
-            )
-        if error_estimate.get('extrapolated_energy') is not None:
-            row['dmrg_extrapolated_energy'] = _with_energy_unit(
-                error_estimate['extrapolated_energy'],
-                energy_unit,
-            )
-        row['dmrg_error_estimate_method'] = error_estimate.get('method')
-    recovery = dmrg.get('recovery_recommendation')
-    if isinstance(recovery, dict):
-        row['dmrg_recovery_action'] = recovery.get('recommended_action')
-        row['dmrg_failure_class'] = recovery.get('failure_class')
-        row['dmrg_recovery_summary'] = recovery.get('summary')
-        row['dmrg_automatic_retry_safe'] = recovery.get('automatic_retry_safe')
-    adaptive_schedule = dmrg.get('adaptive_schedule')
-    if isinstance(adaptive_schedule, dict):
-        row['dmrg_adaptive_stages'] = adaptive_schedule.get('adaptive_stages_used')
-        row['dmrg_final_bond_dimension'] = adaptive_schedule.get('final_bond_dimension')
-        row['dmrg_adaptive_budget_exhausted'] = adaptive_schedule.get('budget_exhausted')
-    restart = dmrg.get('restart')
-    if isinstance(restart, dict) and restart.get('requested'):
-        row['mps_restart_applied'] = bool(restart.get('applied'))
-        if restart.get('source_case_id'):
-            row['mps_restart_source_case'] = restart['source_case_id']
-
-
-def _add_common_scalar_summary(row: Dict[str, Any], results: Dict[str, Any], energy_unit: str) -> None:
-    final_energy = results.get('final_energy')
-    if final_energy is None:
-        final_energy = results.get('energy')
-    if final_energy is not None:
-        row['final_energy'] = _with_energy_unit(final_energy, energy_unit)
-    if results.get('energy_per_site') is not None:
-        row['energy_per_site'] = _with_energy_unit(results['energy_per_site'], '{0}/site'.format(energy_unit))
-    for field in ('energy_over_abs_t', 'energy_per_site_over_abs_t'):
-        if results.get(field) is not None:
-            row[field] = results[field]
-    is_dmet = (
-        results.get('task_type') == 'model_hamiltonian'
-        and str(results.get('solver') or '').strip().lower() == 'dmet'
-    )
-    if is_dmet:
-        return
-    for column in ('reference_energy',):
-        if column not in row and results.get(column) is not None:
-            row[column] = _with_energy_unit(results.get(column), energy_unit)
-
-
-def _case_summary(
-    case,
-    task_report: Dict[str, Any],
-    observables: List[str],
-    study_work_dir: Path,
-    *,
-    execution_source: str = 'executed',
-    attempt_count: int = 1,
-) -> Dict[str, Any]:
-    structured = task_report.get('structured_results') or {}
-    execution_status = str(task_report.get('execution_status') or '').strip().lower()
-    quality_decision = next((
-        decision for decision in reversed(task_report.get('gate_decisions') or [])
-        if isinstance(decision, dict)
-        and decision.get('gate_id') == 'task.execution_quality'
-    ), {})
-    quality_details = (
-        quality_decision.get('details')
-        if isinstance(quality_decision.get('details'), dict)
-        else {}
-    )
-    quality_status = str(quality_details.get('quality_status') or 'legacy')
-    publication_eligible = quality_details.get('publication_eligible')
-    if execution_status != 'succeeded':
-        publication_eligible = False
-    energy_unit = str(structured.get('energy_unit') or case.model_spec.get('energy_unit') or '').strip()
-    if not energy_unit and structured.get('task_type') != 'model_hamiltonian':
-        energy_unit = 'Ha'
-    row = {
-        'case_id': case.case_id,
-        'label': case.label,
-        'status': task_report.get('execution_status'),
-        'quality_status': quality_status,
-        'publication_eligible': publication_eligible,
-        'run_dir': _relative_run_dir(task_report, study_work_dir),
-        'execution_source': execution_source,
-        'attempt_count': attempt_count,
-    }
-    # Preserve authored axes in the case record without allowing a coordinate
-    # named "status" or "case_id" to replace measured execution metadata.
-    for name, value in _case_variables_with_units(case, energy_unit).items():
-        if name not in row:
-            row[name] = value
-    for observable in observables:
-        if observable == 'correlation_energy':
-            continue
-        value = _observable_value(structured, observable)
-        row[observable] = _with_energy_unit(value, energy_unit) if observable in MODEL_ENERGY_OBSERVABLE_COLUMNS else value
-    _add_common_scalar_summary(row, structured, energy_unit)
-    _add_model_scalar_summary(row, case, structured, energy_unit)
-    _add_molecular_scalar_summary(row, structured)
-    _add_block2_scalar_summary(row, structured, energy_unit)
-    if not row.get('dmrg_recovery_action'):
-        for error in reversed(task_report.get('errors') or []):
-            details = error.get('details') if isinstance(error, dict) else None
-            recovery = details.get('recovery_recommendation') if isinstance(details, dict) else None
-            if not isinstance(recovery, dict):
-                continue
-            if error.get('code') == 'spin_state_mismatch':
-                row['cas_spin_recovery_action'] = recovery.get('recommended_action')
-                row['cas_spin_recovery_summary'] = recovery.get('summary')
-                break
-            row['dmrg_recovery_action'] = recovery.get('recommended_action')
-            row['dmrg_failure_class'] = recovery.get('failure_class')
-            row['dmrg_recovery_summary'] = recovery.get('summary')
-            row['dmrg_automatic_retry_safe'] = recovery.get('automatic_retry_safe')
-            break
-    if 'method' in structured:
-        row['method'] = structured['method']
-    if 'solver' in structured:
-        row['solver'] = structured['solver']
-    elif isinstance(case.request.get('solver'), dict) and case.request['solver'].get('name'):
-        row['solver'] = case.request['solver']['name']
-    if 'method' not in row and case.request.get('method') is not None:
-        method = case.request.get('method')
-        row['method'] = method.get('name') if isinstance(method, dict) else method
-    return row
-
-
 def _write_case_observable_artifacts(case, task_report: Dict[str, Any], observables: List[str], study_work_dir: Path) -> List[Dict[str, Any]]:
     structured = task_report.get('structured_results') or {}
     artifacts: List[Dict[str, Any]] = []
     for observable in observables:
         if observable == 'correlation_energy':
             continue
-        payload = _observable_artifact_payload(structured, observable)
+        payload = observable_artifact_payload(structured, observable)
         if payload is None:
             continue
         artifact_path = study_work_dir / 'observables' / case.case_id / '{0}.json'.format(observable)
@@ -1341,41 +916,6 @@ def _write_case_observable_artifacts(case, task_report: Dict[str, Any], observab
         )
         artifacts.append(artifact)
     return artifacts
-
-
-def _comparison_table_text(rows: List[Dict[str, Any]]) -> str:
-    if not rows:
-        return ''
-    columns = []
-    for row in rows:
-        for key in row:
-            if key not in columns:
-                columns.append(key)
-    lines = ['\t'.join(columns)]
-    for row in rows:
-        lines.append('\t'.join('' if row.get(column) is None else str(row.get(column)) for column in columns))
-    return '\n'.join(lines) + '\n'
-
-
-def _study_summary(plan: StudyPlan, rows: List[Dict[str, Any]]) -> str:
-    succeeded = sum(1 for row in rows if row.get('status') == 'succeeded')
-    pieces = [
-        'Computational Study completed.',
-        'name={0}'.format(plan.name),
-        'objective={0}'.format(plan.objective),
-        'system_type={0}'.format(plan.system_type),
-        'cases={0}'.format(len(rows)),
-        'succeeded={0}'.format(succeeded),
-    ]
-    energies = [
-        row.get('energy')
-        for row in rows
-        if isinstance(row.get('energy'), (int, float))
-    ]
-    if energies:
-        pieces.append('energy_min={0}'.format(min(energies)))
-        pieces.append('energy_max={0}'.format(max(energies)))
-    return '; '.join(pieces)
 
 
 def _finalize_hamiltonian_dataset_study(
@@ -1487,6 +1027,15 @@ def _run_grid_study(plan, **kwargs):
     return run_grid_study(plan, runner=_run_study, **kwargs)
 
 
+def _same_submission(checkpoint, task):
+    """Compare what the server received with what this Study intended to submit."""
+    run = current_run(checkpoint)
+    if not isinstance(task, dict) or 'submitted_request' not in run:
+        return True
+    return (task.get('run_id') == run.get('run_id')
+            and same_json(json.loads(task['request']), run['submitted_request']))
+
+
 @_serialized_execution
 def reconcile_study_execution(plan: StudyPlan, *, submission_path: str, work_dir=None,
                               receipt_file=None, task_executor=None) -> Dict[str, Any]:
@@ -1499,20 +1048,21 @@ def reconcile_study_execution(plan: StudyPlan, *, submission_path: str, work_dir
     receipt = load_receipt(path)
     if receipt is None or receipt.get('study_id') != plan.study_id:
         raise ValueError('Execution receipt does not belong to this study')
-    # A retry submits a subset plan, while the saved plan holds every case. The
-    # per-case fingerprints below then tie the receipt to this Study.
-    case_fingerprints = receipt.get('case_fingerprints') or {}
-    if (not case_fingerprints and receipt.get('study_fingerprint') != _study_fingerprint(plan)
-            or not set(case_fingerprints) <= {case.case_id for case in plan.cases}
+    # A retry submits a subset plan, while the saved plan holds every case.
+    expected = set(receipt.get('task_ids') or receipt.get('task_fingerprints') or ())
+    if (not expected or not expected <= {case.case_id for case in plan.cases}
             or not same_executor(receipt.get('executor'), task_executor)):
         raise ValueError('Execution receipt does not match the plan or executor')
     recover = getattr(task_executor, 'recover_submission', None)
     if not callable(recover):
         raise ValueError('Executor cannot read persisted submission evidence')
     evidence = recover(submission_path)
-    expected = receipt['task_fingerprints']
-    known = evidence.get('task_fingerprints') or {}
-    if {key: known.get(key) for key in expected} != expected:
+    state = _load_study_state(study_root / 'study-state.json', plan)
+    # Servers before 0.3.1 list only the case IDs of a submission.
+    known = evidence.get('tasks') or evidence.get('task_fingerprints') or {}
+    if not expected <= set(known) or any(
+        not _same_submission(state['cases'].get(key), known[key]) for key in expected
+    ):
         raise ValueError('Server submission requests do not match the local execution intent')
     # One server submission can span several receipts after a partial failure.
     evidence['batches'] = [
@@ -1536,13 +1086,11 @@ def reconcile_study_execution(plan: StudyPlan, *, submission_path: str, work_dir
         raise ValueError('Execution receipt already refers to a different submission')
     if receipt.get('status') != 'submission_unknown':
         raise ValueError('Only an unknown submission can be reconciled')
-    state = _load_study_state(study_root / 'study-state.json', plan)
     for task_id, job in zip(task_ids, jobs):
-        execution = (state['cases'].get(task_id) or {}).get('execution') or {}
-        if (not execution.get('pending') or execution.get('run_id') != job.run_id
-                or execution.get('receipt_path') != str(path)
-                or case_fingerprints and case_fingerprints.get(task_id)
-                != state['cases'][task_id].get('case_fingerprint')):
+        checkpoint = state['cases'].get(task_id)
+        execution = current_run(checkpoint)
+        if (not is_pending(checkpoint) or execution.get('run_id') != job.run_id
+                or execution.get('receipt_path') != str(path)):
             raise ValueError('Server job does not match the pending case attempt')
     receipt.update(batches=evidence['batches'], status='submitted', last_error=None,
                    reconciled_submission_path=submission_path)
@@ -1550,7 +1098,11 @@ def reconcile_study_execution(plan: StudyPlan, *, submission_path: str, work_dir
         settled = _settle_submission(receipt, path, state, study_root / 'study-state.json',
                                      submitted=task_ids, unknown=unknown)
         return settled or {**receipt, 'status': 'not_submitted'}
-    return write_receipt(path, receipt)
+    saved = write_receipt(path, receipt)
+    for key, handle in zip(task_ids, jobs):
+        state['cases'][key] = update_submission(state['cases'][key], job=handle)
+    _save_state(study_root / 'study-state.json', state)
+    return saved
 
 
 def collect_study(plan_or_spec: Any, *, work_dir=None, locale='en', task_executor=None,
@@ -1558,6 +1110,539 @@ def collect_study(plan_or_spec: Any, *, work_dir=None, locale='en', task_executo
     """Collect existing handles and rebuild a report without scheduling any task."""
     return _run_study(plan_or_spec, work_dir=work_dir, locale=locale,
                       task_executor=task_executor, collect_only=True)
+
+
+@dataclass
+class _StudyExecution:
+    """State shared across the recovery, dispatch and reporting phases of one invocation."""
+
+    plan: StudyPlan
+    full_plan: StudyPlan
+    executor: TaskExecutor
+    directory: Path
+    state: Dict[str, Any]
+    report_path: Path
+    previous_report: Dict[str, Any]
+    attempts: Dict[str, Any]
+    grid_overrides: Dict[str, Any]
+    selected_ids: Set[str]
+    selected_statuses: Set[str]
+    collect_only: bool
+    resume: bool
+    had_pending: bool
+    preserve_plan: bool
+    max_case_attempts: int
+    resource_profile: Optional[str]
+    batch_independent: bool
+
+    @property
+    def state_path(self):
+        return self.directory / 'study-state.json'
+
+    @property
+    def explicit_rerun(self):
+        return bool(self.selected_ids or self.selected_statuses)
+
+    @property
+    def effective_resume(self):
+        # An interrupted run keeps its completed tasks even if the user had
+        # disabled resume for the original submission.
+        return self.resume or self.had_pending
+
+    def resolve(self, case):
+        from .grid.execution import execution_case
+        from .retry import live_dependencies
+
+        if case.case_id in self.attempts:
+            return case, self.attempts[case.case_id]
+        base = execution_case(case, self.full_plan.grid_refinement, self.grid_overrides)
+        checkpoint = self.state['cases'].get(case.case_id) or {}
+        status = (checkpoint.get('task_report') or {}).get('execution_status')
+        # Bind collection to the submitted donors, even if a parent has since changed.
+        retain = self.collect_only or is_pending(checkpoint) or (
+            self.effective_resume and case.case_id not in self.selected_ids
+            and status not in self.selected_statuses
+        )
+        if retain:
+            binding = run_binding(checkpoint)
+            pinned = bound_case_request(base, checkpoint, binding)
+            if pinned is not None:
+                return pinned, binding
+        if live_dependencies(base):
+            return base, {'definition': copy.deepcopy(base.request), 'overrides': {}}
+        return base, None
+
+    def collect_pending(self):
+        plan = replace(self.full_plan, cases=[self.resolve(case)[0] for case in self.full_plan.cases])
+        return _resume_pending_cases(plan, self.executor, self.state, self.directory,
+                                     collect_only=self.collect_only)
+
+    def case_context(self, case, batch):
+        resolved, attempt = self.resolve(case)
+        context = _case_execution_context(
+            resolved, self.state, resume=self.effective_resume,
+            selected_case_ids=self.selected_ids, selected_statuses=self.selected_statuses,
+            max_case_attempts=self.max_case_attempts,
+        )
+        if attempt:
+            context['attempt'] = attempt
+        if context['dependency_error']:
+            context['unbound_case'] = resolved
+        if not self.collect_only and case.case_id not in batch.reports:
+            return context
+        checkpoint = self.state['cases'].get(case.case_id) or {}
+        report = checkpoint.get('task_report')
+        if not isinstance(report, dict) or report.get('execution_status') == 'not_executed':
+            context.update(should_execute=False, execution_source='not_executed')
+            return context
+        # Collect reports the prior decision. Only a new run may unblock a dependency.
+        if (self.collect_only and current_run(checkpoint).get('status') == 'blocked' and attempt
+                and same_json((run_binding(checkpoint) or {}).get('definition'), attempt['definition'])):
+            context.update(should_execute=False, execution_source='blocked')
+            return context
+        if not context['same_inputs']:
+            raise ValueError('Collect inputs differ from the executed plan')
+        if self.collect_only and (checkpoint.get('execution') or {}).get('receipt_path'):
+            _verify_collected_association(self.directory, self.plan.study_id, case.case_id, checkpoint, self.executor)
+        context.update(should_execute=False, execution_source='resumed')
+        return context
+
+    def check_budget(self, batch, budget_plan, retry_preview):
+        """Price new submissions only, including consumers that may become ready."""
+        from .retry import dependent_scope
+
+        if self.collect_only:
+            return False
+        ids = {case.case_id for case in self.plan.cases if self.case_context(case, batch)['should_execute']}
+        if not ids:
+            return False
+        cost = budget_plan.cost_estimate
+        if retry_preview is not None:
+            check_retry_budget(retry_preview, cost)
+        else:
+            if not self.explicit_rerun:
+                ids = dependent_scope(self.plan.cases, ids)
+            edits = {}
+            for case in self.plan.cases:
+                if case.case_id in ids:
+                    resolved, binding = self.resolve(case)
+                    if binding and binding.get('overrides'):
+                        edits[case.case_id] = resolved
+            if edits:
+                projected = [edits.get(case.case_id, case) for case in budget_plan.cases]
+                cost = ensure_plan_cost_estimate(replace(budget_plan, cases=projected))
+        if not cost['can_execute']:
+            raise CostApprovalRequired(cost)
+        return True
+
+
+def _restore_execution(plan, executor, work_dir, *, retry_guard, rerun_case_ids, rerun_statuses,
+                       study_report, review_kind, collect_only, resume, max_case_attempts,
+                       resource_profile, batch_independent):
+    from .grid.execution import grid_overrides
+
+    root = resolve_work_dir(work_dir).resolve()
+    study_work_dir = (root / plan.study_id).resolve()
+    study_work_dir.relative_to(root)
+    from pyscf_agent.artifacts.arrays import compact_request
+
+    attempts = {}
+    if retry_guard is not None:
+        from .retry import validate_execution_guard
+        attempts = validate_execution_guard(study_work_dir, plan, retry_guard, rerun_case_ids)
+    state_path = study_work_dir / 'study-state.json'
+    # Existing inline Studies retain their submitted contract.
+    # New Studies use references from the first submission onward.
+    file_backed = not state_path.exists() or read_json(state_path).get('orbital_storage') == 'artifacts'
+    # Binding or compacting a request must never mutate the caller's plan.
+    plan = replace(plan, cases=[copy.copy(case) for case in plan.cases])
+    if file_backed:
+        for case in plan.cases:
+            case.request = compact_request(case.request, study_work_dir / 'arrays')
+    if collect_only and not state_path.is_file():
+        raise ValueError('No existing study checkpoint to collect')
+    previous_report, report_path, full_plan, initial_cases, stored_cases = _study_context(
+        study_work_dir, plan, study_report, review_kind=review_kind, collect_only=collect_only,
+        retry=retry_guard is not None,
+    )
+    if collect_only:
+        plan = full_plan
+    overrides = grid_overrides(full_plan, study_work_dir)
+    study_state = _load_study_state(state_path, full_plan, initial_cases=initial_cases)
+    if initial_cases is not None:
+        study_state['cases'].update(initial_cases)
+    _adopt_legacy_receipts(plan, executor, study_state, study_work_dir, stored_cases)
+    _recall_submitted_requests(study_state, stored_cases)
+    selected_case_ids = _normalize_case_ids(rerun_case_ids)
+    selected_statuses = _normalize_statuses(rerun_statuses)
+    unknown = selected_case_ids - {case.case_id for case in plan.cases}
+    if unknown:
+        raise ValueError('Unknown rerun case ids: {0}'.format(', '.join(sorted(unknown))))
+    if selected_case_ids or selected_statuses:
+        full_plan.cases = [
+            StudyCase.from_dict(stored_cases[case.case_id])
+            if case.case_id in stored_cases and case.case_id not in selected_case_ids
+            and (study_state['cases'].get(case.case_id, {}).get('task_report') or {}).get('execution_status') not in selected_statuses
+            else case
+            for case in full_plan.cases
+        ]
+    had_pending = any(is_pending(c) for c in study_state['cases'].values())
+    if not collect_only and (selected_case_ids or selected_statuses or len(full_plan.cases) != len(plan.cases)):
+        ensure_plan_cost_estimate(full_plan)
+    return _StudyExecution(
+        plan=plan, full_plan=full_plan, executor=executor, directory=study_work_dir, state=study_state,
+        report_path=report_path, previous_report=previous_report, attempts=attempts, grid_overrides=overrides,
+        selected_ids=selected_case_ids, selected_statuses=selected_statuses, collect_only=collect_only,
+        resume=resume, had_pending=had_pending, max_case_attempts=max_case_attempts,
+        # Importing historical child results also imports their active requests.
+        preserve_plan=not initial_cases and (collect_only or retry_guard is not None),
+        resource_profile=resource_profile, batch_independent=batch_independent,
+    )
+
+
+def _begin_execution(run, pending_execution, review_kind):
+    run.plan.lifecycle = copy.deepcopy(run.state.get('lifecycle') or run.plan.lifecycle)
+    if pending_execution and not run.collect_only and run.plan.lifecycle.get('stage') == 'review_required':
+        run.plan.lifecycle = transition_lifecycle(
+            run.plan.lifecycle,
+            'approval_granted',
+            details={
+                'source': 'explicit_rerun' if run.explicit_rerun else 'automatic_retry',
+            },
+        )
+    if pending_execution and not run.collect_only:
+        run.plan.lifecycle = begin_study_execution(
+            run.plan.lifecycle,
+            entity_id=run.plan.study_id,
+            details={'source': 'study_executor'},
+        )
+    if pending_execution and not run.had_pending and not run.collect_only:
+        # Keep the submitted settings available after an interrupted first run,
+        # before there is a report whose execution metadata can be reused.
+        run.state['submission'] = {
+            'requested_resource_profile': run.resource_profile or 'auto',
+            'batch_independent': bool(run.batch_independent),
+        }
+    run.state['lifecycle'] = copy.deepcopy(run.plan.lifecycle)
+    if not run.collect_only and review_kind and not run.had_pending:
+        run.state['review'] = {'kind': review_kind, 'case_ids': [case.case_id for case in run.plan.cases]}
+    elif not run.collect_only and not run.had_pending:
+        run.state.pop('review', None)
+    if pending_execution and run.previous_report:
+        _save_state(run.state_path, run.state)
+        run.previous_report['status'] = 'completed_with_issues'
+        run.previous_report['summary'] = AWAITING_RESULTS_SUMMARY
+        _write_json_atomic(run.report_path, run.previous_report, kind=run.report_path.stem)
+    artifacts: List[Dict[str, Any]] = []
+    plan_path = StudyStore(run.directory).plan_path
+    plan_payload = run.full_plan.to_dict()
+    description = 'Expanded executable computational-study plan'
+    if plan_path.is_file() and (run.preserve_plan or read_json(plan_path) == plan_payload):
+        artifacts.append(default_artifact_repository().register_existing(
+            plan_path, kind='study-plan', mime_type='application/json; charset=utf-8', description=description,
+        ))
+    else:
+        artifacts.append(_write_json_atomic(plan_path, plan_payload, kind='study-plan', description=description))
+    artifacts.append(_write_json(
+        run.directory / 'cost-estimate.json',
+        run.full_plan.cost_estimate,
+        kind='cost-estimate',
+        description='Dimension-based resource estimate and approval state',
+    ))
+    _write_json_atomic(
+        run.state_path,
+        run.state,
+        kind='study-state',
+        description='Atomic per-case checkpoint with study lifecycle state',
+    )
+    return artifacts
+
+
+def _dispatch_independent(run, batch_result, locale):
+    if run.collect_only or not run.batch_independent or not _supports_independent_batch(run.executor):
+        return
+    contexts = [run.case_context(case, batch_result) for case in run.plan.cases]
+    ready = [c for c in contexts if c['should_execute'] and not c['dependency_error']
+             and not uses_projected_1rdm(c['execution_case'])
+             and not uses_solver_continuation(c['execution_case'])]
+    if ready:
+        executed = _execute_contexts(run.plan, run.executor, ready, run.directory, run.state,
+                                     locale=locale, resource_profile=run.resource_profile,
+                                     independent=True)
+        batch_result.reports.update(executed.reports)
+        batch_result.batches.extend(executed.batches)
+        batch_result.artifacts.extend(executed.artifacts)
+
+
+def _record_dependency_block(run, context):
+    unbound = context['unbound_case']
+    report = blocked_dependency_report(
+        context['execution_case'], message=context['dependency_error'],
+        work_dir=run.directory / 'cases', run_id=_case_run_id(unbound.case_id),
+    )
+    checkpoint = _checkpoint_case_report(
+        unbound, report, attempt_count=context['previous_attempts'], execution_source='blocked',
+    )
+    run.state['cases'][unbound.case_id] = record_blocked(
+        context['checkpoint'], checkpoint, context.get('attempt'),
+    )
+    _save_state(run.state_path, run.state)
+
+
+def _dispatch_cases(run, batch_result, artifacts, locale):
+    """Submit independent tasks together, then resolve each donor at its point of use."""
+    resumed_case_ids = set(batch_result.reports)
+    _dispatch_independent(run, batch_result, locale)
+    execution_counts = {'executed': 0, 'resumed': 0, 'attempt_limit_reached': 0}
+    artifacts.extend(copy.deepcopy(batch_result.artifacts))
+
+    case_reports = []
+    for case in run.plan.cases:
+        context = run.case_context(case, batch_result)
+        execution_case = context['execution_case']
+        execution_source = context['execution_source']
+        if context['should_execute']:
+            if context['dependency_error']:
+                _record_dependency_block(run, context)
+                execution_source = 'blocked'
+            else:
+                executed = _execute_contexts(run.plan, run.executor, [context], run.directory, run.state,
+                                             locale=locale, resource_profile=run.resource_profile,
+                                             independent=False)
+                artifacts.extend(executed.artifacts)
+                execution_source = 'executed'
+        elif case.case_id in batch_result.reports:
+            execution_source = 'resumed' if case.case_id in resumed_case_ids else 'executed'
+        if execution_source == 'not_executed':
+            checkpoint = _checkpoint_case_report(
+                execution_case, {'execution_status': 'not_executed', 'structured_results': {}},
+                attempt_count=0, execution_source=execution_source,
+            )
+            run.state['cases'][case.case_id] = checkpoint
+        else:
+            checkpoint = run.state['cases'][case.case_id]
+            checkpoint['execution_source'] = execution_source
+        existing_receipt = (checkpoint.get('execution') or {}).get('receipt_path')
+        if existing_receipt and not any(item.get('path') == existing_receipt for item in artifacts):
+            artifacts.append(_execution_receipt_artifact(Path(existing_receipt)))
+        task_report = checkpoint['task_report']
+
+        execution_counts[execution_source] = execution_counts.get(execution_source, 0) + 1
+        checkpoint.pop('task_reference', None)
+        case_reports.append(report_case(checkpoint))
+        artifacts.extend(_write_case_observable_artifacts(
+            execution_case,
+            task_report,
+            run.plan.observables,
+            run.directory,
+        ))
+    return case_reports, execution_counts
+
+
+def _assemble_report(run, batch_result, pending_execution, artifacts, case_reports, execution_counts):
+    # A subset execution updates tasks in one Study; the report always covers its full plan.
+    case_reports, comparison_rows = _complete_task_view(
+        run.full_plan, run.state, case_reports, run.previous_report, run.directory,
+    )
+    table_text = comparison_table_text(comparison_rows)
+    artifacts.append(_write_text(
+        run.directory / 'comparison-table.tsv',
+        table_text,
+        kind='comparison-table',
+        description='Tab-separated merged comparison table',
+    ))
+    dataset_manifest = _finalize_hamiltonian_dataset_study(
+        run.full_plan,
+        case_reports,
+        run.directory,
+    )
+    artifacts.extend(_dataset_manifest_artifacts(dataset_manifest))
+    actual_resource_profiles = sorted({
+        str(batch.get('profile_id') or '').strip()
+        for batch in batch_result.batches
+        if isinstance(batch, dict) and str(batch.get('profile_id') or '').strip()
+    })
+    tasks_pending = any(is_pending(case) for case in run.state['cases'].values())
+    completed_lifecycle = (
+        complete_study_execution(
+            run.plan.lifecycle,
+            entity_id=run.plan.study_id,
+            details={'source': 'study_executor'},
+        )
+        if pending_execution and not tasks_pending
+        else copy.deepcopy(run.plan.lifecycle)
+    )
+    report = StudyReport(
+        study_id=run.plan.study_id,
+        name=run.full_plan.name,
+        objective=run.full_plan.objective,
+        system_type=run.plan.system_type,
+        status='succeeded' if all(case['task_report'].get('execution_status') == 'succeeded'
+                                  for case in case_reports) else 'completed_with_issues',
+        work_dir=str(run.directory),
+        cases=case_reports,
+        comparison_table=comparison_rows,
+        artifacts=artifacts,
+        summary=study_summary(run.full_plan, comparison_rows),
+        execution={
+            'executor': run.executor.describe(),
+            'strategy': (
+                'independent_batch'
+                if batch_result.reports
+                else 'sequential'
+            ),
+            'batching': {
+                'requested': bool(run.batch_independent),
+                'supported': _supports_independent_batch(run.executor),
+                'case_count': len(batch_result.reports),
+                'batches': copy.deepcopy(batch_result.batches),
+            },
+            'resume_enabled': bool(run.resume),
+            'requested_resource_profile': run.resource_profile or 'auto',
+            'resource_profiles': actual_resource_profiles,
+            'max_case_attempts': run.max_case_attempts,
+            'counts': execution_counts,
+            'checkpoint': str(run.state_path),
+        },
+        gate_configuration=copy.deepcopy(run.plan.gate_configuration),
+        gate_provenance=copy.deepcopy(run.plan.gate_provenance),
+        lifecycle=completed_lifecycle,
+        dataset_manifest=dataset_manifest,
+    )
+    if not pending_execution and run.previous_report.get('execution'):
+        # No new batch was submitted or fetched. Keep its provenance when
+        # refreshing comparison rows, artifacts and per-call run.resume counts.
+        for key in ('executor', 'strategy', 'batching', 'requested_resource_profile', 'resource_profiles'):
+            if key in run.previous_report['execution']:
+                report.execution[key] = copy.deepcopy(run.previous_report['execution'][key])
+    elif run.had_pending and run.state.get('submission'):
+        submission = run.state['submission']
+        report.execution['requested_resource_profile'] = submission['requested_resource_profile']
+        report.execution['batching']['requested'] = submission['batch_independent']
+        if not submission['batch_independent']:
+            report.execution['strategy'] = 'sequential'
+    return report, tasks_pending
+
+
+def _apply_study_reviews(run, report, tasks_pending):
+    gate_context = evaluate_study_gates(
+        {
+            'study_plan': run.plan.to_dict(),
+            'study_report': report.to_dict(),
+        },
+        hooks=(
+            'study.after_compile',
+            'study.before_execute',
+            'study.after_execute',
+            'study.before_finalize',
+        ),
+    )
+    report.gate_decisions = copy.deepcopy(gate_context.get('gate_decisions') or [])
+    report.gate_execution_trace = copy.deepcopy(gate_context.get('gate_execution_trace') or [])
+    if not tasks_pending:
+        report.lifecycle = synchronize_study_report_lifecycle(
+            report.lifecycle,
+            entity_id=report.study_id,
+            decisions=report.gate_decisions,
+            details={'source': 'study_gates'},
+        )
+    report.workflow = build_report_workflow_from_gate_decisions(
+        report.to_dict(),
+        report.gate_decisions,
+    )
+    review = run.state.get('review') or {}
+    review_plan = run.full_plan.to_dict()
+    review_plan['cases'] = [case for case in review_plan['cases'] if case['case_id'] in review.get('case_ids', [])]
+    report = StudyReport.from_dict(update_study_report(
+        run.previous_report, report.to_dict(), review_plan=review_plan, review_kind=review.get('kind'),
+    ))
+    return report
+
+
+def _annotate_results(run, report):
+    if run.full_plan.lattice_size_convergence:
+        from .lattice_size_convergence import summarize
+
+        findings = summarize(run.full_plan.lattice_size_convergence, report.cases, work_dir=run.directory)
+        report.lattice_size_convergence = findings
+        artifact = _write_json_atomic(
+            run.directory / 'lattice-size-convergence.json',
+            findings,
+            kind='lattice-size-convergence',
+            description='Periodic mean-field size comparisons, selection and numerical provenance',
+        )
+        report.artifacts = [item for item in report.artifacts if item.get('path') != artifact.get('path')] + [artifact]
+        selected = findings['selected_size']
+        if selected:
+            report.summary += ' Selected KUHF size: {0} × {1} primitive cells.'.format(*selected)
+    from .dmet_branches import analyze_branches, is_dmet
+    if any(is_dmet(case) for case in report.cases):
+        analysis = analyze_branches(report.cases, run.full_plan.comparison.get('dmet_branch_policy')
+                                    or (run.previous_report.get('dmet_phase_analysis') or {}).get('policy'))
+        report = StudyReport.from_dict({**report.to_dict(), 'dmet_phase_analysis': analysis})
+        report.artifacts.append(_write_json(
+            run.directory / 'dmet-phase-analysis.json', analysis,
+            kind='dmet-phase-analysis', description='DMET candidates, lowest energies, coexistence and crossing brackets',
+        ))
+        from .dmet_phase_plots import write_phase_plots
+        phase_artifacts = write_phase_plots(analysis, run.directory / 'dmet-phases')
+        phase_paths = {a['path'] for a in phase_artifacts}
+        report.artifacts = [a for a in report.artifacts if a.get('path') not in phase_paths] + phase_artifacts
+    return report
+
+
+def _postprocess_report(report, postprocess_specs, study_work_dir):
+    analysis_lifecycle = report.lifecycle
+    if analysis_lifecycle.get('stage') == 'completed':
+        analysis_lifecycle = transition_lifecycle(
+            analysis_lifecycle,
+            'analysis_started',
+            details={'source': 'study_postprocessing'},
+        )
+    postprocess_result = run_postprocessing(
+        report,
+        specs=postprocess_specs,
+        output_dir=str(study_work_dir / 'postprocessing'),
+    )
+    report.artifacts.extend(postprocess_result.get('artifacts') or [])
+    report.summary = '{0}; postprocessing={1}'.format(
+        report.summary,
+        postprocess_result.get('status'),
+    )
+    if analysis_lifecycle.get('stage') == 'analyzing':
+        analysis_lifecycle = transition_lifecycle(
+            analysis_lifecycle,
+            'analysis_completed',
+            details={'source': 'study_postprocessing'},
+        )
+    report.lifecycle = analysis_lifecycle
+
+
+def _publish_report(run, report):
+    artifacts = report.artifacts
+    run.state['lifecycle'] = copy.deepcopy(report.lifecycle)
+    artifacts.append(_write_json_atomic(
+        run.state_path,
+        run.state,
+        kind='study-state',
+        description='Atomic per-case checkpoint with study lifecycle state',
+    ))
+    from computational_study_agent.grid.execution import attach_grid_report
+    attach_grid_report(report, run.full_plan)
+    for document in gate_artifact_documents(report.to_dict()):
+        artifacts.append(_write_json(
+            run.directory / document['filename'],
+            document['payload'],
+            kind=document['kind'],
+            description=document['description'],
+        ))
+    artifacts.append(_write_json_atomic(
+        run.report_path,
+        report.to_dict(),
+        kind=run.report_path.stem,
+        description='Merged computational-study report',
+    ))
+    return report
 
 
 @_serialized_execution
@@ -1583,383 +1668,33 @@ def _run_study(
     if max_case_attempts < 1:
         raise ValueError('max_case_attempts must be at least 1')
     plan = plan_or_spec if isinstance(plan_or_spec, StudyPlan) else build_study_plan(plan_or_spec)
-    if not collect_only and plan.system_type == 'molecular':
+    if not collect_only:
         from .validation import assert_valid_study_plan
 
         assert_valid_study_plan(plan)
+
     executor = task_executor or get_local_executor()
-    cost_estimate = copy.deepcopy(plan.cost_estimate) if collect_only else require_plan_cost_approval(plan)
-    root = resolve_work_dir(work_dir).resolve()
-    study_work_dir = (root / plan.study_id).resolve()
-    study_work_dir.relative_to(root)
-    from dataclasses import replace
-    from pyscf_agent.artifacts.arrays import compact_request
-
-    if retry_guard is not None:
-        from .retry import validate_execution_guard
-        validate_execution_guard(study_work_dir, plan, retry_guard, rerun_case_ids)
-    state_path = study_work_dir / 'study-state.json'
-    # Existing inline Studies retain their submitted contract and fingerprint.
-    # New Studies use references from the first submission onward.
-    file_backed = not state_path.exists() or read_json(state_path).get('orbital_storage') == 'artifacts'
-    if file_backed:
-        plan = replace(plan, cases=[replace(case, request=compact_request(
-            case.request, study_work_dir / 'arrays',
-        )) for case in plan.cases])
-    if collect_only and not state_path.is_file():
-        raise ValueError('No existing study checkpoint to collect')
-    previous_report, report_path, full_plan, initial_cases, stored_cases = _study_context(
-        study_work_dir, plan, study_report, review_kind=review_kind, collect_only=collect_only,
+    preview = plan.cost_estimate
+    if not collect_only:
+        resource_profile = resource_profile or plan.resource_policy.get('resource_profile')
+        envelope = execution_resource_policy(executor, resource_profile)
+        if envelope:
+            plan = replace(plan, resource_policy=merge_resource_policy(plan.resource_policy, envelope))
+        ensure_plan_cost_estimate(plan)
+    run = _restore_execution(
+        plan, executor, work_dir, retry_guard=retry_guard, rerun_case_ids=rerun_case_ids,
+        rerun_statuses=rerun_statuses, study_report=study_report, review_kind=review_kind,
+        collect_only=collect_only, resume=resume, max_case_attempts=max_case_attempts,
+        resource_profile=resource_profile, batch_independent=batch_independent,
     )
-    if collect_only:
-        plan = full_plan
-    from computational_study_agent.grid.execution import STATE_FILE, execution_case as grid_execution_case
-    grid_state_path = study_work_dir / STATE_FILE
-    overrides = (read_json(grid_state_path).get('convergence_retry_overrides', {})
-                 if plan.grid_refinement and grid_state_path.exists() else {})
-    def resolved_case(case):
-        return grid_execution_case(case, plan.grid_refinement, overrides)
-    study_state = _load_study_state(state_path, plan, initial_cases=initial_cases)
-    if initial_cases is not None:
-        study_state['cases'].update(initial_cases)
-    _adopt_legacy_receipts(plan, executor, study_state, study_work_dir)
-    selected_case_ids = _normalize_case_ids(rerun_case_ids)
-    selected_statuses = _normalize_statuses(rerun_statuses)
-    unknown = selected_case_ids - {case.case_id for case in plan.cases}
-    if unknown:
-        raise ValueError('Unknown rerun case ids: {0}'.format(', '.join(sorted(unknown))))
-    if selected_case_ids or selected_statuses:
-        full_plan.cases = [
-            StudyCase.from_dict(stored_cases[case.case_id])
-            if case.case_id in stored_cases and case.case_id not in selected_case_ids
-            and (study_state['cases'].get(case.case_id, {}).get('task_report') or {}).get('execution_status') not in selected_statuses
-            else case
-            for case in full_plan.cases
-        ]
-    had_pending = any((c.get('execution') or {}).get('pending') for c in study_state['cases'].values())
-    execution_plan = replace(full_plan, cases=[resolved_case(case) for case in full_plan.cases])
-    batch_result = _resume_pending_cases(execution_plan, executor, study_state, study_work_dir,
-                                        collect_only=collect_only)
-    resumed_case_ids = set(batch_result.reports)
-    # An invocation recovering an interrupted run keeps already finished cases,
-    # even when its caller repeated resume=False. A later explicit Run can retry.
-    effective_resume = resume or had_pending
-    def case_context(case):
-        context = _case_execution_context(
-            resolved_case(case), study_state, resume=effective_resume,
-            selected_case_ids=selected_case_ids, selected_statuses=selected_statuses,
-            max_case_attempts=max_case_attempts,
-        )
-        if collect_only or case.case_id in batch_result.reports:
-            checkpoint = study_state['cases'].get(case.case_id) or {}
-            if (not isinstance(checkpoint.get('task_report'), dict) or
-                    checkpoint['task_report'].get('execution_status') == 'not_executed'):
-                context.update(should_execute=False, execution_source='not_executed')
-                return context
-            if checkpoint.get('case_fingerprint') != context['fingerprint']:
-                raise ValueError('Collect inputs differ from the executed plan')
-            associated = (checkpoint.get('execution') or {}).get('receipt_path')
-            if collect_only and associated and not same_executor(
-                    load_receipt(Path(associated)).get('executor'), executor):
-                raise ValueError('Collection target differs from the submitted execution')
-            context.update(should_execute=False, execution_source='resumed')
-        return context
-    pending_execution = had_pending or (not collect_only and any(
-        case_context(case)['should_execute'] for case in plan.cases
-    ))
-    plan.lifecycle = copy.deepcopy(study_state.get('lifecycle') or plan.lifecycle)
-    if pending_execution and not collect_only and plan.lifecycle.get('stage') == 'review_required':
-        plan.lifecycle = transition_lifecycle(
-            plan.lifecycle,
-            'approval_granted',
-            details={
-                'source': 'explicit_rerun' if selected_case_ids or selected_statuses else 'automatic_retry',
-            },
-        )
-    if pending_execution and not collect_only:
-        plan.lifecycle = begin_study_execution(
-            plan.lifecycle,
-            entity_id=plan.study_id,
-            details={'source': 'study_executor'},
-        )
-    study_state['lifecycle'] = copy.deepcopy(plan.lifecycle)
-    if not collect_only and review_kind and not had_pending:
-        study_state['review'] = {'kind': review_kind, 'case_ids': [case.case_id for case in plan.cases]}
-    elif not collect_only and not had_pending:
-        study_state.pop('review', None)
-    if pending_execution and previous_report:
-        _save_state(state_path, study_state)
-        previous_report['status'] = 'completed_with_issues'
-        previous_report['summary'] = AWAITING_RESULTS_SUMMARY
-        _write_json_atomic(report_path, previous_report, kind=report_path.stem)
-    artifacts: List[Dict[str, Any]] = []
-    artifacts.append(_write_json(
-        study_work_dir / 'study-plan.json',
-        full_plan.to_dict(),
-        kind='study-plan',
-        description='Expanded executable computational-study plan',
-    ))
-    artifacts.append(_write_json(
-        study_work_dir / 'cost-estimate.json',
-        cost_estimate,
-        kind='cost-estimate',
-        description='Dimension-based resource estimate and approval state',
-    ))
-    _write_json_atomic(
-        state_path,
-        study_state,
-        kind='study-state',
-        description='Atomic per-case checkpoint with study lifecycle state',
-    )
-
-    execution_counts = {
-        'executed': 0,
-        'resumed': 0,
-        'attempt_limit_reached': 0,
-    }
-    if not collect_only and batch_independent and _supports_independent_batch(executor):
-        contexts = [case_context(case) for case in plan.cases]
-        ready = [c for c in contexts if c['should_execute'] and not c['dependency_error']
-                 and not _uses_projected_1rdm(c['execution_case'])
-                 and not _uses_solver_continuation(c['execution_case'])]
-        if ready:
-            executed = _execute_contexts(plan, executor, ready, study_work_dir, study_state,
-                                         locale=locale, resource_profile=resource_profile,
-                                         independent=True)
-            batch_result.reports.update(executed.reports)
-            batch_result.batches.extend(executed.batches)
-            batch_result.artifacts.extend(executed.artifacts)
-    artifacts.extend(copy.deepcopy(batch_result.artifacts))
-
-    case_reports = []
-    for case in plan.cases:
-        context = case_context(case)
-        execution_case = context['execution_case']
-        execution_source = context['execution_source']
-        if context['should_execute']:
-            if context['dependency_error']:
-                task_report = _blocked_dependency_report(
-                    execution_case, message=context['dependency_error'],
-                    work_dir=study_work_dir / 'cases', run_id=_case_run_id(case.case_id),
-                )
-                checkpoint = _checkpoint_case_report(
-                    execution_case, task_report, case_fingerprint=context['fingerprint'],
-                    attempt_count=context['previous_attempts'], execution_source='blocked',
-                )
-                from .dmet_branches import preserve_candidates
-                preserve_candidates(study_state['cases'].get(case.case_id) or {}, checkpoint)
-                study_state['cases'][case.case_id] = checkpoint
-                _save_state(state_path, study_state)
-                execution_source = 'blocked'
-            else:
-                executed = _execute_contexts(plan, executor, [context], study_work_dir, study_state,
-                                             locale=locale, resource_profile=resource_profile,
-                                             independent=False)
-                artifacts.extend(executed.artifacts)
-                execution_source = 'executed'
-        elif case.case_id in batch_result.reports:
-            execution_source = 'resumed' if case.case_id in resumed_case_ids else 'executed'
-        if execution_source == 'not_executed':
-            checkpoint = _checkpoint_case_report(
-                execution_case, {'execution_status': 'not_executed', 'structured_results': {}},
-                case_fingerprint=context['fingerprint'], attempt_count=0,
-                execution_source=execution_source,
-            )
-            study_state['cases'][case.case_id] = checkpoint
-        else:
-            checkpoint = copy.deepcopy(study_state['cases'][case.case_id])
-            checkpoint['execution_source'] = execution_source
-            study_state['cases'][case.case_id] = checkpoint
-        existing_receipt = (checkpoint.get('execution') or {}).get('receipt_path')
-        if existing_receipt and not any(item.get('path') == existing_receipt for item in artifacts):
-            artifacts.append(_execution_receipt_artifact(Path(existing_receipt)))
-        task_report = checkpoint['task_report']
-
-        execution_counts[execution_source] = execution_counts.get(execution_source, 0) + 1
-        checkpoint.pop('task_reference', None)
-        case_reports.append(copy.deepcopy(checkpoint))
-        artifacts.extend(_write_case_observable_artifacts(
-            execution_case,
-            task_report,
-            plan.observables,
-            study_work_dir,
-        ))
-
-    # A subset execution updates tasks in one Study; the report always covers its full plan.
-    case_reports, comparison_rows = _complete_task_view(
-        full_plan, study_state, case_reports, previous_report, study_work_dir,
-    )
-    table_text = _comparison_table_text(comparison_rows)
-    artifacts.append(_write_text(
-        study_work_dir / 'comparison-table.tsv',
-        table_text,
-        kind='comparison-table',
-        description='Tab-separated merged comparison table',
-    ))
-    dataset_manifest = _finalize_hamiltonian_dataset_study(
-        full_plan,
-        case_reports,
-        study_work_dir,
-    )
-    artifacts.extend(_dataset_manifest_artifacts(dataset_manifest))
-    actual_resource_profiles = sorted({
-        str(batch.get('profile_id') or '').strip()
-        for batch in batch_result.batches
-        if isinstance(batch, dict) and str(batch.get('profile_id') or '').strip()
-    })
-    tasks_pending = any((case.get('execution') or {}).get('pending') for case in study_state['cases'].values())
-    completed_lifecycle = (
-        complete_study_execution(
-            plan.lifecycle,
-            entity_id=plan.study_id,
-            details={'source': 'study_executor'},
-        )
-        if pending_execution and not tasks_pending
-        else copy.deepcopy(plan.lifecycle)
-    )
-    report = StudyReport(
-        study_id=plan.study_id,
-        name=full_plan.name,
-        objective=full_plan.objective,
-        system_type=plan.system_type,
-        status='succeeded' if all(case['task_report'].get('execution_status') == 'succeeded'
-                                  for case in case_reports) else 'completed_with_issues',
-        work_dir=str(study_work_dir),
-        cases=case_reports,
-        comparison_table=comparison_rows,
-        artifacts=artifacts,
-        summary=_study_summary(full_plan, comparison_rows),
-        execution={
-            'executor': executor.describe(),
-            'strategy': (
-                'independent_batch'
-                if batch_result.reports
-                else 'sequential'
-            ),
-            'batching': {
-                'requested': bool(batch_independent),
-                'supported': _supports_independent_batch(executor),
-                'case_count': len(batch_result.reports),
-                'batches': copy.deepcopy(batch_result.batches),
-            },
-            'resume_enabled': bool(resume),
-            'requested_resource_profile': resource_profile or 'auto',
-            'resource_profiles': actual_resource_profiles,
-            'max_case_attempts': max_case_attempts,
-            'counts': execution_counts,
-            'checkpoint': str(state_path),
-        },
-        gate_configuration=copy.deepcopy(plan.gate_configuration),
-        gate_provenance=copy.deepcopy(plan.gate_provenance),
-        lifecycle=completed_lifecycle,
-        dataset_manifest=dataset_manifest,
-    )
-    gate_context = evaluate_study_gates(
-        {
-            'study_plan': plan.to_dict(),
-            'study_report': report.to_dict(),
-        },
-        hooks=(
-            'study.after_compile',
-            'study.before_execute',
-            'study.after_execute',
-            'study.before_finalize',
-        ),
-    )
-    report.gate_decisions = copy.deepcopy(gate_context.get('gate_decisions') or [])
-    report.gate_execution_trace = copy.deepcopy(gate_context.get('gate_execution_trace') or [])
-    if not tasks_pending:
-        report.lifecycle = synchronize_study_report_lifecycle(
-            report.lifecycle,
-            entity_id=report.study_id,
-            decisions=report.gate_decisions,
-            details={'source': 'study_gates'},
-        )
-    report.workflow = build_report_workflow_from_gate_decisions(
-        report.to_dict(),
-        report.gate_decisions,
-    )
-    review = study_state.get('review') or {}
-    review_plan = full_plan.to_dict()
-    review_plan['cases'] = [case for case in review_plan['cases'] if case['case_id'] in review.get('case_ids', [])]
-    report = StudyReport.from_dict(update_study_report(
-        previous_report, report.to_dict(), review_plan=review_plan, review_kind=review.get('kind'),
-    ))
-    if full_plan.lattice_size_convergence:
-        from .lattice_size_convergence import summarize
-
-        findings = summarize(full_plan.lattice_size_convergence, report.cases, work_dir=study_work_dir)
-        report.lattice_size_convergence = findings
-        artifact = _write_json_atomic(
-            study_work_dir / 'lattice-size-convergence.json',
-            findings,
-            kind='lattice-size-convergence',
-            description='Periodic mean-field size comparisons, selection and numerical provenance',
-        )
-        report.artifacts = [item for item in report.artifacts if item.get('path') != artifact.get('path')] + [artifact]
-        selected = findings['selected_size']
-        if selected:
-            report.summary += ' Selected KUHF size: {0} × {1} primitive cells.'.format(*selected)
-    from .dmet_branches import analyze_branches, is_dmet
-    if any(is_dmet(case) for case in report.cases):
-        analysis = analyze_branches(report.cases, full_plan.comparison.get('dmet_branch_policy')
-                                    or (previous_report.get('dmet_phase_analysis') or {}).get('policy'))
-        report = StudyReport.from_dict({**report.to_dict(), 'dmet_phase_analysis': analysis})
-        report.artifacts.append(_write_json(
-            study_work_dir / 'dmet-phase-analysis.json', analysis,
-            kind='dmet-phase-analysis', description='DMET candidates, lowest energies, coexistence and crossing brackets',
-        ))
-        from .dmet_phase_plots import write_phase_plots
-        phase_artifacts = write_phase_plots(analysis, study_work_dir / 'dmet-phases')
-        phase_paths = {a['path'] for a in phase_artifacts}
-        report.artifacts = [a for a in report.artifacts if a.get('path') not in phase_paths] + phase_artifacts
-    artifacts = report.artifacts
+    batch = run.collect_pending()
+    needs_dispatch = run.check_budget(batch, plan, preview if retry_guard is not None else None)
+    pending_execution = run.had_pending or needs_dispatch
+    artifacts = _begin_execution(run, pending_execution, review_kind)
+    cases, counts = _dispatch_cases(run, batch, artifacts, locale)
+    report, tasks_pending = _assemble_report(run, batch, pending_execution, artifacts, cases, counts)
+    report = _apply_study_reviews(run, report, tasks_pending)
+    report = _annotate_results(run, report)
     if postprocess:
-        analysis_lifecycle = report.lifecycle
-        if analysis_lifecycle.get('stage') == 'completed':
-            analysis_lifecycle = transition_lifecycle(
-                analysis_lifecycle,
-                'analysis_started',
-                details={'source': 'study_postprocessing'},
-            )
-        postprocess_result = run_postprocessing(
-            report,
-            specs=postprocess_specs,
-            output_dir=str(study_work_dir / 'postprocessing'),
-        )
-        artifacts.extend(postprocess_result.get('artifacts') or [])
-        report.summary = '{0}; postprocessing={1}'.format(
-            report.summary,
-            postprocess_result.get('status'),
-        )
-        if analysis_lifecycle.get('stage') == 'analyzing':
-            analysis_lifecycle = transition_lifecycle(
-                analysis_lifecycle,
-                'analysis_completed',
-                details={'source': 'study_postprocessing'},
-            )
-        report.lifecycle = analysis_lifecycle
-    study_state['lifecycle'] = copy.deepcopy(report.lifecycle)
-    artifacts.append(_write_json_atomic(
-        state_path,
-        study_state,
-        kind='study-state',
-        description='Atomic per-case checkpoint with study lifecycle state',
-    ))
-    from computational_study_agent.grid.execution import attach_grid_report
-    attach_grid_report(report, full_plan)
-    for document in gate_artifact_documents(report.to_dict()):
-        artifacts.append(_write_json(
-            study_work_dir / document['filename'],
-            document['payload'],
-            kind=document['kind'],
-            description=document['description'],
-        ))
-    artifacts.append(_write_json_atomic(
-        report_path,
-        report.to_dict(),
-        kind=report_path.stem,
-        description='Merged computational-study report',
-    ))
-    report.artifacts = artifacts
-    return report
+        _postprocess_report(report, postprocess_specs, run.directory)
+    return _publish_report(run, report)

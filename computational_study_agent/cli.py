@@ -18,7 +18,7 @@ from computational_study_agent.datasets.hamiltonian.contracts import (
 )
 from .adaptive import normalize_adaptive_options
 from .normalization import normalize_study_mode
-from .schema import StudyPlan, StudySpec
+from .schema import StudyPlan, StudySpec, study_options
 
 
 def _load_json(path: str):
@@ -99,11 +99,11 @@ def main(argv=None) -> int:
         if not args.study_spec:
             parser.error('study_spec is required unless dataset input options are provided')
         raw_spec = _load_json(args.study_spec)
-        spec = StudySpec.from_dict(raw_spec)
+        spec = StudySpec.from_input(raw_spec)
         if normalize_study_mode(spec.study_mode) == 'adaptive':
             if args.postprocess or args.postprocess_spec:
                 parser.error('Postprocessing options apply to static Studies only')
-            options = normalize_adaptive_options(raw_spec.get('adaptive') or {})
+            options = normalize_adaptive_options(study_options(raw_spec))
             result = (service.build_adaptive_plan(spec, options=options) if args.plan_only else
                       service.run_adaptive_study(spec, options=options, work_dir=args.work_dir))
             print(json.dumps(result, ensure_ascii=False, indent=2, default=json_default, allow_nan=False))

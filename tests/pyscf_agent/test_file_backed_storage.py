@@ -35,18 +35,28 @@ class FileBackedStorageTests(unittest.TestCase):
         self.assertLess(len(json.dumps(report)), 10000)
         self.assertEqual(len(list((self.root / 'arrays').glob('*.npy'))), 1)
         self.assertEqual(report['approval']['initial_mo_coeff'], reference)
-        self.assertIsInstance(read_array(reference), np.memmap)
-        np.testing.assert_array_equal(read_array(reference), matrix)
+        stored = read_array(reference)
+        self.assertIsInstance(stored, np.memmap)
+        np.testing.assert_array_equal(stored, matrix)
         self.assertIs(payload['approval']['initial_mo_coeff'], values)
 
-    def test_request_is_compact_before_workflow_history_and_cas_loads_reference(self):
-        matrix = np.eye(80)
-        state = default_state(json.dumps({'active_space': {'initial_mo_coeff': matrix.tolist()}}),
-                              work_dir=str(self.root), run_id='case')
-        self.assertLess(len(state['messages'][0]['content']), 1500)
-        reference = json.loads(state['user_request'])['active_space']['initial_mo_coeff']
-        loaded = _initial_mo_coeff(ActiveSpaceSpec(initial_mo_coeff=reference), False)
-        np.testing.assert_array_equal(loaded, matrix)
+    def test_initial_orbitals_are_compacted_before_history_and_validated_by_cas(self):
+        malformed = [[1.0], [1.0, 2.0]]
+        for run_id, values in (('case', np.eye(80).tolist()), ('invalid', malformed)):
+            with self.subTest(run_id=run_id):
+                state = default_state(
+                    json.dumps({'active_space': {'initial_mo_coeff': values}}),
+                    work_dir=str(self.root), run_id=run_id,
+                )
+                self.assertLess(len(state['messages'][0]['content']), 1500)
+                reference = json.loads(state['user_request'])['active_space']['initial_mo_coeff']
+                space = ActiveSpaceSpec(initial_mo_coeff=reference)
+                if run_id == 'invalid':
+                    self.assertEqual(reference, malformed)
+                    with self.assertRaisesRegex(ValueError, 'numeric two-dimensional'):
+                        _initial_mo_coeff(space, False)
+                else:
+                    np.testing.assert_array_equal(_initial_mo_coeff(space, False), values)
         np.testing.assert_array_equal(_initial_mo_coeff(ActiveSpaceSpec(initial_mo_coeff=[[1.0]]), False), [[1.]])
 
     def test_file_reference_cannot_silently_change_shape_or_hide_missing_data(self):
@@ -56,14 +66,6 @@ class FileBackedStorageTests(unittest.TestCase):
         Path(reference['path']).unlink()
         with self.assertRaises(FileNotFoundError):
             read_array(reference)
-
-    def test_storage_leaves_invalid_guesses_for_the_numerical_validation_boundary(self):
-        malformed = [[1.0], [1.0, 2.0]]
-        state = default_state(json.dumps({'active_space': {'initial_mo_coeff': malformed}}),
-                              work_dir=str(self.root), run_id='invalid')
-        self.assertEqual(json.loads(state['user_request'])['active_space']['initial_mo_coeff'], malformed)
-        with self.assertRaisesRegex(ValueError, 'numeric two-dimensional'):
-            _initial_mo_coeff(ActiveSpaceSpec(initial_mo_coeff=malformed), False)
 
     def test_repeated_report_saves_keep_the_same_text_preview_and_artifacts(self):
         original = 'solver output\n' * 20000
@@ -93,7 +95,7 @@ class FileBackedStorageTests(unittest.TestCase):
         loaded = load_checkpoint(path, 'scan')
         self.assertEqual(loaded['cases']['3']['task_report']['structured_results']['final_energy'], -4.)
         # A broken report must fail collection, while status remains readable.
-        Path(saved['cases']['0']['task_report_ref']['path']).unlink()
+        (path.parent / saved['cases']['0']['task_report_ref']['path']).unlink()
         load_checkpoint(path, 'scan', include_reports=False)
         with self.assertRaisesRegex(ValueError, 'Cannot read Study execution record'):
             load_checkpoint(path, 'scan')

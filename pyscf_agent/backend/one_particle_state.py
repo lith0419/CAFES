@@ -31,23 +31,27 @@ def _atom_symbols(atom: Any) -> list[str]:
     return symbols
 
 
-def _reference_kind(task_spec: TaskSpec) -> str:
+def _restricted_reference(task_spec: TaskSpec) -> bool:
     # CAS uses a UHF starting reference even when the CAS optimizer itself
     # is spin-adapted. Restart compatibility concerns that starting SCF.
-    if task_spec.method.name in ('casci', 'casscf'):
-        return 'uhf'
-    return 'rhf' if task_spec.method.restricted else 'uhf'
+    return task_spec.method.name not in ('casci', 'casscf') and bool(task_spec.method.restricted)
 
 
-def _source_metadata(task_spec: TaskSpec, mf: Any) -> Dict[str, Any]:
+def molecular_reference_label(task_spec: TaskSpec) -> str:
+    family = 'ks' if task_spec.method.name == 'dft' else 'hf'
+    return ('r' if _restricted_reference(task_spec) else 'u') + family
+
+
+def _reference_metadata(task_spec: TaskSpec) -> Dict[str, Any]:
+    reference = molecular_reference_label(task_spec)
     return {
         'schema': ONE_PARTICLE_STATE_SCHEMA,
         'representation': 'ao',
         'state_kind': 'scf_reference_1rdm',
         'task_type': 'molecular',
         'source_method': str(task_spec.method.name or ''),
-        'reference': _reference_kind(task_spec),
-        'restricted': _reference_kind(task_spec) != 'uhf',
+        'reference': reference,
+        'restricted': _restricted_reference(task_spec),
         'system': {
             'atom': task_spec.system.atom,
             'atom_symbols': _atom_symbols(task_spec.system.atom),
@@ -57,6 +61,12 @@ def _source_metadata(task_spec: TaskSpec, mf: Any) -> Dict[str, Any]:
             'spin': task_spec.system.spin,
             'symmetry': bool(task_spec.system.symmetry),
         },
+    }
+
+
+def _source_metadata(task_spec: TaskSpec, mf: Any) -> Dict[str, Any]:
+    return {
+        **_reference_metadata(task_spec),
         'nao': int(getattr(getattr(mf, 'mol', None), 'nao_nr', lambda: 0)() or 0),
         'scf_converged': bool(getattr(mf, 'converged', False)),
     }
@@ -180,8 +190,15 @@ def _compatible_metadata(task_spec: TaskSpec, metadata: Dict[str, Any]) -> None:
         raise ValueError('Projected 1RDM restart requires the same molecular charge.')
     if int(source_system.get('spin') or 0) != int(task_spec.system.spin or 0):
         raise ValueError('Projected 1RDM restart requires the same molecular spin.')
-    if bool(metadata.get('restricted')) != (_reference_kind(task_spec) != 'uhf'):
+    if bool(metadata.get('restricted')) != _restricted_reference(task_spec):
         raise ValueError('Projected 1RDM restart requires the same restricted/unrestricted reference policy.')
+
+
+def validate_density_source_task(target: TaskSpec, source: TaskSpec) -> None:
+    """Check saved task metadata before submission. The worker still checks the archive."""
+    if source.task_type != 'molecular':
+        raise ValueError('Projected 1RDM restart requires a molecular source task.')
+    _compatible_metadata(target, _reference_metadata(source))
 
 
 def projected_initial_density(task_spec: TaskSpec, target_mol: Any) -> Tuple[Optional[Any], Optional[Dict[str, Any]]]:

@@ -1,18 +1,21 @@
 from __future__ import annotations
 
-from pyscf_agent.serialization import json_default
+from pyscf_agent.serialization import same_json
 
 import copy
-import hashlib
-import json
 import math
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from pyscf_agent.registry import default_registry as default_platform_capability_registry
+from pyscf_agent.registry.solvers import solver_policy
 from pyscf_agent.backend.model_hamiltonian.fci_observables import full_diagonalization_resource_estimate
+from pyscf_agent.backend.parsing import spec_builder, task_spec_from_partial
 from pyscf_agent.backend.system_input import resolve_system_input, validate_atom_format
-from pyscf_agent.contracts import SystemSpec
+from pyscf_agent.contracts import SystemSpec, task_spec_to_dict
 from pyscf_agent.input_validation import boolean
+
+from .normalization import canonical_task_input, normalize_system_type
+from .task_input import cached_task_spec, molecular_execution_request
 
 
 DEFAULT_RESOURCE_POLICY = {
@@ -50,6 +53,66 @@ class CostApprovalRequired(RuntimeError):
         )
 
 
+def execution_resource_policy(
+    executor: Any,
+    resource_profile: Optional[str],
+) -> Dict[str, Any]:
+    """Return scheduler limits advertised by the selected executor profile."""
+
+    selected_profile = str(resource_profile or 'auto').strip() or 'auto'
+    # Keep an explicit selection even when its limits cannot be read now.
+    selection = {'resource_profile': selected_profile} if resource_profile else {}
+    if executor is None:
+        return selection
+    try:
+        remote_capabilities = getattr(executor, 'remote_capabilities', None)
+        metadata = (
+            remote_capabilities()
+            if callable(remote_capabilities)
+            else executor.describe()
+        )
+    except Exception:
+        # Planning remains available when a remote capability probe is
+        # temporarily unreachable. Submission will still validate the
+        # selected profile through the executor.
+        return selection
+    if not isinstance(metadata, dict):
+        return selection
+    limits = metadata.get('default_resource_limits')
+    limits = copy.deepcopy(limits) if isinstance(limits, dict) else {}
+    if selected_profile.lower() != 'auto':
+        options = metadata.get('resource_profile_options')
+        for item in options if isinstance(options, list) else []:
+            if (
+                isinstance(item, dict)
+                and str(item.get('id') or '').strip() == selected_profile
+            ):
+                limits = copy.deepcopy(item)
+                break
+    try:
+        memory_limit_mb = int(limits.get('memory_mb'))
+    except (TypeError, ValueError):
+        memory_limit_mb = 0
+    if memory_limit_mb <= 0:
+        return selection
+    return {
+        'memory_limit_mb': memory_limit_mb,
+        'memory_limit_source': 'slurm_profile',
+        'resource_profile': selected_profile,
+    }
+
+
+def merge_resource_policy(policy: Dict[str, Any], envelope: Dict[str, Any]) -> Dict[str, Any]:
+    merged = {**copy.deepcopy(policy), **envelope}
+    if ('resource_profile' in envelope and 'memory_limit_mb' not in envelope
+            and policy.get('memory_limit_source') == 'slurm_profile'
+            and policy.get('resource_profile') != envelope['resource_profile']):
+        # These limits belong to the previously selected profile.
+        merged.pop('memory_limit_mb', None)
+        merged.pop('memory_limit_source', None)
+    return merged
+
+
 def normalize_resource_policy(payload: Any = None) -> Dict[str, Any]:
     source = payload if isinstance(payload, dict) else {}
     policy = copy.deepcopy(DEFAULT_RESOURCE_POLICY)
@@ -72,6 +135,9 @@ def normalize_resource_policy(payload: Any = None) -> Dict[str, Any]:
     policy['memory_limit_mb'] = memory_limit_mb if memory_limit_mb and memory_limit_mb > 0 else None
     policy['memory_limit_source'] = str(source.get('memory_limit_source') or '').strip() or None
     policy['resource_profile'] = str(source.get('resource_profile') or '').strip() or None
+    if 'approval_scope' in source:
+        scope = source['approval_scope']
+        policy['approval_scope'] = copy.deepcopy(scope) if isinstance(scope, dict) else {}
     return policy
 
 
@@ -118,7 +184,7 @@ def _atom_electron_count(system: SystemSpec) -> Optional[int]:
         return None
 
 
-def molecular_dimensions(request: Dict[str, Any]) -> Dict[str, Any]:
+def molecular_dimensions(request: Dict[str, Any] | SystemSpec) -> Dict[str, Any]:
     """Use the same validated geometry for cost gates and adaptive recovery."""
     result: Dict[str, Any] = {
         'norb': None,
@@ -127,7 +193,7 @@ def molecular_dimensions(request: Dict[str, Any]) -> Dict[str, Any]:
         'source': 'unavailable',
     }
     try:
-        system = resolve_system_input(request)
+        system = request if isinstance(request, SystemSpec) else resolve_system_input(request)
     except ValueError:
         # Estimates run before the task validator can report all case-specific
         # errors. Do not build a molecule or invent dimensions for invalid input.
@@ -181,29 +247,11 @@ def _active_space_dimensions(request: Dict[str, Any], spin: int) -> Tuple[Option
     return ncas, nalpha, nbeta
 
 
-def _method_name(request: Dict[str, Any], system_type: str) -> str:
-    registry = default_platform_capability_registry()
-    if system_type == 'model_hamiltonian':
-        raw = request.get('solver')
-        if isinstance(raw, dict):
-            raw = raw.get('name')
-        return registry.canonical_capability_id(
-            raw, namespace='model_hamiltonian.solver'
-        ) or str(raw or '').strip().lower()
-    raw = request.get('method')
-    return registry.canonical_capability_id(
-        raw, namespace='molecular.method'
+def _model_method_name(request: Dict[str, Any]) -> str:
+    raw = (request.get('solver') or {}).get('name')
+    return default_platform_capability_registry().canonical_capability_id(
+        raw, namespace='model_hamiltonian.solver'
     ) or str(raw or '').strip().lower()
-
-
-def _solver_name(request: Dict[str, Any]) -> str:
-    raw = request.get('solver')
-    if isinstance(raw, dict):
-        raw = raw.get('name')
-    normalized = str(raw or '').strip().lower().replace('-', '_')
-    if normalized in ('block2', 'dmrg'):
-        return 'block2_dmrg'
-    return normalized
 
 
 def _solver_options(request: Dict[str, Any]) -> Dict[str, Any]:
@@ -241,9 +289,7 @@ def _kuhf_cost(request: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _job_name(request: Dict[str, Any]) -> str:
-    raw = request.get('job')
-    if isinstance(raw, dict):
-        raw = raw.get('name')
+    raw = (request.get('job') or {}).get('name')
     return str(raw or 'single_point').strip().lower().replace('-', '_')
 
 
@@ -333,7 +379,11 @@ def _dmet_block2_dimensions(
 
 def _model_analysis_outputs(request: Dict[str, Any]) -> List[str]:
     analysis = request.get('analysis') if isinstance(request.get('analysis'), dict) else {}
-    outputs = analysis.get('outputs') if isinstance(analysis.get('outputs'), list) else []
+    outputs = analysis.get('outputs')
+    if isinstance(outputs, str):
+        outputs = [outputs]
+    if not isinstance(outputs, (list, tuple)):
+        return []
     return [str(item).strip().lower() for item in outputs if str(item).strip()]
 
 
@@ -358,16 +408,41 @@ def estimate_case_cost(case: Any, system_type: str) -> Dict[str, Any]:
     """
     request = getattr(case, 'request', None) if not isinstance(case, dict) else case.get('request')
     request = request if isinstance(request, dict) else {}
-    normalized_system = str(system_type or '').strip().lower()
-    method = _method_name(request, normalized_system)
-    solver = _solver_name(request)
-    job = _job_name(request)
+    normalized_system = normalize_system_type(system_type)
     if normalized_system == 'model_hamiltonian':
+        from .schema import StudyCase
+
+        request = case.inputs if isinstance(case, StudyCase) else canonical_task_input(request)
+        # Legacy inline cases may take the solver from the method, the
+        # Hamiltonian or the task default. Never load a file during estimation.
+        model_input = request.get('model_hamiltonian')
+        if ('solver' not in request and isinstance(model_input, dict)
+                and not model_input.get('input_file') and 'model_hamiltonian_input_file' not in request):
+            request = spec_builder({'task_spec': request})['task_spec']
+        method = _model_method_name(request)
         dimensions = _model_dimensions(request)
-        spin = request.get('spin', 0)
+        system = request.get('system')
+        spin = system.get('spin', 0) if isinstance(system, dict) else 0
     else:
-        dimensions = molecular_dimensions(request)
+        # A persisted task alone never authorizes reuse. Only a validated,
+        # unchanged request from this process can take the fast path.
+        try:
+            resolved = cached_task_spec(case, normalized_system)
+            if resolved is None:
+                resolved = task_spec_to_dict(task_spec_from_partial(molecular_execution_request(request)))
+        except (TypeError, ValueError):
+            # Drafts are costed before validation reports each case's errors.
+            # Never estimate a different task by guessing from malformed fields.
+            request = {}
+            method = ''
+            dimensions = {'source': 'unavailable'}
+        else:
+            request = resolved
+            method = request['method']['name']
+            dimensions = molecular_dimensions(request)
         spin = dimensions.get('spin', 0)
+    solver = (request.get('solver') or {}).get('name') or ''
+    job = _job_name(request)
     norb = dimensions.get('norb')
     nalpha = dimensions.get('nalpha')
     nbeta = dimensions.get('nbeta')
@@ -387,13 +462,15 @@ def estimate_case_cost(case: Any, system_type: str) -> Dict[str, Any]:
     sampled_frame_count = None
     block2_options: Optional[Dict[str, Any]] = None
 
-    if solver == 'block2_dmrg':
+    policy = solver_policy(solver, 'model_hamiltonian' if normalized_system == 'model_hamiltonian' else 'molecular')
+    if policy and policy.uses_block2:
         block2_options = _solver_options(request)
     elif solver == 'dmet':
         dmet_options = _solver_options(request)
-        raw_impurity_solver = str(dmet_options.get('impurity_solver') or 'fci').strip().lower().replace('-', '_')
-        if raw_impurity_solver in ('block2', 'dmrg', 'block2_dmrg'):
-            impurity_solver = 'block2_dmrg'
+        raw_impurity_solver = dmet_options.get('impurity_solver') or 'fci'
+        impurity = solver_policy(raw_impurity_solver, 'impurity')
+        if impurity and impurity.uses_block2:
+            impurity_solver = impurity.name
             nested_options = dmet_options.get('impurity_solver_options')
             block2_options = nested_options if isinstance(nested_options, dict) else {}
             dimensions, fragment_norb = _dmet_block2_dimensions(request, dimensions, dmet_options)
@@ -418,7 +495,7 @@ def estimate_case_cost(case: Any, system_type: str) -> Dict[str, Any]:
             memory_mb = round(8 * max(1, norb) * (bond_dimension ** 2) * 16 / (1024 ** 2), 2)
             model = (
                 'dmet_block2_impurity_sweep_proxy'
-                if impurity_solver == 'block2_dmrg'
+                if impurity_solver is not None
                 else 'block2_dmrg_sweep_proxy'
             )
     elif method in ('fci', 'casci', 'casscf'):
@@ -635,70 +712,150 @@ def combine_cost_estimates(estimates: Iterable[Dict[str, Any]], resource_policy:
     return aggregate
 
 
-def _cost_relevant_request(request: Any) -> Dict[str, Any]:
-    payload = copy.deepcopy(request) if isinstance(request, dict) else {}
-    active_space = payload.get('active_space')
-    if isinstance(active_space, dict):
-        # Approval changes whether a CAS task may execute, not its dimensions,
-        # solver, or estimated resource demand.
-        active_space.pop('approved', None)
-    return payload
+def _typed_cost_plan(plan: Any) -> Any:
+    if isinstance(plan, dict):
+        from .schema import StudyPlan
+
+        return StudyPlan.from_dict(plan)
+    return plan
 
 
-def plan_cost_fingerprint(plan: Any) -> str:
-    """Fingerprint only fields that affect the cost and approval decision."""
-    cases = []
-    for case in getattr(plan, 'cases', []) or []:
-        request = getattr(case, 'request', None) if not isinstance(case, dict) else case.get('request')
-        case_id = getattr(case, 'case_id', None) if not isinstance(case, dict) else case.get('case_id')
-        cases.append({
-            'case_id': str(case_id or ''),
-            'request': _cost_relevant_request(request),
-        })
-    resource_policy = normalize_resource_policy(getattr(plan, 'resource_policy', None))
-    resource_policy['approved'] = False
-    payload = {
-        'version': 1,
-        'system_type': str(getattr(plan, 'system_type', '') or '').strip().lower(),
-        'observables': [str(item).strip().lower() for item in (getattr(plan, 'observables', []) or [])],
-        'resource_policy': resource_policy,
-        'cases': cases,
-    }
-    encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), default=json_default, allow_nan=False).encode('utf-8')
-    return hashlib.sha256(encoded).hexdigest()
+def policy_for_new_stage(policy: Dict[str, Any]) -> Dict[str, Any]:
+    """Carry explicit Study-wide preauthorization, never a stage's review."""
+    policy = copy.deepcopy(policy)
+    if 'approval_scope' in policy:
+        policy.pop('approval_scope')
+        policy['approved'] = False
+    return policy
+
+
+def bind_continuation_budget(contract: Dict[str, Any], plans: Dict[str, Dict[str, Any]]) -> None:
+    """Include the executable stages and their costs in the scientific review."""
+    stages = {}
+    for stage, plan in plans.items():
+        estimate = plan['cost_estimate']
+        stages[stage] = {
+            'resource_profile': estimate['policy'].get('resource_profile'),
+            'budget': copy.deepcopy(estimate['totals']),
+        }
+    contract['cost_scopes'] = stages
+
+
+def same_approval(shown: Any, current: Dict[str, Any]) -> bool:
+    """Whether the review saved in the report still describes the current proposal."""
+    return isinstance(shown, dict) and all(
+        same_json(shown.get(key), current.get(key)) for key in ('items', 'cost_scopes')
+    )
+
+
+def same_cost(left: Any, right: Dict[str, Any]) -> bool:
+    """Compare the cases, budget and limits that a cost approval covers."""
+    def terms(estimate):
+        policy = normalize_resource_policy(estimate.get('policy'))
+        for key in ('approved', 'approval_scope'):
+            policy.pop(key, None)
+        return [item.get('case_id') for item in estimate.get('cases') or []], estimate.get('totals'), policy
+
+    return isinstance(left, dict) and same_json(terms(left), terms(right))
 
 
 def ensure_plan_cost_estimate(plan: Any) -> Dict[str, Any]:
-    existing = getattr(plan, 'cost_estimate', None)
-    fingerprint = plan_cost_fingerprint(plan)
-    existing_is_current = bool(
-        isinstance(existing, dict)
-        and existing.get('plan_fingerprint') == fingerprint
+    return _refresh_plan_cost_estimate(plan, approve=False)
+
+
+def approve_plan_cost(
+    plan: Any, *, require_preview_match: bool = False, stage: str = 'static',
+) -> Dict[str, Any]:
+    """Approve the reviewed plan without replacing unrelated saved fields.
+
+    Launching a saved retry or sweep must match its preview. A review action
+    can instead select a new subset from a plan carrying an older estimate.
+    """
+    return _refresh_plan_cost_estimate(
+        plan, approve=True, require_preview_match=require_preview_match, stage=stage,
     )
+
+
+def _refresh_plan_cost_estimate(
+    plan: Any, *, approve: bool, require_preview_match: bool = False, stage: str = 'static',
+) -> Dict[str, Any]:
+    payload = plan if isinstance(plan, dict) else None
+    plan = _typed_cost_plan(plan)
+    existing = getattr(plan, 'cost_estimate', None)
     existing_approved = False
     if isinstance(existing, dict) and existing:
+        # A staged budget can include work beyond the selected plan. Ordinary
+        # cached estimates are recomputed below, including stale hard limits.
+        if approve and existing.get('stage_estimates') and existing.get('resource_limit_exceeded'):
+            raise CostApprovalRequired(existing)
         saved_policy = existing.get('policy') or {}
         existing_approved = boolean(
             existing.get('approved', saved_policy.get('approved', False)), 'cost_estimate.approved',
         )
     policy = normalize_resource_policy(getattr(plan, 'resource_policy', None))
-    # An explicit policy approval is accepted while first building a plan.  On
-    # later runs, approval survives only when the previously reviewed plan has
-    # the same cost fingerprint.
-    if isinstance(existing, dict) and existing:
-        policy['approved'] = existing_is_current and existing_approved
-    plan.resource_policy = copy.deepcopy(policy)
+    # The compact scope survives reconstruction from a StudySpec without the
+    # estimate. A legacy approved policy with no scope is still a preauthorization.
+    scope = policy.pop('approval_scope', None)
+    if approve:
+        policy['approved'] = True
+    elif isinstance(existing, dict) and existing:
+        policy['approved'] = existing_approved
     estimate = estimate_plan_cost(
         getattr(plan, 'cases', []),
         getattr(plan, 'system_type', ''),
         policy,
     )
-    estimate['plan_fingerprint'] = fingerprint
-    if isinstance(existing, dict) and existing and existing_approved and not existing_is_current:
+    current = True
+    if approve:
+        current = not require_preview_match or same_cost(existing, estimate)
+    else:
+        if isinstance(existing, dict) and existing:
+            current = same_cost(existing, estimate)
+        if scope is not None:
+            stage = scope.get('stage')
+            current = bool(
+                current and stage and same_json(scope.get('budget'), estimate['totals'])
+                and scope.get('resource_profile') == policy.get('resource_profile')
+            )
+    if estimate['approved'] and not current:
+        # The cases, budget or limits changed since they were reviewed.
+        policy['approved'] = False
+        estimate['approved'] = estimate['policy']['approved'] = False
+        estimate['can_execute'] = not estimate['approval_required']
+        estimate['status'] = 'ready' if estimate['can_execute'] else 'review_required'
+    if approve and not estimate['approved']:
+        estimate['policy']['approved'] = False
+        raise CostApprovalRequired(estimate)
+    if estimate['approved'] and (approve or scope is not None):
+        scope = {
+            'stage': stage,
+            'budget': copy.deepcopy(estimate['totals']),
+            'resource_profile': policy.get('resource_profile'),
+        }
+        policy['approval_scope'] = scope
+        estimate['policy']['approval_scope'] = copy.deepcopy(scope)
+        estimate['approval'] = {
+            **copy.deepcopy(scope),
+            'case_ids': [item['case_id'] for item in estimate['cases']],
+        }
+    elif not approve and (existing_approved or scope is not None) and not estimate['approved']:
+        policy['approved'] = estimate['policy']['approved'] = False
         estimate['approval_invalidated'] = True
-        estimate['notes'].append('Previous cost approval was invalidated because the executable plan changed.')
-    plan.cost_estimate = estimate
+        estimate['notes'].append('Previous cost approval was invalidated because the cases, budget or limits changed.')
+    if payload is not None:
+        payload.update(resource_policy=policy, cost_estimate=estimate)
+    else:
+        plan.resource_policy = policy
+        plan.cost_estimate = estimate
     return estimate
+
+
+def check_retry_budget(preview: Dict[str, Any], current: Dict[str, Any]) -> None:
+    """Check both the reviewed request and the scheduler envelope before dispatch."""
+    if not same_cost(preview, current):
+        if not current['can_execute']:
+            raise CostApprovalRequired(current)
+        raise ValueError('Retry budget or resource profile changed; preview again')
 
 
 def require_plan_cost_approval(plan: Any) -> Dict[str, Any]:

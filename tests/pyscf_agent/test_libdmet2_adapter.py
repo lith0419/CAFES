@@ -42,12 +42,11 @@ class LibDmet2ContractTests(unittest.TestCase):
             with self.subTest(supplied=supplied), self.assertRaises(ValueError):
                 normalize_periodic_dmet_options(supplied)
 
-    def test_request_validation_does_not_require_approval_artifacts(self):
+    def test_periodic_request_boundaries_before_approval(self):
         validated = validate_periodic_dmet_request(_task())
         self.assertEqual(validated['kmesh'], [1, 1, 1])
         self.assertEqual(validated['energy_normalization'], 'per_unit_cell')
 
-    def test_reject_unsupported_physical_boundaries(self):
         changes = [
             ('method', 'name', 'dft'), ('method', 'restricted', False), ('system', 'spin', 2),
             ('periodic', 'kmesh', [1, True, 2]), ('periodic', 'dimension', 2),
@@ -88,13 +87,13 @@ class LibDmet2AvailabilityTests(unittest.TestCase):
             self.assertFalse(status['available'])
             self.assertEqual(status['api_family'], 'libdmet_preview')
 
-    def test_new_source_identity_is_portable_and_changes_with_source(self):
+    def test_modules_from_two_installations_are_unavailable(self):
         with tempfile.TemporaryDirectory() as temp:
             one = Path(temp) / 'one'
             two = Path(temp) / 'tests' / 'two'
             two.parent.mkdir()
             first = self._source(one)
-            second = self._source(two)
+            self._source(two)
             with mock.patch('pyscf_agent.providers.libdmet2.availability._spec', return_value=first), \
                     mock.patch.dict(sys.modules, clear=False):
                 for name in list(sys.modules):
@@ -102,12 +101,7 @@ class LibDmet2AvailabilityTests(unittest.TestCase):
                         del sys.modules[name]
                 a = libdmet2_availability()
                 self.assertEqual(a['import_namespace'], 'libdmet2')
-                with mock.patch('pyscf_agent.providers.libdmet2.availability._spec', return_value=second):
-                    b = libdmet2_availability()
                 self.assertTrue(a['available'])
-                self.assertEqual(a['source_sha256'], b['source_sha256'])
-                (one / 'dmet' / 'rdmet.py').write_text('# changed numerical behavior\n')
-                self.assertNotEqual(a['source_sha256'], libdmet2_availability()['source_sha256'])
                 sys.modules['libdmet2.routine.slater'] = SimpleNamespace(__file__=str(two / 'routine/slater.py'))
                 self.assertFalse(libdmet2_availability()['available'])
 

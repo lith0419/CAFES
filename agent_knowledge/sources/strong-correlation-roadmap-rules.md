@@ -94,7 +94,7 @@ Crossing a configured determinant, memory, or total-work threshold creates an
 explicit approval gate before execution.
 
 Each Study persists `study-state.json` with current TaskReports, run/receipt
-associations, attempt counts, and per-case contract fingerprints. Run reuses
+associations, attempt counts, and submitted requests. Run reuses
 compatible successful cases and first recovers pending executions. A reviewed
 retry preserves Study and case IDs while creating a new run for selected cases;
 it does not create a child Study. Status and Collect do not submit retries.

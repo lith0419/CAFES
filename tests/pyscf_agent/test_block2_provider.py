@@ -158,65 +158,40 @@ class Block2ProviderContractTests(unittest.TestCase):
             'state_average_weights': [0.25, 0.75],
         })
         self.assertEqual(options.state_average_weights, [0.25, 0.75])
+        invalid = {'nroots': 2, 'state_average_weights': [1.0]}
         with self.assertRaisesRegex(ValueError, 'one value per requested root'):
-            normalize_block2_options({'nroots': 2, 'state_average_weights': [1.0]})
+            normalize_block2_options(invalid)
         with self.assertRaisesRegex(ValueError, 'sum to one'):
             normalize_block2_options({'nroots': 2, 'state_average_weights': [0.2, 0.2]})
 
-    def test_task_spec_materializes_equal_multi_root_weights(self):
-        task_spec = task_spec_from_dict({
-            'task_type': 'molecular',
-            'method': {'name': 'casscf'},
-            'solver': {'name': 'block2_dmrg', 'options': {'nroots': 4}},
-            'active_space': {
-                'enabled': True,
-                'target_method': 'casscf',
-                'target_solver': 'block2_dmrg',
-                'target_solver_options': {'nroots': 3},
-            },
+        # Explicit weights must survive parsing even before an active space is chosen.
+        task = task_spec_from_dict({
+            'task_type': 'molecular', 'method': {'name': 'casscf'},
+            'solver': {'name': 'block2_dmrg', 'options': invalid},
         })
+        self.assertEqual(task.solver.options['state_average_weights'], [1.0])
+        codes = {error['code'] for error in _validate_strong_correlation_spec(task)}
+        self.assertIn('invalid_block2_state_average_weights', codes)
 
-        self.assertEqual(
-            task_spec.solver.options['state_average_weights'],
-            [0.25, 0.25, 0.25, 0.25],
-        )
-        self.assertEqual(
-            task_spec.active_space.target_solver_options['state_average_weights'],
-            [1.0 / 3.0] * 3,
-        )
-
-    def test_task_spec_removes_single_root_state_average_weights(self):
-        task_spec = task_spec_from_dict({
-            'task_type': 'molecular',
-            'method': {'name': 'casscf'},
-            'solver': {
-                'name': 'block2_dmrg',
-                'options': {'nroots': 1, 'state_average_weights': [1.0]},
-            },
-            'active_space': {
-                'enabled': True,
-                'target_method': 'casscf',
-                'target_solver': 'block2_dmrg',
-                'target_solver_options': {
-                    'nroots': 1,
-                    'state_average_weights': [1.0],
-                },
-            },
-        })
-
-        self.assertNotIn('state_average_weights', task_spec.solver.options)
-        self.assertNotIn(
-            'state_average_weights',
-            task_spec.active_space.target_solver_options,
-        )
-
-    def test_model_task_keeps_multi_root_weights_internal_to_block2(self):
-        task_spec = task_spec_from_dict({
-            'task_type': 'model_hamiltonian',
-            'solver': {'name': 'block2_dmrg', 'options': {'nroots': 4}},
-        })
-
-        self.assertEqual(task_spec.solver.options, {'nroots': 4})
+    def test_task_spec_materializes_weights_only_for_multiple_casscf_roots(self):
+        single = {'nroots': 1, 'state_average_weights': [1.0]}
+        for solver, target in (({'nroots': 4}, {'nroots': 3}), (single, single)):
+            with self.subTest(solver=solver):
+                task = task_spec_from_dict({
+                    'task_type': 'molecular',
+                    'method': {'name': 'casscf'},
+                    'solver': {'name': 'block2_dmrg', 'options': dict(solver)},
+                    'active_space': {
+                        'enabled': True, 'target_method': 'casscf',
+                        'target_solver': 'block2_dmrg', 'target_solver_options': dict(target),
+                    },
+                })
+                for options, count in ((task.solver.options, solver['nroots']),
+                                       (task.active_space.target_solver_options, target['nroots'])):
+                    if count == 1:
+                        self.assertNotIn('state_average_weights', options)
+                    else:
+                        self.assertEqual(options['state_average_weights'], [1.0 / count] * count)
 
     def test_model_multi_root_workflow_keeps_requested_root_count(self):
         task_spec = task_spec_from_dict({
@@ -226,6 +201,7 @@ class Block2ProviderContractTests(unittest.TestCase):
             'analysis': {'outputs': ['energy', 'excited_states']},
             'model_hamiltonian': {'spec': hubbard_dimer_spec()},
         })
+        self.assertEqual(task_spec.solver.options, {'nroots': 4})
         payload = task_spec_to_dict(task_spec)
         workflow = compile_task_workflow(
             payload,
@@ -254,22 +230,6 @@ class Block2ProviderContractTests(unittest.TestCase):
         self.assertEqual(configuration['nroots'], 4)
         self.assertEqual(configuration['state_average_weights'], [0.25] * 4)
 
-    def test_task_spec_preserves_explicit_multi_root_weights_for_validation(self):
-        task_spec = task_spec_from_dict({
-            'task_type': 'molecular',
-            'method': {'name': 'casscf'},
-            'solver': {
-                'name': 'block2_dmrg',
-                'options': {'nroots': 2, 'state_average_weights': [1.0]},
-            },
-        })
-
-        self.assertEqual(task_spec.solver.options['state_average_weights'], [1.0])
-        self.assertIn(
-            'invalid_block2_state_average_weights',
-            {item['code'] for item in _validate_strong_correlation_spec(task_spec)},
-        )
-
     def test_requested_gap_enables_two_targeted_roots(self):
         self.assertEqual(block2_options_for_outputs({}, ['energy', 'gap'])['nroots'], 2)
         self.assertEqual(block2_options_for_outputs({'nroots': 3}, ['gap'])['nroots'], 3)
@@ -285,21 +245,16 @@ class Block2ProviderContractTests(unittest.TestCase):
         self.assertEqual(target_sector_dimension(2, 1, 1, 'su2'), 3)
         self.assertEqual(target_sector_dimension(4, 2, 2, 'su2'), 20)
 
-    def test_exact_bond_dimension_plan_caps_small_fixed_particle_spaces(self):
+    @staticmethod
+    def _half_filled_plan(size, **options):
         hamiltonian = ElectronicHamiltonian(
-            n_orbitals=4,
-            n_electrons=(2, 2),
-            spin=0,
-            core_energy=0.0,
-            h1e=np.zeros((4, 4)),
-            g2e=np.zeros((4, 4, 4, 4)),
+            n_orbitals=size, n_electrons=(size // 2, size // 2), spin=0, core_energy=0.0,
+            h1e=np.zeros((size, size)), g2e=np.zeros((size,) * 4),
         )
+        return exact_bond_dimension_plan(hamiltonian, normalize_block2_options(options))
 
-        plan = exact_bond_dimension_plan(
-            hamiltonian,
-            normalize_block2_options({'preset': 'balanced'}),
-        )
-
+    def test_exact_cap_at_half_filling_reserves_capacity_for_each_root(self):
+        plan = self._half_filled_plan(4, preset='balanced')
         self.assertEqual(plan['determinant_space_dimension'], 36)
         self.assertEqual(plan['target_root_sector_dimension'], 20)
         self.assertEqual(plan['coarse_fock_space_cap'], 16)
@@ -308,78 +263,31 @@ class Block2ProviderContractTests(unittest.TestCase):
         self.assertEqual(plan['effective_bond_dimensions'], [16] * 10)
         self.assertEqual(plan['effective_max_bond_dimension'], 16)
         self.assertTrue(plan['cap_applied'])
-        self.assertEqual(
-            [item['schmidt_rank_cap'] for item in plan['cut_profile']],
-            [4, 16, 4],
-        )
+        self.assertEqual([cut['schmidt_rank_cap'] for cut in plan['cut_profile']], [4, 16, 4])
+
+        multi = self._half_filled_plan(4, preset='balanced', nroots=2)
+        self.assertEqual(multi['nroots'], 2)
+        self.assertEqual(multi['per_state_exact_bond_dimension_cap'], 16)
+        self.assertEqual(multi['exact_bond_dimension_cap'], 32)
+        self.assertEqual(multi['cap_kind'], 'conservative_multi_root')
+        self.assertEqual(multi['effective_max_bond_dimension'], 32)
 
     def test_bond_dimension_plan_respects_user_budget_below_exact_cap(self):
-        hamiltonian = ElectronicHamiltonian(
-            n_orbitals=8,
-            n_electrons=(4, 4),
-            spin=0,
-            core_energy=0.0,
-            h1e=np.zeros((8, 8)),
-            g2e=np.zeros((8, 8, 8, 8)),
-        )
-
-        plan = exact_bond_dimension_plan(
-            hamiltonian,
-            normalize_block2_options({
-                'bond_dimensions': [16, 32],
-                'max_bond_dimension': 128,
-            }),
-        )
-
-        self.assertEqual(plan['exact_bond_dimension_cap'], 256)
-        self.assertEqual(plan['effective_bond_dimensions'], [16, 32])
-        self.assertEqual(plan['effective_max_bond_dimension'], 128)
-        self.assertFalse(plan['cap_applied'])
-
-    def test_bond_dimension_planning_can_be_disabled_explicitly(self):
-        hamiltonian = ElectronicHamiltonian(
-            n_orbitals=2,
-            n_electrons=(1, 1),
-            spin=0,
-            core_energy=0.0,
-            h1e=np.zeros((2, 2)),
-            g2e=np.zeros((2, 2, 2, 2)),
-        )
-
-        plan = exact_bond_dimension_plan(
-            hamiltonian,
-            normalize_block2_options({
-                'bond_dimensions': [100, 200],
-                'max_bond_dimension': 800,
-                'bond_dimension_planning': False,
-            }),
-        )
-
-        self.assertFalse(plan['enabled'])
-        self.assertEqual(plan['effective_bond_dimensions'], [100, 200])
-        self.assertEqual(plan['effective_max_bond_dimension'], 800)
-        self.assertFalse(plan['cap_applied'])
-
-    def test_bond_dimension_plan_reserves_capacity_for_multiple_roots(self):
-        hamiltonian = ElectronicHamiltonian(
-            n_orbitals=4,
-            n_electrons=(2, 2),
-            spin=0,
-            core_energy=0.0,
-            h1e=np.zeros((4, 4)),
-            g2e=np.zeros((4, 4, 4, 4)),
-        )
-
-        plan = exact_bond_dimension_plan(
-            hamiltonian,
-            normalize_block2_options({'preset': 'balanced', 'nroots': 2}),
-        )
-
-        self.assertEqual(plan['nroots'], 2)
-        self.assertEqual(plan['per_state_exact_bond_dimension_cap'], 16)
-        self.assertEqual(plan['exact_bond_dimension_cap'], 32)
-        self.assertEqual(plan['cap_kind'], 'conservative_multi_root')
-        self.assertEqual(plan['effective_max_bond_dimension'], 32)
+        for size, schedule, budget, settings in (
+            (8, [16, 32], 128, {}),
+            (2, [100, 200], 800, {'bond_dimension_planning': False}),
+        ):
+            with self.subTest(size=size):
+                plan = self._half_filled_plan(
+                    size, bond_dimensions=list(schedule), max_bond_dimension=budget, **settings,
+                )
+                if size == 8:
+                    self.assertEqual(plan['exact_bond_dimension_cap'], 256)
+                else:
+                    self.assertFalse(plan['enabled'])
+                self.assertEqual(plan['effective_bond_dimensions'], schedule)
+                self.assertEqual(plan['effective_max_bond_dimension'], budget)
+                self.assertFalse(plan['cap_applied'])
 
     def test_dmrg_adaptive_schedule_options_are_bounded(self):
         options = normalize_block2_options({
@@ -523,76 +431,50 @@ class Block2ProviderContractTests(unittest.TestCase):
         self.assertEqual(recommendation['status'], 'not_recommended')
         self.assertNotIn('candidate_active_space', recommendation)
 
-    def test_runtime_threads_follow_slurm_allocation(self):
-        options, threading = resolve_block2_runtime_options(
-            {'preset': 'screening'},
-            environ={
-                'SLURM_CPUS_PER_TASK': '12',
-                'OMP_NUM_THREADS': '8',
-            },
-            pyscf_thread_reader=lambda: 4,
-        )
-        self.assertEqual(options['n_threads'], 12)
-        self.assertEqual(options['n_mkl_threads'], 1)
-        self.assertEqual(threading['n_threads_source'], 'SLURM_CPUS_PER_TASK')
-        self.assertFalse(threading['nested_mkl'])
-
-    def test_runtime_memory_reserves_part_of_slurm_allocation(self):
-        options, resources = resolve_block2_runtime_options(
-            {'preset': 'screening'},
-            environ={
-                'SLURM_CPUS_PER_TASK': '16',
-                'SLURM_MEM_PER_NODE': '32768',
-            },
-            pyscf_thread_reader=lambda: 4,
-        )
-        self.assertEqual(options['stack_memory_bytes'], 24 * 1024 ** 3)
-        self.assertEqual(resources['effective_stack_memory_bytes'], 24 * 1024 ** 3)
-        self.assertEqual(resources['slurm_memory_allocation_bytes'], 32 * 1024 ** 3)
-        self.assertEqual(resources['reserved_memory_bytes'], 8 * 1024 ** 3)
-        self.assertEqual(resources['stack_memory_source'], 'SLURM_MEM_PER_NODE')
+    def test_thread_precedence_from_solver_to_blas_environment(self):
+        for settings, cpus, pyscf, expected, source in (
+            ({'n_threads': 6, 'n_mkl_threads': 2}, 12, 4, 6, 'solver_options'),
+            ({'preset': 'screening'}, 12, 4, 12, 'SLURM_CPUS_PER_TASK'),
+            ({}, None, 5, 5, 'pyscf.lib.num_threads'),
+            ({}, None, None, 7, 'OMP_NUM_THREADS'),
+        ):
+            with self.subTest(source=source):
+                env = {'OMP_NUM_THREADS': '7'}
+                if cpus:
+                    env['SLURM_CPUS_PER_TASK'] = str(cpus)
+                options, info = resolve_block2_runtime_options(
+                    settings, environ=env, pyscf_thread_reader=lambda: pyscf,
+                )
+                self.assertEqual(options['n_threads'], expected)
+                self.assertEqual(info['n_threads_source'], source)
+                if cpus:
+                    self.assertEqual(options['n_mkl_threads'], settings.get('n_mkl_threads', 1))
+                    self.assertEqual(info['nested_mkl'], source == 'solver_options')
 
     def test_runtime_memory_supports_slurm_memory_per_cpu(self):
-        options, resources = resolve_block2_runtime_options(
-            {},
-            environ={
-                'SLURM_CPUS_PER_TASK': '4',
-                'SLURM_MEM_PER_CPU': '2G',
-            },
-            pyscf_thread_reader=lambda: None,
-        )
-        self.assertEqual(resources['slurm_memory_allocation_bytes'], 8 * 1024 ** 3)
-        self.assertEqual(options['stack_memory_bytes'], 6 * 1024 ** 3)
-        self.assertEqual(resources['stack_memory_source'], 'SLURM_MEM_PER_CPU')
+        gib = 1024 ** 3
+        for source, cpus, memory, total, stack in (
+            ('SLURM_MEM_PER_NODE', 16, '32768', 32, 24),
+            ('SLURM_MEM_PER_CPU', 4, '2G', 8, 6),
+        ):
+            with self.subTest(source=source):
+                options, resources = resolve_block2_runtime_options(
+                    {'preset': 'screening'} if cpus == 16 else {},
+                    environ={'SLURM_CPUS_PER_TASK': str(cpus), source: memory},
+                    pyscf_thread_reader=lambda: 4 if cpus == 16 else None,
+                )
+                self.assertEqual(options['stack_memory_bytes'], stack * gib)
+                self.assertEqual(resources['effective_stack_memory_bytes'], stack * gib)
+                self.assertEqual(resources['slurm_memory_allocation_bytes'], total * gib)
+                self.assertEqual(resources['reserved_memory_bytes'], (total - stack) * gib)
+                self.assertEqual(resources['stack_memory_source'], source)
 
-    def test_explicit_block2_memory_overrides_slurm_allocation(self):
         options, resources = resolve_block2_runtime_options(
-            {'stack_memory_gb': 5},
-            environ={'SLURM_MEM_PER_NODE': '32G'},
-            pyscf_thread_reader=lambda: 1,
+            {'stack_memory_gb': 5}, environ={'SLURM_MEM_PER_NODE': '32G'}, pyscf_thread_reader=lambda: 1,
         )
         self.assertNotIn('stack_memory_bytes', options)
-        self.assertEqual(resources['effective_stack_memory_bytes'], 5 * 1024 ** 3)
+        self.assertEqual(resources['effective_stack_memory_bytes'], 5 * gib)
         self.assertEqual(resources['stack_memory_source'], 'solver_options')
-
-    def test_explicit_block2_threads_override_runtime_allocation(self):
-        options, threading = resolve_block2_runtime_options(
-            {'n_threads': 6, 'n_mkl_threads': 2},
-            environ={'SLURM_CPUS_PER_TASK': '12'},
-            pyscf_thread_reader=lambda: 4,
-        )
-        self.assertEqual(options['n_threads'], 6)
-        self.assertEqual(options['n_mkl_threads'], 2)
-        self.assertEqual(threading['n_threads_source'], 'solver_options')
-        self.assertTrue(threading['nested_mkl'])
-
-    def test_runtime_threads_prefer_pyscf_over_the_blas_environment(self):
-        for pyscf_threads, expected in ((5, (5, 'pyscf.lib.num_threads')), (None, (7, 'OMP_NUM_THREADS'))):
-            with self.subTest(pyscf_threads=pyscf_threads):
-                options, threading = resolve_block2_runtime_options(
-                    {}, environ={'OMP_NUM_THREADS': '7'}, pyscf_thread_reader=lambda: pyscf_threads,
-                )
-                self.assertEqual((options['n_threads'], threading['n_threads_source']), expected)
 
     def test_provider_configuration_preserves_automatic_thread_resolution(self):
         options = normalized_block2_provider_options({'preset': 'screening'})
@@ -616,61 +498,30 @@ class Block2ProviderContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'requires orbital_order'):
             normalize_block2_options({'orbital_ordering': 'manual'})
 
-    def test_compiler_selects_provider_module_and_gate(self):
+    def test_compiler_orders_provider_and_feature_modules_before_input_generation(self):
         registry = default_registry()
         spec = {
-            'task_type': 'model_hamiltonian',
-            'method': {'name': 'hf'},
+            'task_type': 'model_hamiltonian', 'method': {'name': 'hf'},
             'solver': {'name': 'block2_dmrg'},
-            'analysis': {'outputs': ['energy', 'strong_correlation_diagnostics']},
         }
-        workflow = compile_task_workflow(spec, registry.modules_for(scope='task'))
-        gates = compile_task_gates(spec, registry.gates_for(scope='task'))
-        self.assertIn('solver.block2.dmrg', workflow.execution_order)
-        self.assertIn('solver.block2.bond_dimension_planning', workflow.execution_order)
-        self.assertLess(
-            workflow.execution_order.index('solver.block2.dmrg'),
-            workflow.execution_order.index('solver.block2.bond_dimension_planning'),
-        )
-        self.assertLess(
-            workflow.execution_order.index('solver.block2.bond_dimension_planning'),
-            workflow.execution_order.index('core.input_generation'),
-        )
-        self.assertLess(
-            workflow.execution_order.index('solver.block2.dmrg'),
-            workflow.execution_order.index('core.execution'),
-        )
-        self.assertIn('task.block2_availability', gates.evaluation_order)
-
-    def test_compiler_composes_registered_block2_feature_modules(self):
-        registry = default_registry()
-        spec = {
-            'task_type': 'model_hamiltonian',
-            'method': {'name': 'hf'},
-            'solver': {'name': 'block2_dmrg'},
-            'analysis': {'outputs': [
-                'energy',
-                'entanglement_diagnostics',
-                'excited_states',
-                'symmetry_analysis',
-            ]},
-        }
-        workflow = compile_task_workflow(spec, registry.modules_for(scope='task'))
-        feature_modules = (
-            'solver.block2.entanglement_diagnostics',
-            'solver.block2.excited_states',
-            'solver.block2.symmetry_analysis',
-        )
-        for module_id in feature_modules:
-            self.assertIn(module_id, workflow.execution_order)
-            self.assertLess(
-                workflow.execution_order.index('solver.block2.dmrg'),
-                workflow.execution_order.index(module_id),
-            )
-            self.assertLess(
-                workflow.execution_order.index(module_id),
-                workflow.execution_order.index('core.input_generation'),
-            )
+        for outputs, features in (
+            (['energy', 'strong_correlation_diagnostics'], ('bond_dimension_planning',)),
+            (['energy', 'entanglement_diagnostics', 'excited_states', 'symmetry_analysis'],
+             ('entanglement_diagnostics', 'excited_states', 'symmetry_analysis')),
+        ):
+            with self.subTest(outputs=outputs):
+                spec['analysis'] = {'outputs': outputs}
+                order = compile_task_workflow(spec, registry.modules_for(scope='task')).execution_order
+                gates = compile_task_gates(spec, registry.gates_for(scope='task'))
+                self.assertIn('task.block2_availability', gates.evaluation_order)
+                self.assertIn('solver.block2.dmrg', order)
+                dmrg = order.index('solver.block2.dmrg')
+                self.assertLess(dmrg, order.index('core.execution'))
+                for feature in features:
+                    module = 'solver.block2.' + feature
+                    self.assertIn(module, order)
+                    self.assertLess(dmrg, order.index(module))
+                    self.assertLess(order.index(module), order.index('core.input_generation'))
         continuation = registry.module('solver.block2.mps_continuation')
         self.assertEqual(continuation.default_stage, 'task.prepare')
         self.assertIn('solver.block2.dmrg', continuation.requires_modules)
@@ -978,60 +829,38 @@ class Block2ProviderContractTests(unittest.TestCase):
                 'approved': True,
             },
         }
-        casscf_payload = dict(base)
-        casscf_payload['method'] = {'name': 'casscf', 'restricted': True}
-        self.assertFalse(_validate_strong_correlation_spec(task_spec_from_dict(casscf_payload)))
-        multiroot_payload = dict(base)
-        multiroot_payload.update({
-            'method': {'name': 'casscf', 'restricted': True},
-            'solver': {
-                'name': 'block2_dmrg',
-                'options': {'nroots': 2, 'state_average_weights': [0.5, 0.5]},
-            },
-        })
-        self.assertFalse(_validate_strong_correlation_spec(task_spec_from_dict(multiroot_payload)))
+        for options, error in (
+            (None, None),
+            ({'nroots': 2, 'state_average_weights': [0.5, 0.5]}, None),
+            ({'nroots': 'not-an-integer'}, 'invalid_block2_dmrg_nroots'),
+            ({'nroots': 2, 'state_average_weights': [1.0]}, 'invalid_block2_state_average_weights'),
+            ({'nroots': 21}, 'block2_nroots_exceeds_spin_sector'),
+            ({'restart_manifest': '/tmp/prior-mps.json'}, None),
+        ):
+            with self.subTest(casscf=options):
+                payload = dict(base, method={'name': 'casscf', 'restricted': True})
+                if options:
+                    payload['solver'] = {'name': 'block2_dmrg', 'options': options}
+                task = task_spec_from_dict(payload)
+                codes = {item['code'] for item in _validate_strong_correlation_spec(task)}
+                if error:
+                    self.assertIn(error, codes)
+                elif options and 'restart_manifest' in options:
+                    self.assertNotIn('block2_dmrg_casscf_external_restart_not_supported', codes)
+                else:
+                    self.assertFalse(codes)
         cases = (
-            ({'method': {'name': 'casscf', 'restricted': True}, 'solver': {
-                'name': 'block2_dmrg',
-                'options': {'nroots': 'not-an-integer'},
-            }}, 'invalid_block2_dmrg_nroots'),
-            ({'method': {'name': 'casscf', 'restricted': True}, 'solver': {
-                'name': 'block2_dmrg',
-                'options': {'nroots': 2, 'state_average_weights': [1.0]},
-            }}, 'invalid_block2_state_average_weights'),
-            ({'method': {'name': 'casscf', 'restricted': True}, 'solver': {
-                'name': 'block2_dmrg',
-                'options': {'nroots': 21},
-            }}, 'block2_nroots_exceeds_spin_sector'),
             ({'method': {'name': 'casci', 'restricted': False}}, 'block2_dmrg_unrestricted_not_supported'),
             ({'post_cas': {'sc_nevpt2': {'enabled': True}}}, 'block2_dmrg_nevpt2_not_supported'),
-            ({'system': {'spin': 2}, 'active_space': {
-                'enabled': True,
-                'ncas': 4,
-                'nelecas': [2, 2],
-                'orbital_indices': [0, 1, 2, 3],
-                'approved': True,
-            }}, 'block2_dmrg_active_spin_mismatch'),
+            ({'system': {'spin': 2}, 'active_space': dict(base['active_space'], nelecas=[2, 2])},
+             'block2_dmrg_active_spin_mismatch'),
+            ({'solver': {'name': 'fci'}, 'orbital_processing': {'orbital_ordering': 'fiedler'}},
+             'orbital_ordering_requires_block2'),
         )
-        for override, expected_code in cases:
-            payload = dict(base)
-            payload.update(override)
-            errors = _validate_strong_correlation_spec(task_spec_from_dict(payload))
-            self.assertIn(expected_code, {item['code'] for item in errors})
-
-    def test_orbital_processing_validation_rejects_incompatible_ordering(self):
-        payload = {
-            'task_type': 'molecular',
-            'method': {'name': 'casci', 'restricted': True},
-            'solver': {'name': 'fci'},
-            'active_space': {'enabled': True, 'ncas': 2, 'nelecas': 2, 'approved': True},
-            'orbital_processing': {'orbital_ordering': 'fiedler'},
-        }
-        codes = {
-            item['code']
-            for item in _validate_strong_correlation_spec(task_spec_from_dict(payload))
-        }
-        self.assertIn('orbital_ordering_requires_block2', codes)
+        for override, error in cases:
+            with self.subTest(error=error):
+                errors = _validate_strong_correlation_spec(task_spec_from_dict({**base, **override}))
+                self.assertIn(error, {item['code'] for item in errors})
 
     def test_only_the_registered_probe_defers_block2_orbital_validation(self):
         request = {
@@ -1067,26 +896,6 @@ class Block2ProviderContractTests(unittest.TestCase):
         codes = {item['code'] for item in errors}
         self.assertIn('block2_output_requires_block2_solver', codes)
         self.assertIn('block2_restart_requires_block2_solver', codes)
-
-    def test_dmrg_casscf_accepts_joint_checkpoint_request_for_runtime_validation(self):
-        task_spec = task_spec_from_dict({
-            'task_type': 'molecular',
-            'system': {'spin': 0},
-            'method': {'name': 'casscf', 'restricted': True},
-            'solver': {
-                'name': 'block2_dmrg',
-                'options': {'restart_manifest': '/tmp/prior-mps.json'},
-            },
-            'active_space': {
-                'enabled': True,
-                'ncas': 4,
-                'nelecas': 4,
-                'orbital_indices': [0, 1, 2, 3],
-                'approved': True,
-            },
-        })
-        codes = {item['code'] for item in _validate_strong_correlation_spec(task_spec)}
-        self.assertNotIn('block2_dmrg_casscf_external_restart_not_supported', codes)
 
     def test_joint_checkpoint_writes_and_loads_unchanged_orbitals(self):
         from pyscf import gto, scf

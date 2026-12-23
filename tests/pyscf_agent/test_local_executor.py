@@ -50,6 +50,13 @@ class LocalExecutorTests(unittest.TestCase):
                 executor.submit_task('{}', work_dir=root, run_id='local-test')
 
         self.assertIsInstance(executor, TaskExecutor)
+        descriptor = executor.describe()
+        self.assertEqual(descriptor['executor_id'], 'local')
+        self.assertEqual(descriptor['execution_mode'], 'synchronous')
+        self.assertFalse(descriptor['supports_queue'])
+        self.assertFalse(descriptor['supports_cancel'])
+        self.assertTrue(descriptor['supports_job_handle'])
+        self.assertEqual(descriptor['submission_mode'], 'immediate')
         self.assertEqual(report['execution_status'], 'succeeded')
         self.assertEqual(calls[0][1], {
             'channel': 'test',
@@ -59,32 +66,19 @@ class LocalExecutorTests(unittest.TestCase):
         })
         self.assertEqual(len(calls), 1)
 
-    def test_accepts_injected_request_runner(self):
-        class Runner:
-            @staticmethod
-            def execute_request(request, **_kwargs):
-                return {'task_report': {'execution_status': 'blocked', 'request': request}}
-
-        report = LocalExecutor(request_runner=Runner().execute_request).execute_task('request')
-
-        self.assertEqual(report['execution_status'], 'blocked')
-        self.assertEqual(report['request'], 'request')
-
-    def test_invalid_runner_result_raises_contract_error(self):
-        with self.assertRaises(ExecutorContractError):
-            LocalExecutor(request_runner=lambda *_args, **_kwargs: {}).execute_task('request')
-
-    def test_descriptor_does_not_claim_queue_or_cancel_support(self):
-        descriptor = LocalExecutor(
-            request_runner=lambda *_args, **_kwargs: {'task_report': {}},
-        ).describe()
-
-        self.assertEqual(descriptor['executor_id'], 'local')
-        self.assertEqual(descriptor['execution_mode'], 'synchronous')
-        self.assertFalse(descriptor['supports_queue'])
-        self.assertFalse(descriptor['supports_cancel'])
-        self.assertTrue(descriptor['supports_job_handle'])
-        self.assertEqual(descriptor['submission_mode'], 'immediate')
+    def test_injected_runner_must_return_a_task_report(self):
+        for payload in ({}, {'task_report': {'execution_status': 'blocked', 'request': 'request'}}):
+            with self.subTest(payload=payload):
+                runner = mock.Mock(return_value=payload)
+                executor = LocalExecutor(request_runner=runner)
+                if not payload:
+                    with self.assertRaises(ExecutorContractError):
+                        executor.execute_task('request')
+                else:
+                    report = executor.execute_task('request')
+                    self.assertEqual(report['execution_status'], 'blocked')
+                    self.assertEqual(report['request'], 'request')
+                self.assertEqual(runner.call_args.args[0], 'request')
 
     def test_submit_persists_handle_status_and_task_report(self):
         def runner(request, **kwargs):

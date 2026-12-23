@@ -110,111 +110,56 @@ class RegistryContractFoundationTests(unittest.TestCase):
 
     def test_index_reports_contract_kind_mismatches(self):
         index = UnifiedRegistryIndex()
-        index.register(RegistryEntry(
-            entry_id='provider.invalid',
-            kind=ENTRY_KIND_PROVIDER,
-            namespace='provider',
-            local_id='invalid',
-            contract=OptionSet(option_set_id='option.invalid'),
-        ))
-
-        issues = index.validate()
-        self.assertEqual(len(issues), 1)
-        self.assertEqual(issues[0].code, 'registry_contract_kind_mismatch')
-        self.assertEqual(issues[0].entry_id, 'provider.invalid')
-
-    def test_artifact_entries_require_the_typed_contract_after_migration(self):
-        index = UnifiedRegistryIndex()
-        index.register(RegistryEntry(
-            entry_id='artifact.contract.target',
-            kind=ENTRY_KIND_ARTIFACT,
-            namespace='artifact.contract',
-            local_id='target',
-            contract=ArtifactContract(id='target', label='Target artifact'),
-        ))
-        index.register(RegistryEntry(
-            entry_id='artifact.contract.transitional',
-            kind=ENTRY_KIND_ARTIFACT,
-            namespace='artifact.contract',
-            local_id='transitional',
-            contract=CatalogItemContract(
-                id='transitional',
-                label='Transitional artifact',
-                domain='artifact.contract',
-                status='executable',
-            ),
-        ))
-        index.register(RegistryEntry(
-            entry_id='option.test.values',
-            kind=ENTRY_KIND_OPTION_SET,
-            namespace='option.test',
-            local_id='values',
-            contract=OptionSet(
-                option_set_id='option.test.values',
-                items=(OptionValueContract(id='value'),),
-            ),
-        ))
-
-        issues = index.validate()
-        self.assertEqual(len(issues), 1)
-        self.assertEqual(issues[0].code, 'registry_contract_kind_mismatch')
-        self.assertEqual(issues[0].entry_id, 'artifact.contract.transitional')
-
-    def test_default_registry_remains_valid_during_contract_migration(self):
-        self.assertEqual(default_registry().registry_issues(), ())
+        for kind, namespace, local_id, contract in (
+            (ENTRY_KIND_PROVIDER, 'provider', 'invalid', OptionSet(option_set_id='option.invalid')),
+            (ENTRY_KIND_ARTIFACT, 'artifact.contract', 'target', ArtifactContract(id='target', label='Target artifact')),
+            (ENTRY_KIND_ARTIFACT, 'artifact.contract', 'transitional', CatalogItemContract(
+                id='transitional', label='Transitional artifact', domain='artifact.contract', status='executable',
+            )),
+            (ENTRY_KIND_OPTION_SET, 'option.test', 'values', OptionSet(
+                option_set_id='option.test.values', items=(OptionValueContract(id='value'),),
+            )),
+        ):
+            index.register(RegistryEntry(
+                entry_id=f'{namespace}.{local_id}', kind=kind,
+                namespace=namespace, local_id=local_id, contract=contract,
+            ))
+        self.assertCountEqual(
+            [(issue.code, issue.entry_id) for issue in index.validate()],
+            [('registry_contract_kind_mismatch', 'provider.invalid'),
+             ('registry_contract_kind_mismatch', 'artifact.contract.transitional')],
+        )
 
     def test_default_registry_assigns_every_executable_capability(self):
         registry = default_registry()
+        self.assertEqual(registry.registry_issues(), ())
         hierarchy = registry.registry_payload()['hierarchy']
 
         for capability_id in hierarchy['unassigned_capability_ids']:
             capability = registry.entry(capability_id, kind=ENTRY_KIND_CAPABILITY)
             self.assertIn(capability.contract.status, ('design_only', 'planned'))
 
-    def test_index_rejects_executable_capability_without_owner_module(self):
-        index = UnifiedRegistryIndex()
-        index.register(RegistryEntry(
-            entry_id='capability.unowned.execute',
-            kind=ENTRY_KIND_CAPABILITY,
-            namespace='capability.unowned',
-            local_id='execute',
-            contract=CapabilityContract(
-                id='execute',
-                label='Execute',
-                domain='capability.unowned',
-                status='executable',
-            ),
-        ))
-
-        issue_codes = {issue.code for issue in index.validate()}
-        self.assertIn('missing_capability_owner', issue_codes)
-
-    def test_index_rejects_provider_mismatch_between_capability_and_owner(self):
-        index = UnifiedRegistryIndex()
-        self._register_provider(index, 'provider.internal')
-        self._register_provider(index, 'provider.external')
-        index.register(RegistryEntry(
-            entry_id='capability.external.solve',
-            kind=ENTRY_KIND_CAPABILITY,
-            namespace='capability.external',
-            local_id='solve',
-            contract=CapabilityContract(
-                id='solve',
-                label='Solve',
-                domain='capability.external',
-                status='executable',
-                required_provider_ids=('provider.external',),
-            ),
-        ))
-        self._register_module(
-            index,
-            'solver.example',
-            capabilities=('capability.external.solve',),
-            provider='provider.internal',
-        )
-
-        issue_codes = {issue.code for issue in index.validate()}
-        self.assertIn('capability_provider_mismatch', issue_codes)
+    def test_executable_capability_needs_an_owner_with_the_right_provider(self):
+        for owned, expected in (
+            (False, 'missing_capability_owner'),
+            (True, 'capability_provider_mismatch'),
+        ):
+            with self.subTest(owned=owned):
+                index = UnifiedRegistryIndex()
+                if owned:
+                    self._register_provider(index, 'provider.internal')
+                    self._register_provider(index, 'provider.external')
+                index.register(RegistryEntry(
+                    entry_id='capability.external.solve', kind=ENTRY_KIND_CAPABILITY,
+                    namespace='capability.external', local_id='solve',
+                    contract=CapabilityContract(
+                        id='solve', label='Solve', domain='capability.external', status='executable',
+                        required_provider_ids=('provider.external',) if owned else (),
+                    ),
+                ))
+                if owned:
+                    self._register_module(index, 'solver.example', capabilities=('capability.external.solve',))
+                self.assertIn(expected, {issue.code for issue in index.validate()})
 
     def test_index_rejects_workflow_that_omits_a_module_dependency(self):
         index = UnifiedRegistryIndex()

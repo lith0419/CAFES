@@ -1758,12 +1758,18 @@ function renderSummary(payload) {
       && typeof payload.structured_results.gw_result === 'object';
     const isMolecularCas = taskType === 'molecular'
       && (method.name === 'casci' || method.name === 'casscf');
+    const hasSeparateSolver = taskType === 'molecular' && !isMolecularCas
+      && typeof payload.structured_results.solver_converged === 'boolean';
     const convergenceLabel = taskType === 'model_hamiltonian'
       ? 'Solver converged'
       : (isMolecularCas
         ? `${String(method.name).toUpperCase()} converged`
         : ((hasDmftResult || hasGwResult || hasPeriodicDmet) ? null : `SCF converged`));
-    if (convergenceLabel) {
+    if (hasSeparateSolver) {
+      const { reference_converged, solver_converged } = payload.structured_results;
+      if (typeof reference_converged === 'boolean') appendRow('SCF converged', reference_converged ? 'yes' : 'no');
+      appendRow(`${String(method.name).toUpperCase()} converged`, solver_converged ? 'yes' : 'no');
+    } else if (convergenceLabel) {
       appendRow(convergenceLabel, payload.structured_results.converged ? 'yes' : 'no');
     }
     if (isMolecularCas && payload.structured_results.reference_converged !== undefined) {
@@ -1782,10 +1788,15 @@ function renderSummary(payload) {
   const displayedGap = payload.structured_results
     ? (taskType === 'periodic' ? payload.structured_results.band_gap : payload.structured_results.gap)
     : null;
-  if (displayedGap !== undefined && displayedGap !== null) {
+  const channels = payload.structured_results?.frontier_orbitals?.spin_channels;
+  if (channels?.alpha) {
+    for (const [spin, edges] of Object.entries(channels)) {
+      appendRow(`SCF gap (${spin})`, edges.gap == null ? 'Unavailable' : `${edges.gap} Ha`);
+    }
+  } else if (displayedGap !== undefined && displayedGap !== null) {
     const gapLabel = taskType === 'periodic'
       ? 'Mean-field band gap'
-      : 'Gap';
+      : channels ? 'SCF gap' : 'Gap';
     appendRow(gapLabel, `${displayedGap} Ha`);
   }
   if (taskType === 'periodic' && payload.structured_results) {
@@ -1827,7 +1838,9 @@ function renderSummary(payload) {
     );
   }
   if (payload.structured_results && payload.structured_results.dipole) {
-    appendRow('Dipole', payload.structured_results.dipole.join(', '));
+    const source = payload.structured_results.dipole_source;
+    appendRow(source === 'scf_reference_1rdm' ? 'SCF reference dipole' : 'Dipole',
+      `${payload.structured_results.dipole.join(', ')} D`);
   }
   if (payload.result_analysis) {
     notes.push(payload.result_analysis);

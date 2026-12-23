@@ -60,7 +60,7 @@ The single web server exposes these surfaces at `/`,
   `embedding.libdmet2.prepare`, periodic HF execution,
   `embedding.libdmet2.prepare_subspace`, and `embedding.libdmet2.dmet`.
   Preparation produces a reviewable IAO+PAO audit; approved execution verifies
-  source identity and artifact checksums before entering native RDMET.
+  the reference, fragments and HF matrices before entering native RDMET.
   The bounded route supports restricted spin-zero HF, GDF, `exxdiv=none`,
   an unshifted gamma-centered grid, disjoint fragments covering the complete
   IAO+PAO unit-cell basis, and FCI/CCSD. Each fragment contains a valence IAO and
@@ -207,7 +207,7 @@ The libdmet2 model and periodic drivers share runtime.py for serialized native e
   visible. Direct and SSH Slurm adapters use a bounded propagation interval so
   shared-filesystem delay is not misreported as a missing scientific result.
 - Every submitted study batch immediately persists a versioned execution
-  receipt containing the plan/task fingerprints, executor identity, and Slurm
+  receipt containing the task IDs, executor identity, and Slurm
   handles. Status inspection and result collection reuse that receipt, so a
   transport interruption does not imply resubmission. Independent batches and
   one-at-a-time refined tasks use the same recovery contract.

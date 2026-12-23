@@ -25,42 +25,32 @@ from pyscf_agent.executors import JOB_HANDLE_SCHEMA, JobHandle
 
 class PublicContractTests(unittest.TestCase):
     def test_task_spec_is_versioned_and_round_trips(self):
-        original = TaskSpec()
-        payload = task_spec_to_dict(original)
+        dmet = task_spec_from_dict({'task_type': 'model_hamiltonian', 'solver': {'name': 'dmet'}})
+        for spec, solver in ((TaskSpec(), None), (dmet, {'name': 'dmet', 'options': {}})):
+            with self.subTest(solver=solver):
+                payload = task_spec_to_dict(spec)
+                self.assertEqual(payload['schema'], TASK_SPEC_SCHEMA)
+                if solver is None:
+                    self.assertNotIn('solver', payload)
+                else:
+                    self.assertEqual(payload['solver'], solver)
+                self.assertEqual(task_spec_to_dict(task_spec_from_dict(payload)), payload)
+                self.assertEqual(validate_public_payload(payload), TASK_SPEC_SCHEMA)
 
-        self.assertEqual(payload['schema'], TASK_SPEC_SCHEMA)
-        self.assertNotIn('solver', payload)
-        self.assertEqual(task_spec_to_dict(task_spec_from_dict(payload)), payload)
-        self.assertEqual(validate_public_payload(payload), TASK_SPEC_SCHEMA)
+        payload = task_spec_to_dict(TaskSpec())
+        del payload['method']
+        with self.assertRaisesRegex(ValueError, 'missing required field'):
+            validate_public_payload(payload)
 
-    def test_task_spec_preserves_unspecified_dmet_options(self):
-        payload = task_spec_to_dict(task_spec_from_dict({
-            'task_type': 'model_hamiltonian',
-            'solver': {'name': 'dmet'},
-        }))
-
-        self.assertEqual(payload['solver'], {'name': 'dmet', 'options': {}})
-
-    def test_task_and_study_reports_round_trip_additive_fields(self):
-        task_payload = TaskReport().to_dict()
+    def test_task_report_accepts_additive_fields(self):
+        task_payload = TaskReport(
+            run_id='single-task', execution_status='succeeded', task_spec={'task_type': 'molecular'},
+        ).to_dict()
         task_payload['future_additive_field'] = {'preserved_by_transport': True}
         restored_task = TaskReport.from_dict(task_payload)
 
-        study_payload = StudyReport(
-            study_id='study-1',
-            name='contract-test',
-            objective='validate contracts',
-            system_type='molecular',
-            status='succeeded',
-            work_dir='/tmp/study',
-            cases=[],
-            comparison_table=[],
-        ).to_dict()
-        study_payload['future_additive_field'] = {'evidence': [1, {'value': None}]}
-        restored_study = StudyReport.from_dict(study_payload)
-
         self.assertEqual(restored_task.to_dict()['schema'], TASK_REPORT_SCHEMA)
-        self.assertEqual(restored_study.to_dict(), study_payload)
+        self.assertEqual(restored_task.to_dict()['execution_status'], 'succeeded')
 
     @staticmethod
     def _extended_study_payload():
@@ -80,9 +70,14 @@ class PublicContractTests(unittest.TestCase):
             with self.subTest(schema=schema):
                 payload = self._extended_study_payload()
                 payload['schema'] = schema
+                self.assertNotIn('_extra_fields', payload)
+                payload['_extra_fields'] = {'status': 'must not replace report status'}
+                payload['future_metadata'] = {'schema': 'opaque-evidence.v1'}
+                payload['future_additive_field'] = {'evidence': [1, {'value': None}]}
                 payload['review_context'] = {'selected_case_ids': ['case-0001']}
                 payload['dataset_generation'] = {'status': 'succeeded', 'path': '/tmp/dataset'}
                 restored = StudyReport.from_dict(json.loads(json.dumps(payload)))
+                self.assertEqual(restored.status, 'succeeded')
                 self.assertEqual(restored.adaptive, payload['adaptive'])
                 self.assertEqual(restored.postprocessing, payload['postprocessing'])
                 self.assertEqual(restored.to_dict(), payload)
@@ -112,19 +107,17 @@ class PublicContractTests(unittest.TestCase):
         self.assertEqual(restored.to_dict()['future_metadata'], original['future_metadata'])
 
     def test_study_report_reads_legacy_schema_less_and_optional_extensions(self):
-        for value in (None, {}):
-            with self.subTest(value=value):
-                payload = self._extended_study_payload()
-                payload.pop('schema')
-                payload['adaptive'] = copy.deepcopy(value)
-                payload['postprocessing'] = copy.deepcopy(value)
-                result = StudyReport.from_dict(payload).to_dict()
-                self.assertEqual(result, {**payload, 'schema': STUDY_REPORT_SCHEMA})
-        payload.pop('adaptive')
-        payload.pop('postprocessing')
-        restored = StudyReport.from_dict(payload)
+        base = self._extended_study_payload()
+        for field in ('schema', 'adaptive', 'postprocessing'):
+            base.pop(field)
+        restored = StudyReport.from_dict(base)
         self.assertIsNone(restored.adaptive)
         self.assertIsNone(restored.postprocessing)
+        for value in (None, {}):
+            with self.subTest(value=value):
+                payload = dict(base, adaptive=copy.deepcopy(value), postprocessing=copy.deepcopy(value))
+                result = StudyReport.from_dict(payload).to_dict()
+                self.assertEqual(result, {**payload, 'schema': STUDY_REPORT_SCHEMA})
 
     def test_study_report_rejects_incompatible_schemas_and_invalid_extensions(self):
         for schema in ('pyscf-agent.study-report.v2', 'pyscf-agent.adaptive-study-report.v2', TASK_REPORT_SCHEMA):
@@ -152,15 +145,6 @@ class PublicContractTests(unittest.TestCase):
         del payload['cases']
         with self.assertRaisesRegex(ValueError, 'missing required field'):
             StudyReport.from_dict(payload)
-
-    def test_unknown_field_named_like_internal_storage_round_trips_safely(self):
-        payload = self._extended_study_payload()
-        self.assertNotIn('_extra_fields', payload)
-        payload['_extra_fields'] = {'status': 'must not replace report status'}
-        payload['future_metadata'] = {'schema': 'opaque-evidence.v1'}
-        restored = StudyReport.from_dict(payload)
-        self.assertEqual(restored.to_dict(), payload)
-        self.assertEqual(restored.status, 'succeeded')
 
     def test_study_spec_and_plan_reject_incompatible_schema_versions(self):
         spec_payload = StudySpec(
@@ -206,14 +190,6 @@ class PublicContractTests(unittest.TestCase):
             submitted_at='2026-08-10T00:00:00+00:00',
         )
         self.assertEqual(validate_public_payload(handle.to_dict()), JOB_HANDLE_SCHEMA)
-
-    def test_missing_required_field_is_rejected(self):
-        payload = task_spec_to_dict(TaskSpec())
-        del payload['method']
-
-        with self.assertRaisesRegex(ValueError, 'missing required field'):
-            validate_public_payload(payload)
-
 
 if __name__ == '__main__':
     unittest.main()

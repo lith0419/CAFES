@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import importlib
+import json
 import tempfile
 import types
 import unittest
@@ -89,7 +90,7 @@ class LibDMET2PreparationTests(unittest.TestCase):
         fake.lo, fake.system = lo, system
         self.addCleanup(mock.patch.stopall)
         mock.patch.dict('sys.modules', {'libdmet2': fake, 'libdmet2.lo': lo, 'libdmet2.system': system}).start()
-        mock.patch('pyscf_agent.providers.libdmet2.preparation.libdmet2_availability', return_value={'available': True, 'source_sha256': 'test-source'}).start()
+        mock.patch('pyscf_agent.providers.libdmet2.preparation.libdmet2_availability', return_value={'available': True, 'version': 'test'}).start()
 
     def _approved(self, task=None):
         task = task or _task()
@@ -122,9 +123,9 @@ class LibDMET2PreparationTests(unittest.TestCase):
         np.testing.assert_allclose(loaded['coefficients'], self.coefficients)
         self.assertEqual(loaded['orbital_partition'], {'core': [], 'valence': [0], 'virtual': [1]})
         self.assertEqual(loaded['fragments'][0]['orbital_indices'], [0, 1])
-        self.assertTrue(task.embedding.audit_artifact['sha256'])
+        self.assertTrue(json.loads(Path(task.embedding.audit_artifact['path']).read_text())['approval']['approved'])
 
-    def test_multiple_fragment_review_records_membership_and_reference_populations(self):
+    def test_multiple_fragment_approval_binds_membership_and_reference_populations(self):
         task, prepared = self._approved(self._multiple_fragments())
         review = prepared['audit']['fragment_partition']
         self.assertEqual(review['policy'], 'disjoint_complete_unit_cell')
@@ -134,12 +135,10 @@ class LibDMET2PreparationTests(unittest.TestCase):
         np.testing.assert_allclose([f['reference_population'] for f in review['fragments']], [2.0, 2.0])
         for field in ('reference_artifact', 'localized_subspace_artifact', 'localized_hamiltonian_artifact'):
             metadata = read_embedding_hdf5(getattr(task.embedding, field)['path'])['metadata']
-            self.assertEqual(metadata['provenance']['fragment_partition_sha256'], review['sha256'])
+            self.assertEqual(metadata['provenance'], prepared['audit']['provenance'])
         loaded = load_approved_periodic_dmet_subspace(self.state, task, self.context)
         self.assertEqual(loaded['fragments'], task.embedding.fragments)
 
-    def test_valid_partition_changes_after_review_are_rejected(self):
-        task, _ = self._approved(self._multiple_fragments())
         swapped_members = copy.deepcopy(task.embedding.fragments)
         swapped_members[0]['orbital_indices'] = [0, 3]
         swapped_members[1]['orbital_indices'] = [1, 2]
@@ -159,41 +158,19 @@ class LibDMET2PreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'at least one valence'):
             prepare_periodic_dmet_subspace_artifacts(self.state, task, self.context)
 
-    def test_remote_multiple_fragment_review_keeps_four_inputs_and_partition_identity(self):
-        task, prepared = self._approved(self._multiple_fragments())
-        payload = task_spec_to_dict(task)
-        attachments = _request_attachments(payload)
-        self.assertEqual(len(attachments), 4)
-        staged = _materialize_attachments(copy.deepcopy(payload), attachments, Path(self.directory.name) / 'remote-multi')
-        remote_task = task_spec_from_dict(staged)
-        loaded = load_approved_periodic_dmet_subspace(self.state, remote_task, self.context)
-        self.assertEqual(loaded['fragments'], task.embedding.fragments)
-        self.assertEqual(prepared['audit']['fragment_partition']['fragment_count'], 2)
-
-    def test_changed_reference_is_rejected(self):
+    def test_approval_rejects_reference_or_artifact_changes(self):
         task, _ = self._approved()
-        task.periodic.basis = 'a-different-basis'
-        with self.assertRaisesRegex(ValueError, 'different reference'):
-            load_approved_periodic_dmet_subspace(self.state, task, self.context)
-
-    def test_changed_hf_branch_is_rejected(self):
-        task, _ = self._approved()
-        self.density = self.coefficients @ np.diag([0.0, 2.0]) @ self.coefficients.conj().swapaxes(-1, -2)
-        with self.assertRaisesRegex(ValueError, 'density differs'):
-            load_approved_periodic_dmet_subspace(self.state, task, self.context)
-
-    def test_tampered_artifact_is_rejected(self):
-        task, _ = self._approved()
-        with Path(task.embedding.localized_subspace_artifact['path']).open('ab') as stream:
-            stream.write(b'changed')
-        with self.assertRaisesRegex(ValueError, 'SHA-256'):
-            load_approved_periodic_dmet_subspace(self.state, task, self.context)
-
-    def test_changed_provider_source_is_rejected(self):
-        task, _ = self._approved()
-        with mock.patch('pyscf_agent.providers.libdmet2.preparation.libdmet2_availability', return_value={'source_sha256': 'changed'}):
-            with self.assertRaisesRegex(ValueError, 'source identity changed'):
+        alternate = self.coefficients @ np.diag([0.0, 2.0]) @ self.coefficients.conj().swapaxes(-1, -2)
+        for change, reason in (
+            (mock.patch.object(task.periodic, 'basis', 'a-different-basis'), 'different reference'),
+            (mock.patch.object(self, 'density', alternate), 'density differs'),
+        ):
+            with self.subTest(reason=reason), change, self.assertRaisesRegex(ValueError, reason):
                 load_approved_periodic_dmet_subspace(self.state, task, self.context)
+
+        Path(task.embedding.localized_subspace_artifact['path']).unlink()
+        with self.assertRaisesRegex(ValueError, 'missing'):
+            load_approved_periodic_dmet_subspace(self.state, task, self.context)
 
     def test_incomplete_or_overlapping_fragments_are_rejected(self):
         for indices in ([0], [0, 0], [0, 1, 1]):
@@ -202,21 +179,26 @@ class LibDMET2PreparationTests(unittest.TestCase):
             with self.subTest(indices=indices), self.assertRaisesRegex(ValueError, 'exactly once'):
                 prepare_periodic_dmet_subspace_artifacts(self.state, task, self.context)
 
-    def test_remote_staging_preserves_hashes_and_approval_binding(self):
-        task, _ = self._approved()
-        payload = task_spec_to_dict(task)
-        attachments = _request_attachments(payload)
-        self.assertEqual(len(attachments), 4)
-        staged = _materialize_attachments(copy.deepcopy(payload), attachments, Path(self.directory.name) / 'remote')
-        for field in ('audit_artifact', 'reference_artifact', 'localized_subspace_artifact', 'localized_hamiltonian_artifact'):
-            self.assertNotEqual(staged['embedding'][field]['path'], payload['embedding'][field]['path'])
-            self.assertEqual(staged['embedding'][field]['sha256'], payload['embedding'][field]['sha256'])
-        loaded = load_approved_periodic_dmet_subspace(self.state, task_spec_from_dict(staged), self.context)
-        np.testing.assert_allclose(loaded['coefficients'], self.coefficients)
+    def test_remote_staging_preserves_approval_binding(self):
+        for count in (1, 2):
+            with self.subTest(fragments=count):
+                task, prepared = self._approved() if count == 1 else self._approved(self._multiple_fragments())
+                self.assertEqual(prepared['audit']['fragment_partition']['fragment_count'], count)
+                payload = task_spec_to_dict(task)
+                attachments = _request_attachments(payload)
+                self.assertEqual(len(attachments), 4)
+                remote = Path(self.directory.name) / f'remote-{count}'
+                staged = _materialize_attachments(copy.deepcopy(payload), attachments, remote)
+                for field in ('audit_artifact', 'reference_artifact', 'localized_subspace_artifact',
+                              'localized_hamiltonian_artifact'):
+                    self.assertNotEqual(staged['embedding'][field]['path'], payload['embedding'][field]['path'])
+                loaded = load_approved_periodic_dmet_subspace(self.state, task_spec_from_dict(staged), self.context)
+                np.testing.assert_allclose(loaded['coefficients'], self.coefficients)
+                self.assertEqual(loaded['fragments'], task.embedding.fragments)
 
     def test_approved_input_failure_never_reports_hf_energy_as_dmet(self):
         task, _ = self._approved()
-        task.embedding.localized_subspace_artifact['sha256'] = 'tampered'
+        Path(task.embedding.localized_subspace_artifact['path']).unlink()
         self._assert_failed_module(task, execute_periodic_dmet, 'approved_subspace_validation')
 
     def test_subspace_preparation_failure_clears_correlated_energy(self):

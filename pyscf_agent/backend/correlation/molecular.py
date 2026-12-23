@@ -17,7 +17,7 @@ from .orbital_diagnostics import (
     t2_orbital_importance as _t2_orbital_importance,
 )
 from ...contracts import OrbitalProcessingSpec
-from ..script_helpers import _extract_homo_lumo, _safe_to_list
+from ..script_helpers import _frontier_orbitals, _safe_to_list, solver_converged
 
 
 _LEGACY_THRESHOLD_NAMES = {
@@ -228,60 +228,14 @@ def _frontier_orbital_degeneracy_summary(
     thresholds = molecular_diagnostic_thresholds()
     if tolerance is None:
         tolerance = thresholds['frontier_degeneracy_hartree']
-    occupation_epsilon = thresholds['frontier_occupation_epsilon']
-    rows = [
-        row for row in _orbital_table(mf)
-        if row.get('energy') is not None and row.get('occupation') is not None
-    ]
-    if not rows:
-        return {
-            'status': 'unavailable',
-            'reason': 'mean-field orbital energies or occupations are unavailable',
-            'tolerance': tolerance,
-        }
-
-    channels: Dict[str, Dict[str, Any]] = {}
-    for row in rows:
-        spin_label = row.get('spin') or 'restricted'
-        channels.setdefault(spin_label, {'rows': []})['rows'].append(row)
-
-    channel_summaries: Dict[str, Dict[str, Any]] = {}
-    for label, channel in channels.items():
-        channel_rows = channel['rows']
-        occupied = sorted(
-            (row for row in channel_rows if float(row['occupation']) > occupation_epsilon),
-            key=lambda item: float(item['energy']),
-        )
-        virtual = sorted(
-            (row for row in channel_rows if float(row['occupation']) <= occupation_epsilon),
-            key=lambda item: float(item['energy']),
-        )
-        homo_row = occupied[-1] if occupied else None
-        lumo_row = virtual[0] if virtual else None
-        homo = float(homo_row['energy']) if homo_row is not None else None
-        lumo = float(lumo_row['energy']) if lumo_row is not None else None
-        homo_cluster = [
-            row for row in occupied
-            if homo is not None and abs(float(row['energy']) - homo) <= tolerance
-        ]
-        lumo_cluster = [
-            row for row in virtual
-            if lumo is not None and abs(float(row['energy']) - lumo) <= tolerance
-        ]
-        channel_summaries[label] = {
-            'homo': homo,
-            'lumo': lumo,
-            'gap': None if homo is None or lumo is None else float(lumo - homo),
-            'homo_degeneracy': len(homo_cluster) if homo is not None else 0,
-            'lumo_degeneracy': len(lumo_cluster) if lumo is not None else 0,
-            'homo_indices': [int(row['index']) for row in homo_cluster],
-            'lumo_indices': [int(row['index']) for row in lumo_cluster],
-        }
-
+    orbitals = _frontier_orbitals(
+        getattr(mf, 'mo_energy', None), getattr(mf, 'mo_occ', None), tolerance=tolerance,
+    )
+    channel_summaries = orbitals['spin_channels']
     if not channel_summaries:
         return {
             'status': 'unavailable',
-            'reason': 'no complete spin channel frontier could be identified',
+            'reason': 'mean-field orbital energies or occupations are unavailable',
             'tolerance': tolerance,
         }
 
@@ -351,7 +305,7 @@ def _frontier_orbital_degeneracy_summary(
             ],
             'score': round(alpha_beta_score, 6),
         },
-        'spin_channels': channel_summaries,
+        **orbitals,
     }
 
 
@@ -1080,11 +1034,12 @@ def build_molecular_correlation_risk(
         solver_scores.append((solver_weights['scf_stability'], stability_score))
 
     if post_hf is not None and getattr(post_hf, 'converged', None) is not None:
-        post_hf_score = 0.0 if bool(getattr(post_hf, 'converged')) else 0.8
+        post_hf_converged = solver_converged(post_hf)
+        post_hf_score = 0.0 if post_hf_converged else 0.8
         solver_components.append({
             'name': 'post_hf_convergence',
             'score': round(post_hf_score, 6),
-            'value': {'converged': bool(getattr(post_hf, 'converged'))},
+            'value': {'converged': post_hf_converged},
             'interpretation': 'Post-HF convergence failure flags method stress in the selected reference.',
         })
         solver_scores.append((solver_weights['post_hf_convergence'], post_hf_score))
@@ -1151,7 +1106,7 @@ def build_molecular_correlation_risk(
     level = _risk_level(overall_score)
     level_reason = 'score'
     scf_failed = getattr(mf, 'converged', None) is False
-    post_hf_failed = post_hf is not None and getattr(post_hf, 'converged', None) is False
+    post_hf_failed = post_hf is not None and getattr(post_hf, 'converged', None) is not None and not solver_converged(post_hf)
     nonphysical_correlated_density = natural_metrics['status'] == 'out_of_bounds'
     if scf_failed or post_hf_failed:
         level = 'strong'
@@ -1274,14 +1229,14 @@ def build_correlation_diagnostics(
     current_method: Optional[str] = None,
 ) -> Dict[str, Any]:
     thresholds = molecular_diagnostic_thresholds()
-    homo, lumo = _extract_homo_lumo(getattr(mf, 'mo_energy', None), getattr(mf, 'mo_occ', None))
-    gap = None if homo is None or lumo is None else lumo - homo
     spin_summary = _reference_spin_symmetry_summary(mf, mol)
     spin_square = spin_summary.get('spin_square')
     frontier_degeneracy = _frontier_orbital_degeneracy_summary(
         mf,
         evaluate_alpha_beta=bool(spin_summary.get('alpha_beta_relevant')),
     )
+    edges = frontier_degeneracy.get('spin_channels', {}).get(frontier_degeneracy.get('selected_channel'), {})
+    homo, lumo, gap = edges.get('homo'), edges.get('lumo'), edges.get('gap')
     warnings = []
     if gap is not None and gap < thresholds['small_gap_warning_hartree']:
         warnings.append('small_homo_lumo_gap')

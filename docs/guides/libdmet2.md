@@ -99,7 +99,7 @@ energy and mean-field density convergence, converged impurity solves, particle
 conservation, valid embedding bases and a consistent energy reconstruction.
 Density-fit residuals and correlation-potential changes are diagnostics.
 
-**Continuation.** Warm starts use `reference_density_source` with a checksum or
+**Continuation.** Warm starts use `reference_density_source` with a file path or
 a Study source case and Run; a change of beta needs `allow_beta_change=true`.
 Automatic donor selection stays within one provider; an explicit compatible
 density can cross providers, with provenance recorded. Unconverged results
@@ -145,8 +145,8 @@ upstream supports them.
 **Review.** The first run computes HF and writes the orbital audit with
 `approval.status="requires_user_review"`. After review, apply the returned
 `approval.task_spec_patch`, set `embedding.approved=true`, keep the four
-artifact references and checksums, and resubmit. Any change to the structure,
-localization, source, or fragment membership, IDs or order needs a new
+artifact references, and resubmit. Any change to the structure,
+localization, or fragment membership, IDs or order needs a new
 preparation. Approvals made before the move to the `libdmet2` namespace must be
 redone. Examples: [periodic H2](../../examples/libdmet2_periodic_h2.json)
 (GTH-SZV, 1×1×3 k mesh) and [H4 with two fragments](../../examples/libdmet2_periodic_h4_fragments.json)

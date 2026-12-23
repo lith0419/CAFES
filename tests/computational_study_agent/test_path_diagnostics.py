@@ -46,14 +46,19 @@ def _report(energies, methods):
 
 
 class ScanPathDiagnosticsTests(unittest.TestCase):
-    def test_declines_mixed_series_duplicate_coordinates_and_ineligible_points(self):
-        for kind in ('mixed', 'duplicate', 'ineligible'):
+    def test_declines_mixed_duplicate_ineligible_and_multidimensional_scans(self):
+        for kind in ('mixed', 'duplicate', 'ineligible', 'multidimensional'):
             report = _report([-1.00, -1.08, -1.14, -1.18, -1.20], ['ccsd'] * 5)
             if kind == 'mixed':
                 for index, case in enumerate(report['cases']):
                     case['variables']['basis'] = 'sto-3g' if index < 2 else 'cc-pvdz'
             elif kind == 'duplicate':
                 report['comparison_table'][1]['bond_factor'] = 1.0
+            elif kind == 'multidimensional':
+                report = _report([-1.00, -1.08, -1.14, -1.18], ['ccsd', 'ccsd', 'casscf', 'casscf'])
+                for case, row in zip(report['cases'], report['comparison_table']):
+                    case['variables']['field'] = 0.1 * case['variables']['bond_factor']
+                    row['field'] = case['variables']['field']
             else:
                 report['comparison_table'][2]['publication_eligible'] = False
             with self.subTest(kind=kind):
@@ -110,12 +115,14 @@ class ScanPathDiagnosticsTests(unittest.TestCase):
             'case-0015',
         ])
 
-    def test_detects_large_discontinuity_at_method_transition(self):
-        report = _report(
-            [-1.00, -1.08, -1.16, -1.00, -1.01, -1.02],
-            ['ccsd', 'ccsd', 'ccsd', 'casscf', 'casscf', 'casscf'],
-        )
+    def test_method_transition_requires_review_only_for_a_large_discontinuity(self):
+        methods = ['ccsd'] * 3 + ['casscf'] * 3
+        smooth = _report([-1.00, -1.08, -1.14, -1.18, -1.20, -1.21], methods)
+        diagnostics = analyze_scan_path(smooth)
+        self.assertEqual(diagnostics['status'], 'completed')
+        self.assertEqual(diagnostics['anomalies'], [])
 
+        report = _report([-1.00, -1.08, -1.16, -1.00, -1.01, -1.02], methods)
         diagnostics = analyze_scan_path(report)
 
         self.assertEqual(diagnostics['status'], 'review_required')
@@ -129,18 +136,7 @@ class ScanPathDiagnosticsTests(unittest.TestCase):
         self.assertEqual(annotated['comparison_table'][1]['path_review'], 'required')
         self.assertNotIn('path_review', annotated['comparison_table'][3])
 
-    def test_does_not_flag_a_smooth_method_boundary(self):
-        report = _report(
-            [-1.00, -1.08, -1.14, -1.18, -1.20, -1.21],
-            ['ccsd', 'ccsd', 'ccsd', 'casscf', 'casscf', 'casscf'],
-        )
-
-        diagnostics = analyze_scan_path(report)
-
-        self.assertEqual(diagnostics['status'], 'completed')
-        self.assertEqual(diagnostics['anomalies'], [])
-
-    def test_flags_one_sided_endpoint_for_bidirectional_validation(self):
+    def test_does_not_requeue_bidirectionally_validated_endpoint(self):
         report = _report(
             [-149.10, -149.82, -149.94, -149.96, -149.97],
             ['ccsd'] * 5,
@@ -157,11 +153,6 @@ class ScanPathDiagnosticsTests(unittest.TestCase):
         self.assertEqual(anomaly['recommended_method'], 'ccsd')
         self.assertIn('both directions', anomaly['reason'])
 
-    def test_does_not_requeue_bidirectionally_validated_endpoint(self):
-        report = _report(
-            [-149.10, -149.82, -149.94, -149.96, -149.97],
-            ['ccsd'] * 5,
-        )
         report['adaptive'] = {
             'path_window_restart_decisions': [
                 {
@@ -187,19 +178,6 @@ class ScanPathDiagnosticsTests(unittest.TestCase):
             'validated_physical_endpoint',
         )
         self.assertIn('passed bidirectional 1RDM validation', diagnostics['summary'])
-
-    def test_is_not_applicable_to_multi_dimensional_scan(self):
-        report = _report(
-            [-1.00, -1.08, -1.14, -1.18],
-            ['ccsd', 'ccsd', 'casscf', 'casscf'],
-        )
-        for case, row in zip(report['cases'], report['comparison_table']):
-            case['variables']['field'] = 0.1 * case['variables']['bond_factor']
-            row['field'] = case['variables']['field']
-
-        diagnostics = analyze_scan_path(report)
-
-        self.assertEqual(diagnostics['status'], 'not_applicable')
 
     def test_path_refinement_does_not_borrow_orbital_indices_between_cases(self):
         cases = []
@@ -401,7 +379,6 @@ class ScanPathDiagnosticsTests(unittest.TestCase):
         )
         self.assertTrue(payload['approval_required'])
         self.assertEqual(payload['path_window_restart_approval']['status'], 'approval_required')
-        self.assertTrue(payload['path_window_restart_approval']['approval_token'])
         approval_item = payload['path_window_restart_approval']['items'][0]
         self.assertEqual(
             [branch['direction'] for branch in approval_item['branches']],

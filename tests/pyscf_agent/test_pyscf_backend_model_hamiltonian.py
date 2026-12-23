@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from pyscf_agent.contracts import RuntimeSpec
+from pyscf_agent.application.calculation_service import CalculationApplicationService
+from pyscf_agent.contracts import ModelHamiltonianSpec, RuntimeSpec, TaskSpec
 from pyscf_agent.backend.artifacts import retry_artifact_filename
 from pyscf_agent.backend.execution import result_analyst
 from pyscf_agent.backend.parsing import intent_parser, spec_builder, spec_validator
@@ -205,7 +206,8 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
         self.assertEqual(run_solver.call_args.kwargs['solver_options'], options)
 
     def test_solver_normalization_uses_registry_without_ambiguous_guesses(self):
-        self.assertEqual(normalize_solver_name('CCSDT'), 'ccsd_t')
+        self.assertEqual(normalize_solver_name('CCSD(T)'), 'ccsd_t')
+        self.assertEqual(normalize_solver_name('CCSDT'), 'CCSDT')
         self.assertEqual(normalize_solver_name('exact diagonalization'), 'fci')
         self.assertEqual(normalize_solver_name('band'), 'band')
         self.assertEqual(normalize_solver_name('bands'), 'bands')
@@ -245,7 +247,7 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
         errors = validate_model_hamiltonian_spec(normalized)
         self.assertTrue(any('spin_multiplicity must equal' in item for item in errors))
 
-    def test_bloch_chain_hamiltonian_has_cosine_dispersion(self):
+    def test_bloch_chain_cosine_dispersion_band_metrics_and_one_body_boundary(self):
         spec = bloch_chain_spec()
 
         gamma = build_bloch_hamiltonian(spec, [0.0])
@@ -255,7 +257,6 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
         self.assertAlmostEqual(float(zone_edge[0, 0].real), 2.0)
         self.assertAlmostEqual(float(gamma[0, 0].imag), 0.0)
 
-    def test_bloch_chain_reports_band_metrics_and_one_body_boundary(self):
         result = run_model_hamiltonian_solver(
             bloch_chain_spec(u=4),
             solver_name='tight_binding',
@@ -410,26 +411,18 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
         self.assertEqual(retry_artifact_filename('result-structured', 'json', 0), 'result-structured.json')
         self.assertEqual(retry_artifact_filename('result-structured', 'json', 1), 'result-structured-retry-1.json')
 
-    def test_parse_builder_python_input_extracts_model_spec(self):
-        spec = hubbard_dimer_spec()
-        script = generate_model_hamiltonian_input_script(spec)
-
-        parsed = parse_model_spec_from_python_input(script)
-
-        self.assertEqual(parsed['model'], 'hubbard')
-        self.assertEqual(parsed['nelec'], [1, 1])
-        self.assertEqual(len(parsed['sites']), 2)
-
-    def test_normalize_model_spec_adds_site_bond_graph_view(self):
-        normalized = normalize_model_spec(hubbard_dimer_spec())
-
-        self.assertEqual(normalized['graph']['representation'], 'site-bond graph')
-        self.assertEqual(normalized['graph']['nodes'][0]['id'], 0)
-        self.assertEqual(normalized['graph']['edges'][0]['endpoints'], [0, 1])
-
     def test_sequential_workflow_runs_hubbard_model_hamiltonian_from_file(self):
         spec = hubbard_dimer_spec()
         script = generate_model_hamiltonian_input_script(spec)
+        parsed = parse_model_spec_from_python_input(script)
+        self.assertEqual(parsed['model'], 'hubbard')
+        self.assertEqual(parsed['nelec'], [1, 1])
+        self.assertEqual(len(parsed['sites']), 2)
+        graph = normalize_model_spec(spec)['graph']
+        self.assertEqual(graph['representation'], 'site-bond graph')
+        self.assertEqual(graph['nodes'][0]['id'], 0)
+        self.assertEqual(graph['edges'][0]['endpoints'], [0, 1])
+
         with tempfile.TemporaryDirectory() as tmpdir:
             input_path = Path(tmpdir) / 'pyscf_model_hamiltonian_input.py'
             input_path.write_text(script, encoding='utf-8')
@@ -446,21 +439,20 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
 
             self.assertEqual(report['execution_status'], 'succeeded')
             self.assertEqual(report['run_id'], 'model-run')
-            self.assertEqual(report['structured_results']['task_type'], 'model_hamiltonian')
-            self.assertEqual(report['structured_results']['model'], 'hubbard')
-            self.assertEqual(report['structured_results']['norb'], 2)
-            self.assertEqual(report['structured_results']['nelec'], [1, 1])
-            self.assertIsInstance(report['structured_results']['energy'], float)
-            self.assertEqual(report['structured_results']['energy_unit'], 'a.u.')
-            self.assertEqual(report['structured_results']['energy_level_count'], 4)
-            self.assertEqual(report['structured_results']['many_body_basis_dimension'], 4)
-            self.assertEqual(report['structured_results']['energy_spectrum_method'], 'fci')
+            result = report['structured_results']
+            for field, value in (
+                ('task_type', 'model_hamiltonian'), ('model', 'hubbard'), ('norb', 2),
+                ('nelec', [1, 1]), ('energy_unit', 'a.u.'), ('energy_level_count', 4),
+                ('many_body_basis_dimension', 4), ('energy_spectrum_method', 'fci'),
+            ):
+                self.assertEqual(result[field], value, field)
+            self.assertIsInstance(result['energy'], float)
             self.assertIn('Model Hamiltonian FCI completed', report['analysis_summary'])
             self.assertIn('FCI_energy_levels=4 saved as artifacts', report['analysis_summary'])
-            self.assertTrue(any(item['kind'] == 'model_hamiltonian_spec' for item in report['artifacts']))
-            self.assertTrue(any(item['kind'] == 'model_hamiltonian_energy_levels' for item in report['artifacts']))
-            self.assertTrue(any(item['kind'] == 'model_hamiltonian_energy_levels_txt' for item in report['artifacts']))
-            self.assertTrue(any(item['kind'] == 'strong_correlation_diagnostics' for item in report['artifacts']))
+            kinds = {item['kind'] for item in report['artifacts']}
+            for kind in ('model_hamiltonian_spec', 'model_hamiltonian_energy_levels',
+                         'model_hamiltonian_energy_levels_txt', 'strong_correlation_diagnostics'):
+                self.assertIn(kind, kinds)
             completed_modules = {
                 item.get('module_id')
                 for item in report['module_runtime_observations']
@@ -508,7 +500,7 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
             input_path.write_text(script, encoding='utf-8')
             request = json.dumps({
                 'task_type': 'model_hamiltonian',
-                'model_hamiltonian_input_file': str(input_path),
+                'model_hamiltonian_input_file': f' {input_path} ',
                 'model_hamiltonian': {'spec': stale_spec},
                 'solver': 'fci',
             })
@@ -524,7 +516,7 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
 
     def test_explicit_model_solver_replaces_builder_solver_metadata(self):
         spec = hubbard_dimer_spec()
-        script = generate_model_hamiltonian_input_script(spec, solver_name='fci')
+        script = generate_model_hamiltonian_input_script(spec, solver_name='mp2')
         with tempfile.TemporaryDirectory() as tmpdir:
             input_path = Path(tmpdir) / 'pyscf_model_hamiltonian_input.py'
             input_path.write_text(script, encoding='utf-8')
@@ -542,6 +534,18 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
                 run_id='solver-provenance',
             ))
             state = spec_builder(state)
+            options_only = {**json.loads(request), 'solver': {'options': {}},
+                            'model_hamiltonian': {'spec': dict(spec, solver='fci')}}
+            inherited = spec_builder(intent_parser(default_state(json.dumps(options_only))))
+            self.assertEqual(inherited['task_spec']['solver']['name'], 'mp2')
+            typed = TaskSpec(
+                task_type='model_hamiltonian',
+                model_hamiltonian=ModelHamiltonianSpec(spec=dict(spec, solver='fci'), input_file=str(input_path)),
+            )
+            typed.analysis.outputs = ['energy']
+            validated = CalculationApplicationService().validate_task_spec(typed)
+            self.assertEqual(validated['errors'], [])
+            self.assertEqual(validated['task_spec']['solver']['name'], 'mp2')
 
         self.assertEqual(state['task_spec']['solver']['name'], 'block2_dmrg')
         self.assertEqual(
@@ -549,15 +553,43 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
             'block2_dmrg',
         )
 
-    def test_model_hamiltonian_preserves_declared_energy_unit(self):
-        spec = hubbard_dimer_spec()
-        spec['energy_unit'] = 'eV'
-
-        result = run_model_hamiltonian_solver(spec, solver_name='fci')
-
-        self.assertEqual(result['energy_unit'], 'eV')
-        self.assertIn(' energy=', result['analysis_text'])
-        self.assertIn(' eV', result['analysis_text'])
+    def test_model_task_solver_and_reference_are_resolved_together(self):
+        request = {
+            'task_type': 'model_hamiltonian', 'model_hamiltonian': {'spec': hubbard_dimer_spec()},
+            'method': 'MP2', 'solver': {'options': {}}, 'restricted': True,
+        }
+        with tempfile.TemporaryDirectory() as work_dir:
+            state = run_workflow_sequential(default_state(json.dumps(request), work_dir=work_dir))
+        result = state['task_report']['structured_results']
+        self.assertEqual((result['solver'], result['reference']), ('mp2', 'rhf'))
+        self.assertTrue(result['restricted_reference'])
+        self.assertAlmostEqual(result['energy'], -1.0)
+        # FCI does not depend on the reference, but its correlation energy does.
+        rhf, uhf = (
+            run_model_hamiltonian_solver(hubbard_dimer_spec(), solver_name='fci', restricted=restricted)
+            for restricted in (True, None)
+        )
+        self.assertAlmostEqual(rhf['energy'], uhf['energy'])
+        self.assertEqual((rhf['correlation_reference'], uhf['correlation_reference']), ('rhf', 'uhf'))
+        self.assertGreater(rhf['reference_energy'], uhf['reference_energy'] + 1e-3)
+        nested = {'name': 'fci', 'options': {'nroots': 2}}
+        task = TaskSpec(
+            task_type='model_hamiltonian',
+            model_hamiltonian=ModelHamiltonianSpec(spec=dict(hubbard_dimer_spec(), solver=nested)),
+        )
+        task.analysis.outputs = ['energy']
+        embedded = CalculationApplicationService().validate_task_spec(task)
+        self.assertEqual(embedded['errors'], [])
+        self.assertEqual(embedded['task_spec']['solver'], nested)
+        for patch, error in (
+            ({'solver': 'ccsd'}, 'conflicting_model_solver'),
+            ({'model_hamiltonian': {'spec': dict(hubbard_dimer_spec(), solver=['ccsd'])}}, 'invalid_task_input'),
+            ({'model_hamiltonian': {'spec': open_shell_hubbard_trimer_spec()}}, 'invalid_model_hamiltonian'),
+        ):
+            with self.subTest(error=error):
+                state = default_state(json.dumps({**request, **patch}))
+                checked = spec_validator(spec_builder(intent_parser(state)))
+                self.assertIn(error, [item['code'] for item in checked['errors']])
 
     def test_model_hamiltonian_solvers_support_closed_shell(self):
         observable_outputs = [
@@ -589,44 +621,34 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
                     self.assertEqual(result['energy_spectrum_method'], 'fci')
                     self.assertEqual(len(result['energy_levels']), 4)
                     self.assertAlmostEqual(result['gap'], result['energy_levels'][1] - result['energy_levels'][0])
-                    self.assertEqual(result['density']['kind'], 'site_vector')
-                    self.assertEqual(result['density']['operator'], 'n_i_up + n_i_down')
-                    self.assertEqual(result['density']['shape'], [2])
-                    self.assertEqual(result['density']['site_ids'], [0, 1])
-                    self.assertEqual(len(result['density']['values']), 2)
-                    self.assertAlmostEqual(sum(result['density']['values']), 2.0)
-                    self.assertAlmostEqual(result['density_mean'], 1.0)
-                    self.assertEqual(result['double_occupancy']['kind'], 'site_vector')
-                    self.assertEqual(result['double_occupancy']['operator'], 'n_i_up n_i_down')
-                    self.assertEqual(result['double_occupancy']['shape'], [2])
-                    self.assertEqual(result['double_occupancy']['site_ids'], [0, 1])
-                    self.assertEqual(len(result['double_occupancy']['values']), 2)
-                    self.assertAlmostEqual(sum(result['double_occupancy']['values']), 0.14644660940672624)
-                    self.assertAlmostEqual(result['double_occupancy_mean'], 0.07322330470336312)
-                    self.assertEqual(result['spin_correlation']['kind'], 'pair_matrix')
-                    self.assertEqual(result['spin_correlation']['operator'], 'S_i dot S_j')
-                    self.assertEqual(result['spin_correlation']['shape'], [2, 2])
-                    self.assertEqual(result['spin_correlation']['site_ids'], [0, 1])
-                    spin_matrix = result['spin_correlation']['values']
-                    self.assertEqual(len(spin_matrix), 2)
-                    self.assertEqual(len(spin_matrix[0]), 2)
-                    self.assertAlmostEqual(spin_matrix[0][0], 0.6401650429449551)
-                    self.assertAlmostEqual(spin_matrix[1][1], 0.6401650429449552)
-                    self.assertAlmostEqual(spin_matrix[0][1], -0.6401650429449551)
-                    self.assertAlmostEqual(spin_matrix[1][0], -0.6401650429449551)
-                    self.assertAlmostEqual(sum(sum(row) for row in spin_matrix), 0.0)
-                    self.assertEqual(result['charge_correlation']['kind'], 'pair_matrix')
-                    self.assertEqual(result['charge_correlation']['operator'], '(n_i - <n_i>)(n_j - <n_j>)')
-                    self.assertEqual(result['charge_correlation']['shape'], [2, 2])
-                    self.assertEqual(result['charge_correlation']['site_ids'], [0, 1])
-                    charge_matrix = result['charge_correlation']['values']
-                    self.assertEqual(len(charge_matrix), 2)
-                    self.assertEqual(len(charge_matrix[0]), 2)
-                    self.assertAlmostEqual(charge_matrix[0][0], 0.14644660940672627)
-                    self.assertAlmostEqual(charge_matrix[1][1], 0.14644660940672627)
-                    self.assertAlmostEqual(charge_matrix[0][1], -0.14644660940672627)
-                    self.assertAlmostEqual(charge_matrix[1][0], -0.14644660940672627)
-                    self.assertAlmostEqual(sum(sum(row) for row in charge_matrix), 0.0)
+                    for field, operator, total in (
+                        ('density', 'n_i_up + n_i_down', 2.0),
+                        ('double_occupancy', 'n_i_up n_i_down', 0.14644660940672624),
+                    ):
+                        vector = result[field]
+                        self.assertEqual(vector['kind'], 'site_vector')
+                        self.assertEqual(vector['operator'], operator)
+                        self.assertEqual(vector['shape'], [2])
+                        self.assertEqual(vector['site_ids'], [0, 1])
+                        self.assertEqual(len(vector['values']), 2)
+                        self.assertAlmostEqual(sum(vector['values']), total)
+                        self.assertAlmostEqual(result[field + '_mean'], total / 2)
+                    for field, operator, diagonal in (
+                        ('spin_correlation', 'S_i dot S_j', 0.6401650429449551),
+                        ('charge_correlation', '(n_i - <n_i>)(n_j - <n_j>)', 0.14644660940672627),
+                    ):
+                        matrix = result[field]
+                        self.assertEqual(matrix['kind'], 'pair_matrix')
+                        self.assertEqual(matrix['operator'], operator)
+                        self.assertEqual(matrix['shape'], [2, 2])
+                        self.assertEqual(matrix['site_ids'], [0, 1])
+                        rows = matrix['values']
+                        self.assertEqual(len(rows), 2)
+                        for i, row in enumerate(rows):
+                            self.assertEqual(len(row), 2)
+                            for j, value in enumerate(row):
+                                self.assertAlmostEqual(value, diagonal if i == j else -diagonal)
+                        self.assertAlmostEqual(sum(map(sum, rows)), 0.0)
                 else:
                     self.assertEqual(result['reference'], 'uhf')
                     self.assertFalse(result['restricted_reference'])
@@ -653,64 +675,42 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
         self.assertEqual(requested_roots, [1])
 
     def test_dmet_rejects_any_explicit_root_contract(self):
-        with self.assertRaisesRegex(ValueError, 'supported only by FCI and block2 DMRG'):
-            _model_root_count('dmet', ['energy'], {'nroots': 1})
-        with self.assertRaisesRegex(ValueError, 'supported only by FCI and block2 DMRG'):
-            _model_root_count('dmet', ['energy'], {'nroots': 2})
+        for count in (1, 2):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, 'supported only by FCI and block2 DMRG'):
+                _model_root_count('dmet', ['energy'], {'nroots': count})
 
-    def test_model_fci_solver_returns_requested_low_lying_roots(self):
-        result = run_model_hamiltonian_solver(
-            hubbard_dimer_spec(),
-            solver_name='fci',
-            outputs=['energy', 'excited_states', 'symmetry_analysis'],
-            solver_options={'nroots': 3},
-        )
+    def test_model_fci_returns_default_and_explicit_targeted_roots(self):
+        for count, extra, options in ((2, [], {}), (3, ['symmetry_analysis'], {'nroots': 3})):
+            with self.subTest(options=options):
+                result = run_model_hamiltonian_solver(
+                    hubbard_dimer_spec(), solver_name='fci',
+                    outputs=['energy', 'excited_states', *extra], solver_options=options,
+                )
+                self.assertEqual(result['requested_root_count'], count)
+                self.assertEqual(result['computed_root_count'], count)
+                self.assertTrue(result['targeted_roots_complete'])
+                self.assertEqual(len(result['state_energies']), count)
+                self.assertEqual(len(result['excitation_energies']), count)
+                self.assertAlmostEqual(result['energy'], result['state_energies'][0])
+                self.assertAlmostEqual(result['excitation_energies'][0], 0.0)
+                if extra:
+                    self.assertEqual(len(result['symmetry_analysis']['root_spin_square']), count)
+                self.assertEqual(result['missing_requested_outputs'], [])
+                self.assertNotIn('energy_levels', result)
 
-        self.assertEqual(result['requested_root_count'], 3)
-        self.assertEqual(result['computed_root_count'], 3)
-        self.assertTrue(result['targeted_roots_complete'])
-        self.assertEqual(len(result['state_energies']), 3)
-        self.assertEqual(len(result['excitation_energies']), 3)
-        self.assertAlmostEqual(result['energy'], result['state_energies'][0])
-        self.assertAlmostEqual(result['excitation_energies'][0], 0.0)
-        self.assertEqual(len(result['symmetry_analysis']['root_spin_square']), 3)
-        self.assertEqual(result['missing_requested_outputs'], [])
-        self.assertNotIn('energy_levels', result)
-
-    def test_model_fci_excited_state_output_defaults_to_two_roots(self):
-        result = run_model_hamiltonian_solver(
-            hubbard_dimer_spec(),
-            solver_name='fci',
-            outputs=['energy', 'excited_states'],
-        )
-
-        self.assertEqual(result['requested_root_count'], 2)
-        self.assertEqual(len(result['state_energies']), 2)
-        self.assertTrue(result['targeted_roots_complete'])
-
-    def test_model_fci_rejects_more_roots_than_the_spin_sector_contains(self):
-        with self.assertRaisesRegex(ValueError, 'contains only 4 states'):
-            run_model_hamiltonian_solver(
-                hubbard_dimer_spec(),
-                solver_name='fci',
-                outputs=['energy', 'excited_states'],
-                solver_options={'nroots': 5},
-            )
-
-    def test_model_fci_root_capacity_is_rejected_during_request_validation(self):
+    def test_model_fci_root_capacity_is_enforced_at_validation_and_execution(self):
+        spec = hubbard_dimer_spec()
+        outputs = ['energy', 'excited_states']
+        options = {'nroots': 5}
         request = json.dumps({
-            'task_type': 'model_hamiltonian',
-            'model_hamiltonian': {'spec': hubbard_dimer_spec()},
-            'solver': {'name': 'fci', 'options': {'nroots': 5}},
-            'outputs': ['energy', 'excited_states'],
+            'task_type': 'model_hamiltonian', 'model_hamiltonian': {'spec': spec},
+            'solver': {'name': 'fci', 'options': options}, 'outputs': outputs,
         })
         state = intent_parser(default_state(request, channel='test', locale='en'))
-        state = spec_builder(state)
-        state = spec_validator(state)
-
-        self.assertIn('model_nroots_exceeds_spin_sector', {
-            item.get('code') for item in state['errors']
-        })
+        state = spec_validator(spec_builder(state))
+        self.assertIn('model_nroots_exceeds_spin_sector', {item.get('code') for item in state['errors']})
+        with self.assertRaisesRegex(ValueError, 'contains only 4 states'):
+            run_model_hamiltonian_solver(spec, solver_name='fci', outputs=outputs, solver_options=options)
 
     def test_model_hamiltonian_ccsd_t_alias_returns_triples_correction(self):
         result = run_model_hamiltonian_solver(
@@ -722,8 +722,11 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
         self.assertEqual(result['solver'], 'ccsd_t')
         self.assertIsInstance(result['triples_correction'], float)
 
-    def test_model_hamiltonian_observables_are_computed_on_request(self):
-        default_result = run_model_hamiltonian_solver(hubbard_dimer_spec(), solver_name='fci')
+    def test_model_hamiltonian_preserves_energy_unit_and_limits_optional_outputs(self):
+        default_result = run_model_hamiltonian_solver(dict(hubbard_dimer_spec(), energy_unit='eV'), solver_name='fci')
+        self.assertEqual(default_result['energy_unit'], 'eV')
+        self.assertIn(' energy=', default_result['analysis_text'])
+        self.assertIn(' eV', default_result['analysis_text'])
         requested_result = run_model_hamiltonian_solver(
             hubbard_dimer_spec(),
             solver_name='fci',
@@ -739,58 +742,38 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
         self.assertNotIn('spin_correlation', requested_result)
         self.assertNotIn('energy_levels', requested_result)
 
-    def test_dmrg_targeted_roots_are_not_reported_as_an_incomplete_spectrum(self):
-        solver_result = {
-            'solver': 'block2_dmrg',
-            'converged': True,
-            'energy': -1.0,
-            'dmrg_result': {
-                'configuration': {'nroots': 2},
-            },
-            'state_energies': [-1.0, -0.8],
-            'excitation_energies': [0.0, 0.2],
-            'symmetry_analysis': {'spin_square': 0.0},
-        }
-        with mock.patch(
-            'pyscf_agent.backend.model_hamiltonian.solver._run_model_post_hf_solver',
-            return_value=solver_result,
+    def test_dmrg_distinguishes_targeted_roots_from_complete_spectra(self):
+        for count, outputs in (
+            (2, ['energy', 'gap', 'excited_states', 'symmetry_analysis']),
+            (1, ['energy', 'energy_levels']),
         ):
-            result = run_model_hamiltonian_solver(
-                hubbard_dimer_spec(),
-                solver_name='block2_dmrg',
-                outputs=['energy', 'gap', 'excited_states', 'symmetry_analysis'],
-            )
-
-        self.assertEqual(result['requested_root_count'], 2)
-        self.assertEqual(result['computed_root_count'], 2)
-        self.assertTrue(result['targeted_roots_complete'])
-        self.assertAlmostEqual(result['gap'], 0.2)
-        self.assertEqual(result['missing_requested_outputs'], [])
-        self.assertNotIn('energy_spectrum_unavailable_reason', result)
-
-    def test_dmrg_only_warns_when_a_complete_spectrum_output_is_requested(self):
-        solver_result = {
-            'solver': 'block2_dmrg',
-            'converged': True,
-            'energy': -1.0,
-            'dmrg_result': {
-                'configuration': {'nroots': 1},
-            },
-            'state_energies': [-1.0],
-            'excitation_energies': [0.0],
-        }
-        with mock.patch(
-            'pyscf_agent.backend.model_hamiltonian.solver._run_model_post_hf_solver',
-            return_value=solver_result,
-        ):
-            result = run_model_hamiltonian_solver(
-                hubbard_dimer_spec(),
-                solver_name='block2_dmrg',
-                outputs=['energy', 'energy_levels'],
-            )
-
-        self.assertIn('does not define a complete excited-state spectrum', result['energy_spectrum_unavailable_reason'])
-        self.assertEqual(result['missing_requested_outputs'], ['energy_levels'])
+            with self.subTest(outputs=outputs):
+                solver_result = {
+                    'solver': 'block2_dmrg', 'converged': True, 'energy': -1.0,
+                    'dmrg_result': {'configuration': {'nroots': count}},
+                    'state_energies': [-1.0, -0.8][:count],
+                    'excitation_energies': [0.0, 0.2][:count],
+                }
+                if 'symmetry_analysis' in outputs:
+                    solver_result['symmetry_analysis'] = {'spin_square': 0.0}
+                with mock.patch(
+                    'pyscf_agent.backend.model_hamiltonian.solver._run_model_post_hf_solver',
+                    return_value=solver_result,
+                ):
+                    result = run_model_hamiltonian_solver(
+                        hubbard_dimer_spec(), solver_name='block2_dmrg', outputs=outputs,
+                    )
+                if 'energy_levels' in outputs:
+                    self.assertIn('does not define a complete excited-state spectrum',
+                                  result['energy_spectrum_unavailable_reason'])
+                    self.assertEqual(result['missing_requested_outputs'], ['energy_levels'])
+                else:
+                    self.assertEqual(result['requested_root_count'], 2)
+                    self.assertEqual(result['computed_root_count'], 2)
+                    self.assertTrue(result['targeted_roots_complete'])
+                    self.assertAlmostEqual(result['gap'], 0.2)
+                    self.assertEqual(result['missing_requested_outputs'], [])
+                    self.assertNotIn('energy_spectrum_unavailable_reason', result)
 
     def test_model_hamiltonian_strong_correlation_diagnostics_are_requested(self):
         result = run_model_hamiltonian_solver(
@@ -825,43 +808,25 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
         self.assertNotIn('spin_correlation', result)
         self.assertNotIn('charge_correlation', result)
 
-    def test_many_body_diagnostic_identifies_degenerate_ground_state_manifold(self):
-        diagnostics = _compute_strong_correlation_diagnostics(
-            hubbard_dimer_spec(),
-            {
-                'solver': 'fci',
-                'converged': True,
-                'spectrum': {'levels': [-2.0, -2.0, -1.8]},
-            },
-        )
-
-        item = next(
-            entry for entry in diagnostics['diagnostics']
-            if entry['name'] == 'many_body_gap'
-        )
-        self.assertEqual(item['value']['classification'], 'numerically_degenerate')
-        self.assertEqual(item['value']['ground_state_count_within_numerical_tolerance'], 2)
-        self.assertEqual(item['value']['spectrum_scope'], 'complete_fixed_particle_spin_projection_sector')
-        self.assertIn('single-root expectation value is not a unique description', item['interpretation'])
-        self.assertTrue(diagnostics['internal_quantities']['low_energy_manifold'])
-
-    def test_many_body_diagnostic_warns_when_targeted_root_manifold_may_continue(self):
-        diagnostics = _compute_strong_correlation_diagnostics(
-            hubbard_dimer_spec(),
-            {
-                'solver': 'block2_dmrg',
-                'converged': True,
-                'state_energies': [-2.0, -1.99],
-            },
-        )
-
-        item = next(
-            entry for entry in diagnostics['diagnostics']
-            if entry['name'] == 'many_body_gap'
-        )
-        self.assertEqual(item['value']['classification'], 'near_degenerate')
-        self.assertTrue(item['value']['manifold_may_extend_beyond_computed_roots'])
-        self.assertIn('increase nroots', item['interpretation'])
+    def test_many_body_gap_distinguishes_complete_and_targeted_manifolds(self):
+        for solver, spectrum, classification in (
+            ('fci', {'spectrum': {'levels': [-2.0, -2.0, -1.8]}}, 'numerically_degenerate'),
+            ('block2_dmrg', {'state_energies': [-2.0, -1.99]}, 'near_degenerate'),
+        ):
+            with self.subTest(solver=solver):
+                diagnostics = _compute_strong_correlation_diagnostics(
+                    hubbard_dimer_spec(), dict(spectrum, solver=solver, converged=True),
+                )
+                item = next(entry for entry in diagnostics['diagnostics'] if entry['name'] == 'many_body_gap')
+                self.assertEqual(item['value']['classification'], classification)
+                if solver == 'fci':
+                    self.assertEqual(item['value']['ground_state_count_within_numerical_tolerance'], 2)
+                    self.assertEqual(item['value']['spectrum_scope'], 'complete_fixed_particle_spin_projection_sector')
+                    self.assertIn('single-root expectation value is not a unique description', item['interpretation'])
+                    self.assertTrue(diagnostics['internal_quantities']['low_energy_manifold'])
+                else:
+                    self.assertTrue(item['value']['manifold_may_extend_beyond_computed_roots'])
+                    self.assertIn('increase nroots', item['interpretation'])
 
     def test_model_solver_nonconvergence_is_strong_solver_stress(self):
         diagnostics = _compute_strong_correlation_diagnostics(
@@ -964,12 +929,19 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
                     self.assertFalse(result['restricted_reference'])
                     self.assertNotIn('energy_levels', result)
 
-    def test_model_hamiltonian_cisd_solver_is_not_supported(self):
-        errors = validate_model_hamiltonian_spec(hubbard_dimer_spec(), solver_name='cisd')
-
-        self.assertTrue(any('Unsupported Model Hamiltonian solver: cisd' in message for message in errors))
-        with self.assertRaisesRegex(ValueError, 'Unsupported Model Hamiltonian solver: cisd'):
-            run_model_hamiltonian_solver(hubbard_dimer_spec(), solver_name='cisd')
+    def test_unsupported_model_solvers_are_rejected_before_execution(self):
+        for solver in ('cisd', 'CCSDT'):
+            with self.subTest(solver=solver):
+                reason = 'Unsupported Model Hamiltonian solver: ' + solver
+                self.assertIn(reason, validate_model_hamiltonian_spec(hubbard_dimer_spec(), solver_name=solver))
+                with self.assertRaisesRegex(ValueError, reason):
+                    run_model_hamiltonian_solver(hubbard_dimer_spec(), solver_name=solver)
+                request = json.dumps({
+                    'task_type': 'model_hamiltonian', 'method': solver,
+                    'model_hamiltonian': {'spec': {**hubbard_dimer_spec(), 'solver': 'fci'}},
+                })
+                state = spec_validator(spec_builder(intent_parser(default_state(request))))
+                self.assertIn(reason, state['validation_errors'])
 
     def test_holstein_hubbard_is_blocked_for_now(self):
         spec = hubbard_dimer_spec()

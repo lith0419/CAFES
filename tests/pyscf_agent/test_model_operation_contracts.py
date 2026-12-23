@@ -18,13 +18,18 @@ class ModelOperationContractTests(unittest.TestCase):
             'nelec': [2, 1],
         }
 
-    def test_site_list_has_an_actionable_error_without_changing_the_model(self):
+    def test_invalid_site_list_reports_path_without_mutating_input(self):
         original = copy.deepcopy(self.model)
-        with self.assertRaisesRegex(ValueError, r'operations\[0\]: site.*use sites'):
-            apply_model_operations(self.model, [
-                {'op': 'set_site_parameter', 'site': [0, 2], 'parameter': 'U', 'value': 8},
-            ])
-        self.assertEqual(self.model, original)
+        operation = {'op': 'set_site_parameter', 'parameter': 'U', 'value': 8}
+        invalid = {**operation, 'site': [0, 2]}
+        for path, operations, message in (
+            ('operations', [invalid], r'operations\[0\]: site.*use sites'),
+            ('cases[1].operations', [{**operation, 'site': 0}, invalid], r'cases\[1\].operations\[1\]: site'),
+        ):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(ValueError, message):
+                    apply_model_operations(self.model, operations, path=path)
+                self.assertEqual(self.model, original)
 
     def test_sites_updates_every_selected_site_for_all_site_operation_modes(self):
         for operation, value, expected in [
@@ -56,14 +61,12 @@ class ModelOperationContractTests(unittest.TestCase):
                 self.assertEqual([s['U'] for s in edited['sites']], [4, 4, 8])
 
     def test_bond_endpoint_pairs_and_bond_id_lists_remain_distinct(self):
+        operation = {'op': 'set_bond_parameter', 'parameter': 't', 'value': -2}
         for target, expected in [({'bond': [0, 2]}, [-2, -1]), ({'bonds': [2]}, [-1, -2])]:
             with self.subTest(target=target):
-                edited = apply_model_operations(self.model, [
-                    {'op': 'set_bond_parameter', 'parameter': 't', 'value': -2, **target},
-                ])
+                edited = apply_model_operations(self.model, [{**operation, **target}])
                 self.assertEqual([b['t'] for b in edited['bonds']], expected)
 
-    def test_invalid_bond_targets_have_field_errors(self):
         for target, message in [
             ({'bond': [0, 1, 2]}, 'use bonds'),
             ({'bond': [[0], 2]}, r'selector.sites\[0\] must be an integer'),
@@ -71,9 +74,7 @@ class ModelOperationContractTests(unittest.TestCase):
             ({'bond': 2.5}, 'bond must be an integer'),
         ]:
             with self.subTest(target=target), self.assertRaisesRegex(ValueError, message):
-                apply_model_operations(self.model, [
-                    {'op': 'set_bond_parameter', 'parameter': 't', 'value': -2, **target},
-                ])
+                apply_model_operations(self.model, [{**operation, **target}])
 
     def test_nested_electron_counts_have_field_errors(self):
         for value, message in [([[2], [1]], r'nelec\[0\]'),
@@ -83,12 +84,3 @@ class ModelOperationContractTests(unittest.TestCase):
                 normalize_nelec_value(value)
         self.assertEqual(normalize_nelec_value(3), [2, 1])
         self.assertEqual(normalize_nelec_value([1, 2]), [1, 2])
-
-    def test_failed_later_operation_does_not_mutate_the_input(self):
-        original = copy.deepcopy(self.model)
-        with self.assertRaisesRegex(ValueError, r'cases\[1\].operations\[1\]: site'):
-            apply_model_operations(self.model, [
-                {'op': 'set_site_parameter', 'site': 0, 'parameter': 'U', 'value': 8},
-                {'op': 'set_site_parameter', 'site': [1, 2], 'parameter': 'U', 'value': 8},
-            ], path='cases[1].operations')
-        self.assertEqual(self.model, original)

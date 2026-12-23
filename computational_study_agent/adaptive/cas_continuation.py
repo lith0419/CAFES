@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 from pyscf_agent.input_validation import boolean, integer, integer_list
 
 from .active_space_contracts import active_space_solver_contract_from_request, request_method_name
+from ..normalization import canonical_task_input
 
 CAS_ORBITAL_RESTART_KIND = 'casscf_orbital_manifest'
 CAS_CONTINUATION_SELECTION = 'scan_neighbour_continuation'
@@ -79,14 +80,13 @@ def _cas_contract(request: Dict[str, Any], provider: Optional[str], options: Dic
     active_space = active_space if isinstance(active_space, dict) else {}
     if not active_space.get('enabled') or active_space.get('ncas') is None or active_space.get('nelecas') is None:
         return None
-    method = request['method'] if isinstance(request.get('method'), dict) else {}
-    system = request['system'] if isinstance(request.get('system'), dict) else {}
-    restricted = request.get('restricted', method.get('restricted'))
+    system = request.get('system', {})
+    restricted = request['method'].get('restricted')
     try:
         if restricted is not None and not boolean(restricted):
             return None
-        spin = integer(request.get('spin', system.get('spin', 0)))
-        charge = integer(request.get('charge', system.get('charge', 0)))
+        spin = integer(system.get('spin', 0))
+        charge = integer(system.get('charge', 0))
         ncas = integer(active_space['ncas'])
         orbitals = request.get('orbital_processing')
         orbitals = orbitals if isinstance(orbitals, dict) else {}
@@ -97,7 +97,7 @@ def _cas_contract(request: Dict[str, Any], provider: Optional[str], options: Dic
     target = options.get('total_spin')
     if target is None:
         target = abs(spin) / 2
-    basis = request.get('basis', system.get('basis'))
+    basis = system.get('basis')
     nelecas = active_space.get('nelecas')
     nelecas = tuple(nelecas) if isinstance(nelecas, (list, tuple)) else nelecas
     return ncas, nelecas, charge, spin, target, str(basis or '').strip().lower(), frozen
@@ -157,7 +157,7 @@ def chain_casscf_orbital_continuation(cases: Sequence[_ScanCase]) -> List[Dict[s
     links = []
     previous = None
     for case in cases:
-        request = case.request if isinstance(case.request, dict) else {}
+        request = canonical_task_input(case.request)
         provider, options = active_space_solver_contract_from_request(request)
         contract = _cas_contract(request, provider, options)
         if contract is not None and previous is not None and previous[1] == contract:
@@ -165,7 +165,7 @@ def chain_casscf_orbital_continuation(cases: Sequence[_ScanCase]) -> List[Dict[s
             solver = dict(request['solver']) if isinstance(request.get('solver'), dict) else {}
             solver.setdefault('name', 'fci')
             solver['options'] = options
-            request['solver'] = solver
+            case.request['solver'] = solver
             options['orbital_restart_manifest'] = {
                 'source_case_id': source.case_id,
                 'artifact_kind': CAS_ORBITAL_RESTART_KIND,
