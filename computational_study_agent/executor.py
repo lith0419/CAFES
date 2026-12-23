@@ -55,6 +55,7 @@ from .execution_receipts import (
     StudyExecutionInterrupted,
     StudyExecutionBusy as StudyExecutionBusy,
     batches_from_receipt,
+    checkpointed_collection,
     discover_receipts,
     executor_identity,
     inspect_receipt,
@@ -770,6 +771,10 @@ def _adopt_legacy_receipts(plan, executor, state, study_work_dir, stored_cases):
         if receipt.get('status') == 'prepared':
             _recover_prepared_receipt(receipt, path, state, study_work_dir)
             continue
+        recovered = checkpointed_collection(path, receipt, state)
+        if recovered and same_executor(receipt.get('executor'), executor):
+            path.resolve().relative_to(study_work_dir.resolve())
+            receipt = write_receipt(path, recovered)
         handles = jobs_from_receipt(receipt)
         for case in plan.cases:
             checkpoint = state['cases'].get(case.case_id) or {}
@@ -1207,21 +1212,20 @@ class _StudyExecution:
         context.update(should_execute=False, execution_source='resumed')
         return context
 
-    def check_budget(self, batch, budget_plan, retry_preview):
-        """Price new submissions only, including consumers that may become ready."""
+    def planned_submissions(self, batch, budget_plan, retry_preview) -> set[str]:
+        """Return the dispatch scope after pricing it and its potential consumers."""
         from .retry import dependent_scope
 
         if self.collect_only:
-            return False
-        ids = {case.case_id for case in self.plan.cases if self.case_context(case, batch)['should_execute']}
-        if not ids:
-            return False
+            return set()
+        selected = {case.case_id for case in self.plan.cases if self.case_context(case, batch)['should_execute']}
+        if not selected:
+            return set()
         cost = budget_plan.cost_estimate
         if retry_preview is not None:
             check_retry_budget(retry_preview, cost)
         else:
-            if not self.explicit_rerun:
-                ids = dependent_scope(self.plan.cases, ids)
+            ids = selected if self.explicit_rerun else dependent_scope(self.plan.cases, selected)
             edits = {}
             for case in self.plan.cases:
                 if case.case_id in ids:
@@ -1233,7 +1237,7 @@ class _StudyExecution:
                 cost = ensure_plan_cost_estimate(replace(budget_plan, cases=projected))
         if not cost['can_execute']:
             raise CostApprovalRequired(cost)
-        return True
+        return selected
 
 
 def _restore_execution(plan, executor, work_dir, *, retry_guard, rerun_case_ids, rerun_statuses,
@@ -1300,7 +1304,8 @@ def _restore_execution(plan, executor, work_dir, *, retry_guard, rerun_case_ids,
     )
 
 
-def _begin_execution(run, pending_execution, review_kind):
+def _begin_execution(run, dispatch_ids, review_kind):
+    pending_execution = run.had_pending or bool(dispatch_ids)
     run.plan.lifecycle = copy.deepcopy(run.state.get('lifecycle') or run.plan.lifecycle)
     if pending_execution and not run.collect_only and run.plan.lifecycle.get('stage') == 'review_required':
         run.plan.lifecycle = transition_lifecycle(
@@ -1316,13 +1321,22 @@ def _begin_execution(run, pending_execution, review_kind):
             entity_id=run.plan.study_id,
             details={'source': 'study_executor'},
         )
-    if pending_execution and not run.had_pending and not run.collect_only:
+    if dispatch_ids and (not run.had_pending or not run.state.get('submission')):
         # Keep the submitted settings available after an interrupted first run,
         # before there is a report whose execution metadata can be reused.
         run.state['submission'] = {
             'requested_resource_profile': run.resource_profile or 'auto',
             'batch_independent': bool(run.batch_independent),
         }
+    if dispatch_ids:
+        # An unsubmitted retry leaves the previous terminal result in place.
+        # Its old attempt must not satisfy a partially dispatched batch.
+        expected = {
+            key: run.state['cases'][key]['attempt_count'] + 1
+            for key in dispatch_ids if key in run.state['cases']
+        }
+        if expected:
+            run.state['submission']['expected_attempts'] = expected
     run.state['lifecycle'] = copy.deepcopy(run.plan.lifecycle)
     if not run.collect_only and review_kind and not run.had_pending:
         run.state['review'] = {'kind': review_kind, 'case_ids': [case.case_id for case in run.plan.cases]}
@@ -1688,11 +1702,10 @@ def _run_study(
         resource_profile=resource_profile, batch_independent=batch_independent,
     )
     batch = run.collect_pending()
-    needs_dispatch = run.check_budget(batch, plan, preview if retry_guard is not None else None)
-    pending_execution = run.had_pending or needs_dispatch
-    artifacts = _begin_execution(run, pending_execution, review_kind)
+    dispatch_ids = run.planned_submissions(batch, plan, preview if retry_guard is not None else None)
+    artifacts = _begin_execution(run, dispatch_ids, review_kind)
     cases, counts = _dispatch_cases(run, batch, artifacts, locale)
-    report, tasks_pending = _assemble_report(run, batch, pending_execution, artifacts, cases, counts)
+    report, tasks_pending = _assemble_report(run, batch, run.had_pending or bool(dispatch_ids), artifacts, cases, counts)
     report = _apply_study_reviews(run, report, tasks_pending)
     report = _annotate_results(run, report)
     if postprocess:

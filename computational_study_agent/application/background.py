@@ -19,7 +19,7 @@ from pyscf_agent.executors.factory import create_task_executor
 from pyscf_agent.executors import LocalProcessExecutor
 
 from ..locking import LOCK_FILENAME as LOCK_FILENAME, study_lock, study_is_locked, adopt_study_lock
-from ..study_state import read_json
+from ..study_state import read_json, result_revision
 
 
 INVOCATION_FILENAME = 'study-invocation.json'
@@ -52,6 +52,7 @@ def inspect_invocation(directory):
             'finished_at': invocation.get('finished_at'), 'error': invocation.get('error'),
             'interrupted': not running and not invocation.get('finished_at'),
             'mode': invocation['request']['mode'],
+            'initial_result_revision': invocation.get('initial_result_revision'),
             'cancelled': invocation.get('cancelled', False),
             'stop_requested_at': invocation.get('stop_requested_at')}
 
@@ -64,6 +65,12 @@ def launch_study(directory, request, execution_config, *, popen_factory=subproce
                       'study_id': directory.name, 'request': request,
                       'execution_config': execution_config,
                       'started_at': _now(), 'finished_at': None, 'error': None}
+        if request['mode'] in ('static', 'retry'):
+            # Capture the baseline under the launch lock. Rewriting an older
+            # report cannot prove that this invocation produced new results.
+            path = directory / 'study-state.json'
+            state = read_json(path) if path.is_file() else {}
+            invocation['initial_result_revision'] = result_revision(state.get('cases') or {})
         _write(directory, invocation)
         try:
             with (directory / 'study-worker.log').open('ab') as log:

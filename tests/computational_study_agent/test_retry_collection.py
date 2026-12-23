@@ -271,6 +271,33 @@ class RetryCollectionTests(unittest.TestCase):
                 self.assertEqual([case['attempt_count'] for case in report.cases], [1, 1])
                 self.assertEqual(len(executor.submissions), 1)
 
+    def test_finished_checkpoint_recovers_a_torn_receipt_without_polling_or_fetch(self):
+        executor = Remote()
+        plan = plan_for_service()
+        service = StudyApplicationService(task_executor=executor)
+        with tempfile.TemporaryDirectory() as root:
+            def interrupt(path, receipt):
+                if receipt['status'] == 'collected':
+                    raise OSError('interrupted after saving results')
+                return write_receipt(path, receipt)
+
+            with patch('computational_study_agent.executor.write_receipt', side_effect=interrupt):
+                with self.assertRaisesRegex(OSError, 'after saving results'):
+                    service.run_study(plan, work_dir=root)
+            path = Path(root) / plan.study_id / 'execution-receipt.json'
+            before = path.read_bytes()
+            with (patch.object(executor, 'status_many') as poll,
+                  patch.object(executor, 'collect_independent_tasks') as fetch):
+                status = service.inspect_execution(plan.study_id, work_dir=root)
+                self.assertEqual(status['receipts'][0]['status'], 'collected')
+                self.assertEqual(path.read_bytes(), before)
+                report = service.collect_study(plan, work_dir=root)
+                poll.assert_not_called()
+                fetch.assert_not_called()
+            self.assertEqual(report.status, 'completed_with_issues')
+            self.assertEqual(json.loads(path.read_text())['status'], 'collected')
+            self.assertEqual(executor.submit_count, 1)
+
     def test_collection_checks_saved_identity_without_revalidating_submission(self):
         executor = Remote(fail_first=False)
         plan = plan_for_service()

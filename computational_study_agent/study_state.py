@@ -11,10 +11,22 @@ import threading
 from pathlib import Path
 from typing import Any, Dict
 
-from .case_runs import validate_history, validate_result
+from .case_runs import is_pending, validate_history, validate_result
 
 
 REPORT_LOCK = threading.RLock()
+
+
+def result_revision(cases: Dict[str, Dict[str, Any]]) -> str:
+    """Identify the same set of task results in a compact checkpoint or a public report."""
+    results = {}
+    for case_id, case in cases.items():
+        task = case.get('task_summary') or case.get('task_report') or {}
+        # During a retry the last result remains visible until the new run finishes.
+        results[case_id] = (case.get('attempt_count'), task.get('run_id'),
+                            'pending' if is_pending(case) else task.get('execution_status'))
+    revision: str = json_fingerprint(results)
+    return revision
 
 
 def checkpoint_artifact(checkpoint: Dict[str, Any], kind: str) -> Dict[str, Any] | None:

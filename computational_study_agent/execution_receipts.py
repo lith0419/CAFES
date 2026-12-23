@@ -16,6 +16,7 @@ from pyscf_agent.schema_contracts import (
     STUDY_EXECUTION_STATUS_SCHEMA,
 )
 
+from .case_runs import current_run
 from computational_study_agent.datasets.hamiltonian.postprocessing import (
     HAMILTONIAN_DATASET_GENERATION_FILENAME,
     HAMILTONIAN_DATASET_GENERATION_SCHEMA,
@@ -404,6 +405,27 @@ def _dataset_execution_progress(
     return progress
 
 
+def checkpointed_collection(path, receipt, state):
+    """Recognize a crash between saving a finished batch and closing its receipt."""
+    if (receipt.get('status') not in ('submitted', 'connection_interrupted')
+            or receipt.get('study_id') != state.get('study_id')):
+        return None
+    jobs = jobs_from_receipt(receipt)
+    if not jobs or set(jobs) != set(receipt.get('task_ids') or ()):
+        return None
+    for case_id, job in jobs.items():
+        case = (state.get('cases') or {}).get(case_id) or {}
+        run = current_run(case)
+        task = case.get('task_summary') or case.get('task_report') or {}
+        if (run.get('receipt_path') != str(path) or run.get('job_id') != job.job_id
+                or run.get('backend_job_id') != job.backend_job_id
+                or run.get('run_id') != job.run_id or task.get('run_id') != job.run_id
+                or run.get('status') not in ('succeeded', 'failed', 'unconverged')
+                or run.get('status') != task.get('execution_status')):
+            return None
+    return {**receipt, 'status': 'collected', 'last_error': None, 'collected_task_ids': sorted(jobs)}
+
+
 def inspect_execution_tree(root: Path, executor: Any) -> Dict[str, Any]:
     target = Path(root).expanduser().resolve()
     receipt_summaries = []
@@ -442,6 +464,8 @@ def inspect_execution_tree(root: Path, executor: Any) -> Dict[str, Any]:
             receipt['task_ids'] = [key for key in receipt.get('task_ids', []) if key in active]
         if receipt.get('status') == 'prepared':
             continue  # No job has crossed the transport boundary yet.
+        # Status inspection is read-only, even when the scheduler has purged a job.
+        receipt = checkpointed_collection(path, receipt, state) or receipt
         inspected = inspect_receipt(receipt, executor)
         summary = inspected.get('status_summary') or {}
         for key in totals:
@@ -494,6 +518,7 @@ __all__ = [
     'StudyExecutionInterrupted',
     'StudyExecutionBusy',
     'batches_from_receipt',
+    'checkpointed_collection',
     'jobs_from_receipt',
     'discover_receipts',
     'executor_identity',

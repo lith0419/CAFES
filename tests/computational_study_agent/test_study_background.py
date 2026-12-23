@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -179,13 +180,56 @@ class StudyBackgroundTests(unittest.TestCase):
             pass
 
     def test_interrupted_remote_invocation_is_collected_without_resubmission(self):
+        from computational_study_agent.executor import AWAITING_RESULTS_SUMMARY
+
+        def status():
+            return self.service.inspect_execution(self.plan.study_id, work_dir=str(self.root))['status']
+
         self.executor.wait_count = 0
         self.service.start_study(self.plan.study_id, work_dir=str(self.root))
         invocation = inspect_invocation(self.directory)
         self.assertEqual(invocation['error']['code'], 'StudyExecutionInterrupted')
         self.assertIn('receipt', invocation['error'])
-        self.assertEqual(self.collect()['status'], 'succeeded')
+        self.assertEqual(status(), 'interrupted')
+        report = self.collect()
+        self.assertEqual(report['status'], 'succeeded')
+        path = self.directory / 'study-report.json'
+        original = path.read_bytes()
+        # Neither display text nor a restored timestamp changes the task runs.
+        report['summary'] = AWAITING_RESULTS_SUMMARY
+        path.write_text(json.dumps(report))
+        os.utime(path, (1, 1))
+        self.assertEqual(status(), 'results_available')
+        report['summary'] = 'Updated'
+        report['cases'][0]['task_report']['run_id'] = 'another-attempt'
+        path.write_text(json.dumps(report))
+        self.assertEqual(status(), 'interrupted')
+        path.write_bytes(original)
+        # A new launcher dies before submitting. Rewriting the previous report
+        # must not make the unstarted retry appear complete.
+        launch_study(self.directory, {'mode': 'retry'}, {}, popen_factory=Mock(return_value=SimpleNamespace(pid=1)))
+        self.collect()
+        self.assertEqual(status(), 'interrupted')
         self.assertEqual(self.executor.submit_count, 1)
+
+    def test_partial_retry_cannot_count_an_old_result_as_a_new_attempt(self):
+        from pyscf_agent.executors import SubmissionIncompleteError
+
+        self.start()
+        submit = self.executor.submit_independent_tasks
+
+        def accept_first(tasks, **kwargs):
+            accepted = submit(tasks[:1], **kwargs)
+            raise SubmissionIncompleteError('quota', submitted=accepted, unsubmitted=[tasks[1].task_id])
+
+        self.executor.submit_independent_tasks = accept_first
+        self.service.start_study(self.plan.study_id, work_dir=str(self.root),
+                                 rerun_case_ids=[case.case_id for case in self.plan.cases])
+        report = self.collect()
+        self.assertEqual([case['attempt_count'] for case in report['cases']], [2, 1])
+        status = self.service.inspect_execution(self.plan.study_id, work_dir=str(self.root))
+        self.assertEqual(status['status'], 'interrupted')
+        self.assertEqual(self.executor.submit_count, 2)
 
     def test_saved_review_survives_collect_and_failed_launch(self):
         self.start()

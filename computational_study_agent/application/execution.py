@@ -15,7 +15,7 @@ from ..executor import (
     collect_study as _backend_collect_study,
     reconcile_study_execution,
 )
-from ..study_state import case_index, read_json
+from ..study_state import case_index, read_json, result_revision
 from ..study_store import StudyStore
 from ..adaptive.executor import (
     collect_adaptive_study as _backend_collect_adaptive_study,
@@ -209,24 +209,34 @@ def collect_adaptive_study(
     )
 
 
-def _collected_after(invocation, result, report_path) -> bool:
+def _collected_after(invocation, result, state, report, report_path) -> bool:
     """Whether a later Collect completed what an interrupted coordinator left open."""
     code = (invocation['error'] or {}).get('code')
     counts = result.get('task_status_counts') or {}
-    if not report_path.is_file():
-        return False
-    stopped = datetime.fromisoformat(invocation['finished_at'] or invocation['started_at']).timestamp()
-    if (report_path.stat().st_mtime <= stopped
-            or read_json(report_path).get('summary') == AWAITING_RESULTS_SUMMARY):
-        return False
-    return bool(
-        invocation['mode'] in ('static', 'retry')
+    if not (
+        report
+        and state
+        and invocation['mode'] in ('static', 'retry')
         and (invocation['interrupted'] or code == 'StudyExecutionInterrupted')
         and 'progress' not in result  # A grid Study may still have rounds to run.
         and result.get('receipts')
         and all(receipt['status'] == 'collected' for receipt in result['receipts'])
         and counts and not {'pending', 'not_executed', 'blocked'} & set(counts)
-    )
+    ):
+        return False
+    baseline = invocation.get('initial_result_revision')
+    if baseline is not None:
+        expected = (state.get('submission') or {}).get('expected_attempts') or {}
+        if any(state['cases'].get(key, {}).get('attempt_count', 0) < attempt for key, attempt in expected.items()):
+            return False
+        current = result_revision(state['cases'])
+        return current != baseline and current == result_revision(case_index(report.get('cases') or [], 'Study report'))
+    # Legacy invocations did not record which results existed at launch.
+    try:
+        stopped = datetime.fromisoformat(invocation['finished_at'] or invocation['started_at']).timestamp()
+    except (TypeError, ValueError):
+        return False
+    return report_path.stat().st_mtime > stopped and report.get('summary') != AWAITING_RESULTS_SUMMARY
 
 
 def inspect_execution(
@@ -263,6 +273,7 @@ def inspect_execution(
         self._task_executor.describe() if self._task_executor is not None else {}
     )
     store = StudyStore(study_root)
+    state = {}
     if store.plan_path.is_file():
         plan = self.load_plan(normalized_study_id, work_dir=work_dir)
         state_path = study_root / 'study-state.json'
@@ -301,16 +312,17 @@ def inspect_execution(
             grid = (result.get('progress') or {}).get('grid_refinement')
             if grid:
                 grid.update(status='running', sampling_satisfied=False)
-        elif (invocation['error'] or invocation['interrupted']) and not _collected_after(
-                invocation, result, store.report_path()):
+    if not invocation or not invocation['running']:
+        path = store.report_path()
+        report = store.load_report(normalized_study_id, allow_legacy_review=True) if path.is_file() else None
+        if invocation and (invocation['error'] or invocation['interrupted']) and not _collected_after(
+                invocation, result, state, report, path):
             result['status'] = (
                 'review_required'
                 if (invocation.get('error') or {}).get('code') == 'CostApprovalRequired'
                 else 'interrupted'
             )
-    if not invocation or not invocation['running']:
-        if store.report_path().is_file():
-            report = store.load_report(normalized_study_id, allow_legacy_review=True)
+        if report is not None:
             result['study_status'] = report.get('status')
             if report.get('pending_review'):
                 from .retries import refresh_pending_retry
