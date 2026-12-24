@@ -23,6 +23,7 @@ from .fci_observables import (
     _site_ids_from_spec as _site_ids_from_spec,
     _site_vector_payload as _site_vector_payload,
 )
+from .spec import physical_bond_values, physical_bonds
 from .reference_diagnostics import (
     _clip_unit,
     _double_excitation_amplitude_summary as _double_excitation_amplitude_summary,
@@ -86,13 +87,10 @@ def _low_energy_manifold_summary(
 
 def _model_parameter_diagnostic_summary(spec: Dict[str, Any]) -> Dict[str, Any]:
     sites = spec.get('sites') if isinstance(spec.get('sites'), list) else []
-    bonds = spec.get('bonds') if isinstance(spec.get('bonds'), list) else []
     u_values = [float(site.get('U', 0.0)) for site in sites if isinstance(site, dict)]
-    t_values = [float(bond.get('effective_t', bond.get('t', 0.0))) for bond in bonds if isinstance(bond, dict)]
-    v_values = [float(bond.get('effective_V', bond.get('V', 0.0))) for bond in bonds if isinstance(bond, dict)]
     mean_abs_u = _mean_abs_nonzero(u_values)
-    mean_abs_t = _mean_abs_nonzero(t_values)
-    mean_abs_v = _mean_abs_nonzero(v_values)
+    mean_abs_t = _mean_abs_nonzero(physical_bond_values(spec, 't'))
+    mean_abs_v = _mean_abs_nonzero(physical_bond_values(spec, 'V'))
     site_count = len(sites)
     total_electrons = 0
     if isinstance(spec.get('nelec'), (list, tuple)) and len(spec.get('nelec')) == 2:
@@ -117,9 +115,8 @@ def _nearest_neighbor_values(matrix: Any, spec: Dict[str, Any]) -> List[float]:
     sites = spec.get('sites') if isinstance(spec.get('sites'), list) else []
     site_to_index = {int(site['id']): index for index, site in enumerate(sorted(sites, key=lambda item: int(item['id']))) if isinstance(site, dict) and 'id' in site}
     values = []
-    for bond in spec.get('bonds', []):
-        if not isinstance(bond, dict) or 'source' not in bond or 'target' not in bond:
-            continue
+    for forward, _ in physical_bonds(spec):
+        bond = forward[0]
         source = site_to_index.get(int(bond['source']))
         target = site_to_index.get(int(bond['target']))
         if source is None or target is None:

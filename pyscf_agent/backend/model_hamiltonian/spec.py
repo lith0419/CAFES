@@ -567,21 +567,69 @@ def add_reverse_hopping(bond: Dict[str, Any]) -> bool:
     return flag is None or boolean(flag, 'bond.add_hermitian_conjugate')
 
 
-def _check_directed_hopping(bonds: list, solver: str) -> None:
-    # Undirected terms are already Hermitian. Compare sums so parallel
-    # directed terms can represent a single reverse matrix element.
-    directed: dict[tuple[int, int], float] = {}
-    for bond in bonds:
+def bond_value(bond: Dict[str, Any], parameter: str) -> float:
+    """Return the coefficient that solvers use. Builder presets may rescale the authored one."""
+    return float(bond.get('effective_' + parameter, bond.get(parameter, 0.0)))
+
+
+def physical_bonds(spec: Dict[str, Any]) -> List[tuple[list, list]]:
+    """List each bond once, as its forward and its reverse records.
+
+    An undirected bond has no reverse record. A directed bond needs one, and the
+    two describe the same neighbor pair. Parallel bonds and periodic images stay
+    separate. If parallel directed terms do not match one to one, only their sum
+    is defined and they form a single bond.
+    """
+    bloch = normalize_model_representation(spec.get('representation')) == 'bloch'
+    bonds: List[tuple[list, list]] = []
+    directed: dict[tuple, tuple[list, list]] = {}
+    for bond in spec.get('bonds') or []:
         if add_reverse_hopping(bond):
+            bonds.append(([bond], []))
+            continue
+        source, target = bond.get('source'), bond.get('target')
+        offset = tuple(bond.get('cell_offset') or ()) if bloch else ()
+        reverse = (target, source, tuple(-item for item in offset))
+        if reverse in directed:
+            directed[reverse][1].append(bond)
+        else:
+            directed.setdefault((source, target, offset), ([], []))[0].append(bond)
+    for pair in directed.values():
+        forward, backward = (sorted(records, key=lambda bond: bond_value(bond, 't')) for records in pair)
+        if len(forward) == len(backward) and all(
+                math.isclose(bond_value(a, 't'), bond_value(b, 't'), abs_tol=1e-12, rel_tol=0.0)
+                for a, b in zip(forward, backward)):
+            bonds.extend(([a], [b]) for a, b in zip(forward, backward))
+        else:
+            bonds.append(pair)
+    return bonds
+
+
+def physical_bond_values(spec: Dict[str, Any], parameter: str) -> List[float]:
+    """Return one value per physical bond. V couples the pair, so its records add up."""
+    return [
+        sum(bond_value(bond, parameter) for bond in (forward + backward if parameter == 'V' else forward))
+        for forward, backward in physical_bonds(spec)
+    ]
+
+
+def _check_directed_bonds(spec: Dict[str, Any], solver: str, bloch: bool) -> None:
+    for forward, backward in physical_bonds(spec):
+        if add_reverse_hopping(forward[0]):
             continue
         if solver in ('kuhf', 'dmet'):
             raise ValueError(f'{solver} requires undirected bonds with add_hermitian_conjugate enabled')
-        pair = (bond['source'], bond['target'])
-        directed[pair] = directed.get(pair, 0.0) + bond.get('effective_t', bond.get('t', 0.0))
-    for (i, j), hopping in directed.items():
-        if not math.isclose(hopping, directed.get((j, i), 0.0), abs_tol=1e-12, rel_tol=0.0):
-            raise ValueError(f'Non-Hermitian hopping for sites {i} and {j}. Add the reverse term '
+        i, j = forward[0]['source'], forward[0]['target']
+        amplitudes = [sum(bond_value(bond, 't') for bond in records) for records in (forward, backward)]
+        # The Bloch solver applies the same tolerance to every sampled k-point.
+        if not math.isclose(*amplitudes, abs_tol=1e-10 if bloch else 1e-12, rel_tol=0.0):
+            offset = f' and cell offset {forward[0].get("cell_offset")}' if bloch else ''
+            raise ValueError(f'Non-Hermitian hopping for sites {i} and {j}{offset}. Add the reverse term '
                              'or enable add_hermitian_conjugate.')
+        # V couples the pair as a whole, so each direction would add it again.
+        if not bloch and all(any(bond_value(bond, 'V') for bond in records) for records in (forward, backward)):
+            raise ValueError(f'V is set on both directions between sites {i} and {j} and would count twice. '
+                             'Set it on one direction or use one undirected bond.')
 
 
 # method.restricted selects the HF state behind these solvers' reference and correlation energies.
@@ -718,9 +766,9 @@ def validate_model_hamiltonian_spec(
             elif source == target and not any(cell_offset):
                 errors.append('bond[{0}] cannot be an on-site zero-cell-offset bond; use site epsilon instead'.format(index))
 
-    if not errors and representation == 'finite_cluster':
+    if not errors:
         try:
-            _check_directed_hopping(bonds, solver_name)
+            _check_directed_bonds(spec, solver_name, representation == 'bloch')
         except ValueError as exc:
             errors.append(str(exc))
     return list(dict.fromkeys(errors))

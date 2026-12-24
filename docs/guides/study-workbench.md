@@ -126,6 +126,8 @@ use either `site` or `sites`. Coordinate selectors use lowercase `x` and `y`.
 By default, each bond contributes hopping in both directions. With
 `add_hermitian_conjugate=false`, supply both hopping directions explicitly.
 Their sums must form a Hermitian matrix. The flag applies only to hopping.
+Set `V` on one of the two directions. CAFES rejects a nonzero `V` on both
+because the interaction would count twice.
 KUHF and DMET require the default undirected form.
 
 ## Moving a Study

@@ -5,7 +5,15 @@ from typing import Any, Dict, Iterable, List, Tuple
 
 from ...registry import default_registry
 from ...input_validation import boolean, finite_float, integer, integer_list, reject_unknown_fields
-from .spec import assign_bond_ids, model_spec_graph_view, normalize_model_representation, type_model_fields
+from .spec import (
+    ANNOTATION_FIELDS,
+    assign_bond_ids,
+    bond_value,
+    model_spec_graph_view,
+    normalize_model_representation,
+    physical_bonds,
+    type_model_fields,
+)
 
 
 MODEL_OPERATION_NAMES = frozenset(
@@ -15,6 +23,21 @@ MODEL_OPERATION_NAMES = frozenset(
         backend_allowed=True,
     )
 )
+
+
+_SITE_TARGETS = ('site', 'sites', 'selector')
+_BOND_TARGETS = ('bond', 'bonds', 'selector', 'source', 'target')
+_CHANGE = ('parameter', 'value', 'shift', 'factor')
+OPERATION_FIELDS = {
+    'set_global_parameter': ('parameter', 'value'),
+    **{f'{mode}_site_parameter': (*_SITE_TARGETS, *_CHANGE) for mode in ('set', 'shift', 'scale')},
+    **{f'{mode}_bond_parameter': (*_BOND_TARGETS, *_CHANGE) for mode in ('set', 'shift', 'scale')},
+    'add_site_defect': (*_SITE_TARGETS, *_CHANGE, 'epsilon_shift', 'U_shift'),
+    'add_bond_defect': (*_BOND_TARGETS, *_CHANGE, 't_shift', 'V_shift'),
+    'change_nelec': ('nelec', 'total_electrons', 'total_electron', 'total', 'value'),
+    'change_boundary': ('boundary', 'value'),
+    'change_solver': ('solver', 'value'),
+}
 
 
 def _parameters_for_scope(scope: str) -> set:
@@ -117,9 +140,22 @@ def set_model_parameter(model_spec: Dict[str, Any], parameter: str, value: Any) 
         value = value if isinstance(value, int) else number
         for site in model_spec.get('sites', []) if parameter in SITE_PARAMETERS else ():
             site[parameter] = value
-        for bond in model_spec.get('bonds', []) if parameter in BOND_PARAMETERS else ():
-            bond[parameter] = bond['effective_' + parameter] = value
+        if parameter == 'V':
+            for bond in physical_bonds(model_spec):
+                _set_pair_interaction(bond, value)
+        elif parameter in BOND_PARAMETERS:
+            for bond in model_spec.get('bonds', []):
+                bond[parameter] = bond['effective_' + parameter] = value
         model_spec.setdefault('globals', {})[parameter] = value
+
+
+def _set_pair_interaction(bond: Tuple[list, list], value: float) -> None:
+    """Keep V on one record, because V on both directions would count twice."""
+    records = [*bond[0], *bond[1]]
+    carrier = next((item for item in records if bond_value(item, 'V')), records[0])
+    for record in records:
+        if record is carrier or bond_value(record, 'V'):
+            record['V'] = record['effective_V'] = value if record is carrier else 0.0
 
 
 def _as_list(value: Any) -> List[Any]:
@@ -346,17 +382,20 @@ def _set_bond_parameter(model_spec: Dict[str, Any], operation: Dict[str, Any], m
     for bond_id in dict.fromkeys(bond_ids):
         if bond_id not in lookup:
             raise ValueError('Unknown bond id: {0}'.format(bond_id))
-        bond = lookup[bond_id]
-        current = finite_float(bond.get('effective_' + parameter, bond.get(parameter, 0.0)), parameter)
-        lookup[bond_id][parameter] = {
-            'set': value,
-            'shift': current + value,
-            'scale': current * value,
-        }[mode]
-        if parameter == 't':
-            lookup[bond_id]['effective_t'] = lookup[bond_id][parameter]
-        elif parameter == 'V':
-            lookup[bond_id]['effective_V'] = lookup[bond_id][parameter]
+
+    def updated(current: float) -> float:
+        return {'set': value, 'shift': current + value, 'scale': current * value}[mode]
+
+    if parameter == 'V':
+        # Selecting both directions of a pair still selects one interaction.
+        for bond in physical_bonds(model_spec):
+            records = [*bond[0], *bond[1]]
+            if any(record['id'] in bond_ids for record in records):
+                _set_pair_interaction(bond, updated(sum(bond_value(record, 'V') for record in records)))
+        return
+    for bond_id in dict.fromkeys(bond_ids):
+        record = lookup[bond_id]
+        record[parameter] = record['effective_' + parameter] = updated(bond_value(record, parameter))
 
 
 def apply_model_operation(model_spec: Dict[str, Any], operation: Dict[str, Any]) -> Dict[str, Any]:
@@ -365,6 +404,10 @@ def apply_model_operation(model_spec: Dict[str, Any], operation: Dict[str, Any])
     op_name = str(operation.get('op') or operation.get('operation') or '').strip()
     if op_name not in MODEL_OPERATION_NAMES:
         raise ValueError('Unsupported model operation: {0}'.format(op_name or operation))
+    # A misspelled field would otherwise select a default parameter or value.
+    reject_unknown_fields(
+        operation, {'op', 'operation', *ANNOTATION_FIELDS, *OPERATION_FIELDS[op_name]}, op_name,
+    )
     if op_name == 'set_global_parameter':
         if 'value' not in operation:
             raise ValueError('set_global_parameter requires value')

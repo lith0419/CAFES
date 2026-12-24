@@ -23,6 +23,7 @@ from .spec import (
     normalize_model_spec,
     normalize_solver_name,
     parse_model_spec_from_python_input as parse_model_spec_from_python_input,
+    physical_bond_values,
     validate_model_hamiltonian_spec,
 )
 from .observables import (
@@ -775,12 +776,7 @@ def run_model_hamiltonian_solver(
         result['correlation_energy'] = solver_results['correlation_energy']
     if solver_results.get('energy_per_site') is not None:
         result['energy_per_site'] = solver_results['energy_per_site']
-    hopping_scales = [
-        abs(float(bond.get('effective_t', bond.get('t', 0.0))))
-        for bond in normalized_spec.get('bonds', [])
-        if isinstance(bond, dict)
-        and abs(float(bond.get('effective_t', bond.get('t', 0.0)))) > 1.0e-12
-    ]
+    hopping_scales = [abs(value) for value in physical_bond_values(normalized_spec, 't') if abs(value) > 1.0e-12]
     if hopping_scales:
         mean_abs_t = float(sum(hopping_scales) / len(hopping_scales))
         result['model_energy_scale'] = {

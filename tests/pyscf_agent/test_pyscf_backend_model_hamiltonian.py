@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
 import json
 import tempfile
@@ -187,6 +188,39 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
             build_model_hamiltonian_matrices(spec)
         spec['bonds'].append(dict(bond, id=1, source=1, target=0))
         self.assertEqual(build_model_hamiltonian_matrices(spec)[0].tolist(), expected.tolist())
+        spec['bonds'][0]['V'] = 1.0
+        self.assertEqual(validate_model_hamiltonian_spec(spec), [])
+        spec['bonds'][1]['V'] = 1.0
+        self.assertIn('count twice', ' '.join(validate_model_hamiltonian_spec(spec)))
+
+    def test_directed_and_undirected_bonds_give_the_same_edits_and_diagnostics(self):
+        outputs = ['energy', 'spin_correlation', 'strong_correlation_diagnostics']
+        undirected = hubbard_chain_spec(4, 2, 2)
+        undirected['bonds'][0].update(t=-2, effective_t=-2)
+        directed = copy.deepcopy(undirected)
+        forward = directed['bonds'][0]
+        forward['add_hermitian_conjugate'] = False
+        directed['bonds'].append(dict(forward, id=3, source=1, target=0))
+        for operation in (
+            {'op': 'set_global_parameter', 'parameter': 'V', 'value': 0.5},
+            {'op': 'shift_bond_parameter', 'bond': [1, 0], 'parameter': 'V', 'shift': 0.5},
+            {'op': 'scale_bond_parameter', 'selector': {'kind': 'all_bonds'}, 'parameter': 't', 'factor': 1.5},
+        ):
+            with self.subTest(op=operation['op']):
+                expected, actual = (
+                    run_model_hamiltonian_solver(
+                        apply_model_operations(spec, [operation]), solver_name='fci', outputs=outputs,
+                    ) for spec in (undirected, directed)
+                )
+                self.assertAlmostEqual(actual['energy'], expected['energy'])
+                self.assertAlmostEqual(actual['energy_over_abs_t'], expected['energy_over_abs_t'])
+                for key in ('mean_abs_t', 'mean_abs_v', 'u_over_t'):
+                    self.assertAlmostEqual(
+                        actual['strong_correlation_diagnostics']['parameter_summary'][key],
+                        expected['strong_correlation_diagnostics']['parameter_summary'][key],
+                    )
+        with self.assertRaisesRegex(ValueError, 'paramter'):
+            apply_model_operations(undirected, [{'op': 'set_site_parameter', 'site': 1, 'paramter': 'U', 'value': 8}])
 
     def test_malformed_bonds_and_ragged_lattice_vectors_are_validation_errors(self):
         malformed = dict(hubbard_dimer_spec(), bonds=2)
@@ -341,6 +375,14 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
 
         self.assertTrue(any('require the tight_binding solver' in message for message in errors))
         self.assertTrue(any('cell_offset[0] must be an integer' in message for message in errors))
+        # A two-point mesh samples only k-points where a one-way hop looks Hermitian.
+        spec = bloch_chain_spec()
+        spec['reciprocal_space']['kmesh'] = [2]
+        hop = spec['bonds'][0]
+        hop['add_hermitian_conjugate'] = False
+        self.assertIn('Non-Hermitian', ' '.join(validate_model_hamiltonian_spec(spec)))
+        spec['bonds'].append(dict(hop, id=1, cell_offset=[-1]))
+        self.assertEqual(validate_model_hamiltonian_spec(spec), [])
 
     def test_bloch_validation_rejects_oversized_reciprocal_requests(self):
         oversized_mesh = bloch_chain_spec()
