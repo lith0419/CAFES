@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 from functools import lru_cache
 
-from .cas_solver import CAS_METHODS, adopt_solver, changes_solver, normalize_cas_solver, request_method_name
+from .cas_solver import CAS_METHODS, adopt_solver, normalize_cas_solver, request_method_name
 from .input_validation import boolean
 from .registry.platform import default_registry, periodic_solver_capability, task_input_alias_map
 
@@ -184,7 +184,6 @@ def merge_task_inputs(*layers, check_conflicts=False, task_type=None, dropped=No
                 normalize_cas_solver(patch)
             elif request_method_name(result) not in CAS_METHODS:
                 normalize_cas_solver(result)
-        switched = changes_solver(result, patch, domain)
         adopt_solver(result, patch, domain, dropped)
         for key, value in patch.items():
             prior = result.get(key)
@@ -197,7 +196,7 @@ def merge_task_inputs(*layers, check_conflicts=False, task_type=None, dropped=No
                     if value.keys() == {'approved'}:
                         value = {**prior, **value}
                 elif key == 'solver' and (
-                        molecular and method in (*CAS_METHODS, 'fci') or switched and domain == 'model_hamiltonian'):
+                        molecular and method in (*CAS_METHODS, 'fci') or domain == 'model_hamiltonian'):
                     if 'options' in value:
                         value['options'] = {**prior.get('options', {}), **value['options']}
                     value = {**prior, **value}

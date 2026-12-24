@@ -11,7 +11,7 @@ from .capabilities import (
     molecular_request_contract_issues,
 )
 from .planner import MissingModelSolver, build_study_plan, load_study_model, study_model_solvers
-from .schema import StudyPlan, StudySpec, check_design_fields, observables_shape_issue
+from .schema import StudyPlan, StudySpec, case_design_mode, check_design_fields, observables_shape_issue
 from .transformations import validate_model_parameter_updates
 from .costing import estimate_case_cost
 from .normalization import (
@@ -75,9 +75,11 @@ def _validate_case_design(case_design: Dict[str, Any], *, system_type: str, regi
     issues: List[ValidationIssue] = []
     if not isinstance(case_design, dict):
         return [_issue('error', 'invalid_case_design', 'case_design must be an object', 'case_design')]
-    mode = str(case_design.get('mode') or 'grid').strip().lower()
-    if mode not in ('grid', 'cases'):
-        issues.append(_issue('error', 'unsupported_case_design_mode', 'case_design.mode must be "grid" or "cases"', 'case_design.mode'))
+    mode = ''
+    try:
+        mode = case_design_mode(case_design)
+    except ValueError as exc:
+        issues.append(_issue('error', 'unsupported_case_design_mode', str(exc), 'case_design.mode'))
     template = case_design.get('template', {})
     if template is None:
         template = {}

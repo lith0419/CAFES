@@ -42,7 +42,7 @@ from .normalization import (
     solver_contract,
     supported_study_modes,
 )
-from .schema import StudyCase, StudyPlan, StudySpec, observables_shape_issue
+from .schema import StudyCase, StudyPlan, StudySpec, case_design_mode, observables_shape_issue
 from .transformations import (
     apply_model_operations, resolve_templates,
     validate_model_parameter_updates,
@@ -261,7 +261,7 @@ def _check_override_selectors(case_design: Dict[str, Any], cases: List[StudyCase
 
 def _check_grid_bindings(case_design: Dict[str, Any], used_variables: set[str], hint: str) -> None:
     """A grid coordinate that changes no input would label identical calculations differently."""
-    if not case_design or _case_design_mode(case_design) != 'grid':
+    if not case_design or case_design_mode(case_design) != 'grid':
         return
     unbound = set(_case_design_variables(case_design)) - used_variables
     if unbound:
@@ -274,13 +274,6 @@ def _matching_case_design_overrides(case_design: Dict[str, Any], variables: Dict
         for override in _case_design_overrides(case_design)
         if _case_design_selector_matches(override['selector'], variables)
     ]
-
-
-def _case_design_mode(case_design: Dict[str, Any]) -> str:
-    mode = str(case_design.get('mode') or 'grid').strip().lower()
-    if mode not in ('grid', 'cases'):
-        raise ValueError('Unsupported case_design mode: {0}'.format(mode))
-    return mode
 
 
 def _explicit_case_items(case_design: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -296,7 +289,7 @@ def _explicit_case_items(case_design: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _case_design_case_items(case_design: Dict[str, Any]) -> Iterable[Dict[str, Any]]:
-    mode = _case_design_mode(case_design)
+    mode = case_design_mode(case_design)
     if mode == 'grid':
         for variables in _cartesian_product(_case_design_variables(case_design)):
             yield {'variables': variables}
@@ -680,7 +673,7 @@ def _model_cases(
     base_model_spec = normalize_model_spec(source) if reciprocal_template is None else source
     default_solver = registry.canonical_model_solver(selected.name) or selected.name
     prepared = []
-    is_grid = bool(spec.case_design) and _case_design_mode(spec.case_design) == 'grid'
+    is_grid = bool(spec.case_design) and case_design_mode(spec.case_design) == 'grid'
     grid_bindings = set(SIZE_AXES)
     if spec.case_design:
         case_items = _case_design_case_items(spec.case_design)
@@ -866,7 +859,7 @@ def build_study_plan(spec: Any, registry: StudyCapabilityView = None) -> StudyPl
         raise ValueError('Study plan contains no cases')
     if study_spec.case_design and not size_policy:
         _check_override_selectors(study_spec.case_design, cases)
-        if _case_design_mode(study_spec.case_design) == 'grid':
+        if case_design_mode(study_spec.case_design) == 'grid':
             _check_grid_effects(study_spec.case_design, cases)
     resource_policy = normalize_resource_policy(study_spec.resource_policy)
     platform_registry = default_platform_capability_registry()

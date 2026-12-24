@@ -222,6 +222,24 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'paramter'):
             apply_model_operations(undirected, [{'op': 'set_site_parameter', 'site': 1, 'paramter': 'U', 'value': 8}])
 
+    def test_model_file_keeps_its_solver_options(self):
+        spec = dict(hubbard_dimer_spec(), solver={'name': 'fci', 'options': {'nroots': 3}})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'model.json'
+            path.write_text(json.dumps(spec))
+            for source in ({'model_hamiltonian_input_file': str(path)}, {'model_hamiltonian': {'spec': spec}}):
+                for solver, expected in (
+                    ({}, {'name': 'fci', 'options': {'nroots': 3}}),
+                    ({'solver': 'fci'}, {'name': 'fci', 'options': {'nroots': 3}}),
+                    ({'solver': 'ccsd'}, {'name': 'ccsd', 'options': {}}),
+                ):
+                    with self.subTest(source=list(source), solver=solver):
+                        checked = CalculationApplicationService().validate_task_spec(
+                            {'task_type': 'model_hamiltonian', 'outputs': ['energy'], **source, **solver},
+                        )
+                        self.assertEqual(checked['errors'], [])
+                        self.assertEqual(checked['task_spec']['solver'], expected)
+
     def test_malformed_bonds_and_ragged_lattice_vectors_are_validation_errors(self):
         malformed = dict(hubbard_dimer_spec(), bonds=2)
         self.assertTrue(validate_model_hamiltonian_spec(normalize_model_spec(malformed)))

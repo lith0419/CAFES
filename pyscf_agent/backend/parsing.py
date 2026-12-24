@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import asdict
 from typing import Any, Dict, List
 
 from ..input_validation import reject_unknown_fields
@@ -14,7 +15,9 @@ from ..contracts import (
     SUPPORTED_METHODS,
     SUPPORTED_MODEL_SOLVERS,
     SUPPORTED_TASK_TYPES,
+    SolverSpec,
     TaskSpec,
+    resolve_model_solver,
     task_spec_from_dict,
     task_spec_to_dict,
 )
@@ -142,14 +145,15 @@ def spec_builder(state: Dict[str, Any]) -> Dict[str, Any]:
             task_spec.model_hamiltonian.spec = normalize_model_spec(
                 load_model_spec_from_file(task_spec.model_hamiltonian.input_file)
             )
+            # A file takes precedence over stale inline metadata. An options-only
+            # solver does not override the name in the selected file.
+            task_spec.solver = SolverSpec(**resolve_model_solver(
+                task_spec.model_hamiltonian.spec.get('solver'), asdict(task_spec.solver),
+            ))
         except Exception as exc:
             task_spec.model_hamiltonian.spec = {
                 '_load_error': str(exc),
             }
-        # A file takes precedence over stale inline metadata. An options-only
-        # solver does not override the name in the selected file.
-        if not task_spec.solver.name:
-            task_spec.solver.name = normalize_solver_name(task_spec.model_hamiltonian.spec.get('solver'))
     if (
         task_spec.task_type == 'model_hamiltonian'
         and isinstance(task_spec.model_hamiltonian.spec, dict)

@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 
 import pyscf_agent.cli as pyscf_agent_cli
@@ -312,6 +313,40 @@ class CalculationApplicationServiceTests(unittest.TestCase):
             'before': 0.0,
             'after': -0.75,
         }])
+
+    def test_model_solver_edit_drops_options_of_the_old_solver(self):
+        builder = SimpleNamespace(build_model_hamiltonian_operations=lambda *_a, **_k: {
+            'operations': [{'op': 'change_solver', 'solver': 'fci'}], 'summary': '', 'clarification_questions': [],
+        })
+        spec = {'model': 'hubbard', 'nelec': [1, 1], 'sites': [{'id': 0, 'U': 4.0}, {'id': 1, 'U': 4.0}],
+                'bonds': [{'source': 0, 'target': 1, 't': -1.0}]}
+        service = CalculationApplicationService(
+            llm_request_builder=builder, model_spec_loader=lambda _path: spec,
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            prepared = service.prepare_model_hamiltonian_edit({
+                'task_type': 'model_hamiltonian', 'model_hamiltonian_input_file': 'model.json',
+                'solver': {'name': 'block2_dmrg', 'options': {'bond_dimensions': [16], 'nroots': 2}},
+            }, 'use fci', work_dir=folder)
+        self.assertEqual(prepared['structured_request']['solver'], {'name': 'fci', 'options': {'nroots': 2}})
+        self.assertIn('bond_dimensions', [item['parameter'] for item in prepared['changes']])
+
+    def test_active_space_probe_reads_flat_and_nested_inputs_alike(self):
+        service = CalculationApplicationService()
+        molecule = {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g'}
+        for request in (
+            {**molecule, 'method': 'casci', 'active_space_solver': 'block2', 'outputs': ['energy', 'dipole'],
+             'active_space_approved': False, 'restricted': True},
+            {'system': molecule, 'method': {'name': 'casci', 'restricted': True}, 'solver': {'name': 'block2_dmrg'},
+             'analysis': {'outputs': ['energy', 'dipole']}},
+        ):
+            with self.subTest(fields=sorted(request)):
+                prepared = service.prepare_active_space_probe(request)
+                contract = prepared['probe_contract']
+                self.assertEqual((contract['target_method'], contract['target_solver']), ('casci', 'block2_dmrg'))
+                checked = service.validate_task_spec(prepared['probe_request'])
+                self.assertEqual(checked['errors'], [])
+                self.assertIn('dipole', checked['task_spec']['analysis']['outputs'])
 
     def test_generic_site_defect_parameter_value_is_executed(self):
         edited = apply_model_operations(

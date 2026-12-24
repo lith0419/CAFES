@@ -43,6 +43,17 @@ def study_options(spec: Any, options: Optional[Dict[str, Any]] = None) -> Dict[s
     return copy.deepcopy({**(embedded or {}), **(options or {})})
 
 
+def case_design_mode(design: Dict[str, Any]) -> str:
+    """Read how a design lists its cases. An explicit case list needs no mode."""
+    cases = bool(design.get('cases'))
+    mode = str(design.get('mode') or ('cases' if cases and not design.get('variables') else 'grid')).strip().lower()
+    if mode not in ('grid', 'cases'):
+        raise ValueError('case_design.mode must be "grid" or "cases"')
+    if mode == 'grid' and cases:
+        raise ValueError('case_design.cases is not used by a grid. Set case_design.mode to "cases" or remove the list.')
+    return mode
+
+
 def check_design_fields(design: Any, sweep: Any) -> None:
     """Reject misspelled design keys before expansion can silently yield a base case."""
     if not isinstance(sweep, dict):

@@ -157,7 +157,8 @@ def validate_source(spec, policy):
             raise ValueError('Neighbor/opposite grid retries require an AFM or CDW original seed')
     design = spec.case_design
     if design:
-        if design.get('mode', 'grid') != 'grid' or design.get('overrides'):
+        from computational_study_agent.schema import case_design_mode
+        if case_design_mode(design) != 'grid' or design.get('overrides'):
             raise ValueError('Grid refinement requires a grid template without case-specific overrides')
         variables = design.get('variables') or {}
         # Axis variables may change Hamiltonian coefficients, never topology,

@@ -41,7 +41,7 @@ def model_solver_input(task: dict, fallback: Any = None) -> Any:
     value = task.get('solver')
     if solver_contract(value)[0]:
         return value
-    method = solver_contract(task.get('method'))[0]
+    method = request_method_name(canonical_task_input({'method': task.get('method')}, task_type='model_hamiltonian'))
     if method and method != 'hf':
         fallback = method
     if isinstance(value, dict):

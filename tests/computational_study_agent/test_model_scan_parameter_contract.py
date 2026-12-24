@@ -59,6 +59,20 @@ class ModelScanParameterContractTests(unittest.TestCase):
         embedded['options'] = {'nroot': 2}
         self.assertIn('invalid_model_solver_options', {issue.code for issue in validate_study_workflow(spec)})
 
+    def test_case_options_keep_the_template_solver(self):
+        model = {'model': 'hubbard', 'solver': 'fci', 'nelec': [1, 1], 'sites': [{'id': 0, 'U': 4}, {'id': 1, 'U': 4}],
+                 'bonds': [{'source': 0, 'target': 1, 't': -1}]}
+        operation = {'op': 'set_global_parameter', 'parameter': 'U', 'value': 2}
+        case = {'operations': [operation], 'request_updates': {'solver': {'options': {'nroots': 2}}}}
+        spec = {'system_type': 'model_hamiltonian', 'base_model_spec': model, 'base_task': {'method': 'HF'},
+                'case_design': {'template': {'request_updates': {'solver': 'block2'}}, 'cases': [case]}}
+        # An explicit case list needs no mode, and HF names the reference in any spelling.
+        self.assertEqual(build_study_plan(spec).cases[0].inputs['solver'],
+                         {'name': 'block2_dmrg', 'options': {'nroots': 2}})
+        spec['case_design']['mode'] = 'grid'
+        with self.assertRaisesRegex(ValueError, 'case_design.cases'):
+            build_study_plan(spec)
+
     def test_misplaced_parameters_are_rejected_with_and_without_refinement(self):
         for refine in (False, True):
             for location in ('template', 'cases', 'overrides'):

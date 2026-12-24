@@ -18,7 +18,7 @@ from .application import (
     get_study_application_service,
 )
 from .llm_planner import PlannerDraftError, build_study_spec_from_goal_with_evidence, save_planner_diagnostic
-from .normalization import normalize_study_mode, normalize_system_type, solver_contract
+from .normalization import model_solver_input, normalize_study_mode, normalize_system_type, solver_contract
 from .costing import CostApprovalRequired
 from .execution_receipts import StudyExecutionInterrupted, StudyExecutionBusy
 from .gates.review_actions import StudyReviewActionError
@@ -184,7 +184,7 @@ def _model_solver_from_spec(payload: Dict[str, Any]) -> Optional[str]:
         return None
     base_task = payload.get('base_task')
     if isinstance(base_task, dict):
-        solver, _options = solver_contract(base_task.get('solver'))
+        solver, _options = solver_contract(model_solver_input(base_task))
         if solver:
             return solver.lower()
     base_model_spec = payload.get('base_model_spec')
@@ -201,7 +201,7 @@ def _model_solver_from_spec(payload: Dict[str, Any]) -> Optional[str]:
         if isinstance(template, dict):
             request_updates = template.get('request_updates')
             if isinstance(request_updates, dict):
-                solver, _options = solver_contract(request_updates.get('solver'))
+                solver, _options = solver_contract(model_solver_input(request_updates))
                 if solver:
                     return solver.lower()
         cases = case_design.get('cases')
@@ -211,7 +211,7 @@ def _model_solver_from_spec(payload: Dict[str, Any]) -> Optional[str]:
                     continue
                 request_updates = item.get('request_updates')
                 if isinstance(request_updates, dict):
-                    solver, _options = solver_contract(request_updates.get('solver'))
+                    solver, _options = solver_contract(model_solver_input(request_updates))
                     if solver:
                         return solver.lower()
                 variables = item.get('variables')

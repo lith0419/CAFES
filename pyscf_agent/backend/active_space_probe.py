@@ -3,7 +3,10 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict, Mapping, Optional
 
+from ..cas_solver import active_space_solver_contract_from_request, request_method_name
 from ..registry import default_registry
+from ..registry.platform import task_input_alias_map
+from ..task_input import canonical_task_input, project_task_input
 
 
 ACTIVE_SPACE_PROBE_SCHEMA = 'pyscf-agent.active-space-probe.v1'
@@ -49,13 +52,6 @@ def active_space_probe_strategy(strategy: Any = 'auto') -> Dict[str, Any]:
 
 
 def _merge_probe_outputs(request: Dict[str, Any]) -> None:
-    outputs = list(request.get('outputs') or [])
-    for item in DEFAULT_MOLECULAR_PROBE_OUTPUTS:
-        if item not in outputs:
-            outputs.append(item)
-    if outputs:
-        request['outputs'] = outputs
-
     analysis = copy.deepcopy(request.get('analysis')) if isinstance(request.get('analysis'), Mapping) else {}
     analysis_outputs = list(analysis.get('outputs') or [])
     for item in DEFAULT_MOLECULAR_PROBE_OUTPUTS:
@@ -133,9 +129,9 @@ def build_molecular_active_space_probe_request(
 
     if not isinstance(request, Mapping):
         raise TypeError('Molecular active-space probe request must be a mapping.')
-    probe_request = copy.deepcopy(dict(request))
-    task_type = str(probe_request.get('task_type') or 'molecular').strip().lower()
-    if task_type != 'molecular':
+    # Read every accepted spelling here. The result keeps the caller's layout.
+    probe_request = canonical_task_input(dict(request), check_conflicts=True)
+    if str(probe_request.get('task_type') or 'molecular').strip().lower() != 'molecular':
         raise ValueError('Active-space probes currently require a molecular task.')
 
     strategy_contract = active_space_probe_strategy(strategy)
@@ -156,33 +152,16 @@ def build_molecular_active_space_probe_request(
     requested_target_method = str(
         target_method
         or original_active_space.get('target_method')
-        or probe_request.get('method')
+        or request_method_name(probe_request)
         or 'casscf'
     ).strip().lower()
     if requested_target_method not in ('casci', 'casscf'):
         requested_target_method = 'casscf'
 
-    solver_payload = probe_request.get('solver')
-    solver_name = ''
-    solver_options: Dict[str, Any] = {}
-    if isinstance(solver_payload, Mapping):
-        solver_name = str(solver_payload.get('name') or '').strip().lower()
-        if isinstance(solver_payload.get('options'), Mapping):
-            solver_options = copy.deepcopy(dict(solver_payload['options']))
-    elif isinstance(solver_payload, str):
-        solver_name = solver_payload.strip().lower()
-    requested_target_solver = str(
-        target_solver
-        or original_active_space.get('target_solver')
-        or solver_name
-        or 'fci'
-    ).strip().lower().replace('-', '_')
+    solver_name, solver_options = active_space_solver_contract_from_request(probe_request, adaptive=True)
+    requested_target_solver = str(target_solver or solver_name or 'fci').strip().lower().replace('-', '_')
     requested_target_solver_options = copy.deepcopy(
-        dict(target_solver_options)
-        if isinstance(target_solver_options, Mapping)
-        else original_active_space.get('target_solver_options')
-        if isinstance(original_active_space.get('target_solver_options'), Mapping)
-        else solver_options
+        dict(target_solver_options) if isinstance(target_solver_options, Mapping) else solver_options
     )
 
     requested_selection = str(
@@ -224,10 +203,7 @@ def build_molecular_active_space_probe_request(
     }
     probe_request.update({
         'task_type': 'molecular',
-        'method': method,
-        'xc': None,
-        'restricted': False,
-        'active_space': active_space,
+        'method': {'name': method, 'xc': None, 'restricted': False},
         'post_cas': {
             'sc_nevpt2': {'enabled': False, 'root': 0, 'density_fit': True},
         },
@@ -241,6 +217,14 @@ def build_molecular_active_space_probe_request(
         probe_request.get('workflow'),
         contract,
     )
+    layout = {
+        key: value for key, value in request.items()
+        if not str(task_input_alias_map().get(key, '')).startswith('active_space.')
+    }
+    probe_request = project_task_input(
+        probe_request, layout, {'method': method, 'xc': None, 'restricted': False},
+    )
+    probe_request['active_space'] = active_space
     return {
         'request': probe_request,
         'contract': contract,

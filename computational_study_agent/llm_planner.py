@@ -414,13 +414,16 @@ def _unsupported_planner_choice(draft: Any, seed: Optional[Dict[str, Any]]) -> O
                                'template', 'cases', 'overrides', 'request_updates', 'variables', 'operations'):
                     yield from choices(value)
 
+    model = normalize_system_type(system) == 'model_hamiltonian'
     for field, name in choices(draft):
         if not isinstance(name, str) or not name.strip() or '$' in name:
             continue  # Missing names and template expressions can be repaired.
+        if model and field == 'method' and registry.supports_model_solver(name):
+            continue  # A model method other than HF is shorthand for its solver.
         if field in ('method', 'target_method'):
             if not registry.supports_molecular_method(name):
                 return ValidationIssue('error', 'unsupported_molecular_method', registry.unsupported_method_message(name))
-        elif field == 'solver' and (not system or normalize_system_type(system) == 'model_hamiltonian'):
+        elif field == 'solver' and (not system or model):
             if not registry.supports_model_solver(name):
                 return ValidationIssue('error', 'unsupported_model_solver', registry.unsupported_solver_message(name))
         elif not registry.platform_registry.capability_is_allowed(

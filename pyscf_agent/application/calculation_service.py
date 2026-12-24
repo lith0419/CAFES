@@ -15,13 +15,16 @@ from ..backend.model_hamiltonian.solver import (
 )
 from ..backend.model_hamiltonian.spec import validate_model_hamiltonian_spec
 from ..backend.periodic.solver import periodic_structure_summary
-from ..contracts import TaskSpec, task_spec_from_dict, task_spec_to_dict
+from ..cas_solver import request_method_name
+from ..contracts import TaskSpec, resolve_model_solver, task_spec_from_dict, task_spec_to_dict
 from ..backend.active_space_probe import build_molecular_active_space_probe_request
 from ..backend.module_runtime import validate_compiled_runtime
 from ..backend.gate_runtime import validate_compiled_gates
 from ..pyscf_i18n import require_english
 from ..registry import default_registry
 from ..registry.platform import public_registry_payload
+from ..registry.solvers import switch_solver
+from ..task_input import canonical_task_input
 from ..executors import JobHandle, JobStatus, TaskExecutor
 from ..workflow_modules import compile_task_workflow
 from ..workflow_gates import compile_task_gates
@@ -548,6 +551,14 @@ class CalculationApplicationService:
             return payload
 
         original = normalize_model_spec(self._model_spec_loader(input_file))
+        # The edit starts from the solver that this task would run.
+        inputs = canonical_task_input(task_spec, task_type='model_hamiltonian')
+        method = request_method_name(inputs)
+        selected = dict(inputs.get('solver') or {})
+        if not selected.get('name') and method != 'hf':
+            selected['name'] = method
+        solver = resolve_model_solver(original.get('solver'), selected)
+        original['solver'] = solver['name']
         proposal = builder.build_model_hamiltonian_operations(
             request,
             original,
@@ -580,19 +591,20 @@ class CalculationApplicationService:
             raise ValueError('The requested operations did not change the model Hamiltonian')
 
         next_task_spec = copy.deepcopy(task_spec)
-        solver_payload = next_task_spec.get('solver')
-        solver_name = solver_payload.get('name') if isinstance(solver_payload, dict) else solver_payload
-        solver_options = (
-            copy.deepcopy(solver_payload.get('options') or {})
-            if isinstance(solver_payload, dict)
-            else {}
+        solver_name = edited['solver']
+        solver, dropped = switch_solver(solver, solver_name, domain='model_hamiltonian')
+        solver_options = solver.get('options', {})
+        next_task_spec['solver'] = solver
+        if method and method != 'hf':
+            # A method other than the HF reference is shorthand for the solver.
+            if isinstance(next_task_spec['method'], dict):
+                next_task_spec['method']['name'] = solver_name
+            else:
+                next_task_spec['method'] = solver_name
+        changes.extend(
+            {'scope': 'solver', 'id': None, 'parameter': key, 'before': value, 'after': None}
+            for key, value in dropped.items()
         )
-        if any(str(item.get('op') or item.get('operation') or '') == 'change_solver' for item in operations):
-            solver_name = edited.get('solver')
-            next_task_spec['solver'] = {
-                'name': solver_name,
-                **({'options': solver_options} if solver_options else {}),
-            }
         generated_input = generate_model_hamiltonian_input_script(
             edited,
             solver_name=solver_name,

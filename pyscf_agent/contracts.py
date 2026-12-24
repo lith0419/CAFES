@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple, TypedDict
 from .input_validation import boolean, finite_float, integer, integer_list, validate_dataclass_input
 from .model_input import default_model_solver
 from .schema_contracts import TASK_REPORT_SCHEMA, TASK_SPEC_SCHEMA, validate_public_payload
+from .registry.solvers import switch_solver
 from .registry.platform import (
     COMMON_XC_FUNCTIONALS as COMMON_XC_FUNCTIONALS,
     DEFAULT_ANALYSIS,
@@ -687,6 +688,21 @@ def task_spec_to_dict(task_spec: TaskSpec) -> Dict[str, Any]:
     return payload
 
 
+def resolve_model_solver(embedded: Any, selected: Dict[str, Any]) -> Dict[str, Any]:
+    """The task can choose the solver. The model supplies the settings it leaves open."""
+    if embedded is None or isinstance(embedded, str):
+        embedded = {'name': embedded or ''}
+    elif not isinstance(embedded, dict):
+        raise ValueError('model_hamiltonian.spec.solver must be a solver name or object')
+    else:
+        validate_dataclass_input(embedded, SolverSpec, 'model_hamiltonian.spec.solver')
+        if not isinstance(embedded.get('name'), str) or not embedded['name'].strip():
+            raise ValueError('model_hamiltonian.spec.solver.name must be a nonempty string')
+    name = (selected.get('name') or embedded['name']).strip()
+    adopted, _ = switch_solver(embedded, name, domain='model_hamiltonian')
+    return {'name': name, 'options': {**adopted.get('options', {}), **(selected.get('options') or {})}}
+
+
 def task_spec_from_dict(data: Optional[Dict[str, Any]], *, strict: bool = False) -> TaskSpec:
     if data is None:
         return TaskSpec()
@@ -755,14 +771,11 @@ def task_spec_from_dict(data: Optional[Dict[str, Any]], *, strict: bool = False)
     if strict and data.get('task_type') == 'model_hamiltonian' and not model_hamiltonian_data.get('input_file'):
         spec = model_hamiltonian_data.get('spec')
         embedded = spec.get('solver') if isinstance(spec, dict) else None
-        if not solver_data.get('name') and isinstance(embedded, dict):
-            validate_dataclass_input(embedded, SolverSpec, 'model_hamiltonian.spec.solver')
-            name = embedded.get('name')
-            if not isinstance(name, str) or not name.strip():
-                raise ValueError('model_hamiltonian.spec.solver.name must be a nonempty string')
-            solver_data = {'name': name.strip(), 'options': solver_data.get('options') or embedded.get('options', {})}
-        elif not solver_data.get('name') and embedded is not None and not isinstance(embedded, str):
-            raise ValueError('model_hamiltonian.spec.solver must be a solver name or object')
+        if embedded is not None and not isinstance(embedded, str):
+            method = method_data.get('name')
+            if not solver_data.get('name') and method and method != 'hf':
+                solver_data['name'] = method
+            solver_data = resolve_model_solver(embedded, solver_data)
     orbital_processing_data = _filter_known_fields(data.get('orbital_processing'), (
         'enabled',
         'localization_method',
