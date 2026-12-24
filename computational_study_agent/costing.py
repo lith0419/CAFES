@@ -74,11 +74,17 @@ def bind_execution_resources(
     if not isinstance(metadata, dict):
         metadata = {}
     local = metadata.get('supports_queue') is False
+    # The cap that the user asked for stays in force under every executor.
+    requested = _positive_mb(policy.get(
+        'requested_memory_limit_mb' if policy.get('memory_limit_source') == 'slurm_profile' else 'memory_limit_mb'
+    ))
     if (policy.get('memory_limit_source') == 'slurm_profile'
             and (local or selected != policy.get('resource_profile'))):
         # Keep explicit user limits. Only scheduler-derived limits expire here.
-        bound.pop('memory_limit_mb', None)
-        bound.pop('memory_limit_source', None)
+        for key in ('memory_limit_mb', 'memory_limit_source', 'requested_memory_limit_mb'):
+            bound.pop(key, None)
+        if requested:
+            bound['memory_limit_mb'] = requested
         bound.pop('approval_scope', None)
         bound['approved'] = False
     if local:
@@ -91,14 +97,25 @@ def bind_execution_resources(
             if isinstance(item, dict) and str(item.get('id') or '').strip() == selected:
                 limits = item
                 break
-    try:
-        memory = int(limits.get('memory_mb')) if isinstance(limits, dict) else 0
-    except (TypeError, ValueError):
-        memory = 0
-    if memory > 0:
-        bound.update(memory_limit_mb=memory, memory_limit_source='slurm_profile',
-                     resource_profile=selected or 'auto')
+    memory = _positive_mb(limits.get('memory_mb')) if isinstance(limits, dict) else None
+    if memory:
+        bound['resource_profile'] = selected or 'auto'
+        if requested and requested <= memory:
+            bound['memory_limit_mb'] = requested
+            bound.pop('memory_limit_source', None)
+            bound.pop('requested_memory_limit_mb', None)
+        else:
+            bound.update(memory_limit_mb=memory, memory_limit_source='slurm_profile')
+            if requested:
+                bound['requested_memory_limit_mb'] = requested
     return bound, selected
+
+
+def _positive_mb(value: Any) -> Optional[int]:
+    try:
+        return max(0, int(value)) or None
+    except (TypeError, ValueError):
+        return None
 
 
 def normalize_resource_policy(payload: Any = None) -> Dict[str, Any]:
@@ -116,11 +133,9 @@ def normalize_resource_policy(payload: Any = None) -> Dict[str, Any]:
         policy[key] = max(1, value)
     for key in ('review_work_estimates', 'approved'):
         policy[key] = boolean(source.get(key, False), 'resource_policy.' + key)
-    try:
-        memory_limit_mb = int(source.get('memory_limit_mb'))
-    except (TypeError, ValueError):
-        memory_limit_mb = None
-    policy['memory_limit_mb'] = memory_limit_mb if memory_limit_mb and memory_limit_mb > 0 else None
+    policy['memory_limit_mb'] = _positive_mb(source.get('memory_limit_mb'))
+    if _positive_mb(source.get('requested_memory_limit_mb')):
+        policy['requested_memory_limit_mb'] = _positive_mb(source['requested_memory_limit_mb'])
     policy['memory_limit_source'] = str(source.get('memory_limit_source') or '').strip() or None
     policy['resource_profile'] = str(source.get('resource_profile') or '').strip() or None
     if 'approval_scope' in source:
@@ -630,10 +645,12 @@ def _gate_reasons(
             reasons.append('{0}: determinant space {1:,} reaches the review threshold'.format(case_id, determinant_count))
         if memory_mb is not None and memory_limit_mb is not None and memory_mb > memory_limit_mb:
             hard_limit_reasons.append(
-                '{0}: estimated working memory {1:.1f} MB exceeds the selected Slurm allocation of {2:,} MB'.format(
+                '{0}: estimated working memory {1:.1f} MB exceeds the {3} of {2:,} MB'.format(
                     case_id,
                     memory_mb,
                     int(memory_limit_mb),
+                    'selected Slurm allocation' if policy.get('memory_limit_source') == 'slurm_profile'
+                    else 'memory limit',
                 )
             )
         elif memory_mb is not None and memory_limit_mb is None and memory_mb >= policy['memory_review_mb']:

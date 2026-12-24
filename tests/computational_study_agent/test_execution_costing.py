@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest.mock
+from types import SimpleNamespace
 from pathlib import Path
 
 from computational_study_agent import StudyCase, StudyPlan
@@ -12,8 +13,10 @@ from computational_study_agent.gates.presentation import build_initial_plan_work
 from computational_study_agent.costing import (
     CostApprovalRequired,
     approve_plan_cost,
+    bind_execution_resources,
     ensure_plan_cost_estimate,
     estimate_plan_cost,
+    normalize_resource_policy,
     require_plan_cost_approval,
 )
 from computational_study_agent.validation import validate_study_plan
@@ -226,6 +229,18 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
         self.assertEqual(blocked['status'], 'blocked')
         self.assertFalse(allowed['approval_required'])
         self.assertTrue(allowed['can_execute'])
+
+    def test_requested_memory_cap_survives_every_executor(self):
+        def slurm(memory):
+            return SimpleNamespace(describe=lambda: {'default_resource_limits': {'memory_mb': memory}})
+
+        for requested, bound, source in ((1, 1, None), (128000, 64000, 'slurm_profile')):
+            with self.subTest(requested=requested):
+                remote, _ = bind_execution_resources({'memory_limit_mb': requested}, slurm(64000), None)
+                self.assertEqual(remote['memory_limit_mb'], bound)
+                self.assertEqual(remote.get('memory_limit_source'), source)
+                local, _ = bind_execution_resources(normalize_resource_policy(remote), None, None)
+                self.assertEqual(local['memory_limit_mb'], requested)
 
     def test_active_space_approval_does_not_invalidate_cost_approval(self):
         plan = StudyPlan(
