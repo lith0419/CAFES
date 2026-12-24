@@ -4,8 +4,9 @@ from pyscf_agent.serialization import json_default, same_json
 
 import copy
 import json
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pyscf_agent.artifacts import default_artifact_repository
 from pyscf_agent.identifiers import make_run_id
@@ -617,83 +618,221 @@ def _initial_scan_issues_from_decisions(decisions: List[Dict[str, Any]]) -> List
     return issues
 
 
-def _adaptive_pending_report(
-    *,
-    adaptive_id: str,
-    adaptive_work_dir: Path,
-    study_spec_payload: Dict[str, Any],
-    system_type: str,
-    adaptive_options: Dict[str, Any],
-    initial_scan_payload: Dict[str, Any],
-    initial_scan_report_payload: Dict[str, Any],
-    initial_scan_decisions: List[Dict[str, Any]],
-    initial_scan_artifacts: List[Dict[str, Any]],
-    refined_payload: Dict[str, Any],
-    plan_kind: str,
-    refined_report_payload: Optional[Dict[str, Any]] = None,
-    recovery_payload: Optional[Dict[str, Any]] = None,
-    recovery_decisions: Optional[List[Dict[str, Any]]] = None,
-    lifecycle: Optional[Dict[str, Any]] = None,
-    collection_paused: bool = False,
+@dataclass(frozen=True)
+class _AdaptiveStages:
+    """Bind transport and collection scope once for the three ordinary Study plans."""
+
+    directory: Path
+    collect_only: bool
+    locale: str
+    task_executor: Optional[TaskExecutor]
+    resource_profile: Optional[str]
+
+    def execute(self, plan: StudyPlan, *, initial: bool = False) -> Dict[str, Any]:
+        runner = collect_study if self.collect_only else run_study
+        # Keep the historical nested directory used for initial checkpoints.
+        root = self.directory / 'initial-scan' if initial else self.directory
+        try:
+            result = runner(
+                plan, work_dir=str(root), locale=self.locale, task_executor=self.task_executor,
+                batch_independent=True, resource_profile=self.resource_profile,
+            )
+        except StudyPlanValidationError as exc:
+            if self.collect_only or not initial or any(item.code != 'invalid_case_model_spec' for item in exc.errors):
+                raise
+            result = _blocked_model_scan(plan, exc, root)
+        return result.to_dict()
+
+    def pause_reason(
+        self, report: Dict[str, Any], plan: StudyPlan, kind: Literal['refined', 'recovery'],
+    ) -> Optional[Literal['active_space', 'unstarted', 'cost']]:
+        if active_space_approval_items(report, kind):
+            return 'active_space'
+        if self.collect_only:
+            # Collect must never dispatch the next stage.
+            if not (self.directory / plan.study_id / 'study-state.json').is_file():
+                return 'unstarted'
+        elif not plan.cost_estimate['can_execute']:
+            return 'cost'
+        return None
+
+
+def _initial_scan_report(
+    stages: _AdaptiveStages, spec: Dict[str, Any], options: Dict[str, Any], lifecycle: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Persist a resumable checkpoint before executing a stage needing review."""
-    artifacts: List[Dict[str, Any]] = []
-    artifacts.extend(initial_scan_report_payload.get('artifacts') or [])
-    artifacts.extend(initial_scan_artifacts)
-    if refined_report_payload:
-        artifacts.extend(refined_report_payload.get('artifacts') or [])
-    active_plan = recovery_payload['recovery_plan'] if plan_kind == 'recovery' and recovery_payload else refined_payload['refined_plan']
-    source_report = refined_report_payload or initial_scan_report_payload
-    report = {
+    payload = build_adaptive_initial_scan_plan(spec, options)
+    plan = _initial_plan_for_execution(payload, stages.directory)
+    if not stages.collect_only and not plan.cost_estimate['can_execute']:
+        raise CostApprovalRequired(plan.cost_estimate)
+    initial = stages.execute(plan, initial=True)
+    decisions = analyze_initial_scan_report(initial, options)
+    artifacts = list(initial.get('artifacts') or [])
+    artifacts.extend(_adaptive_initial_scan_artifacts(stages.directory, payload, initial))
+    return {
         'schema': _ADAPTIVE_STUDY_REPORT_SCHEMA,
-        'study_id': adaptive_id,
-        'name': study_spec_payload.get('name') or 'adaptive-study',
-        'objective': study_spec_payload.get('objective') or 'adaptive scan',
-        'system_type': system_type,
-        'status': 'pending_review',
-        'work_dir': str(adaptive_work_dir),
-        'summary': 'Adaptive scan paused before {0} execution because the estimated resource cost requires approval.'.format(plan_kind),
-        'lifecycle': copy.deepcopy(lifecycle or {}),
+        'study_id': stages.directory.name,
+        'name': spec.get('name') or 'adaptive-study',
+        'objective': spec.get('objective') or 'adaptive scan',
+        'system_type': spec['system_type'],
+        'work_dir': str(stages.directory),
+        'lifecycle': copy.deepcopy(lifecycle),
         'adaptive': {
             'mode': 'adaptive_scan',
-            'options': adaptive_options,
-            'initial_scan_plan': initial_scan_payload['initial_scan_plan'],
-            'initial_scan_cost_estimate': initial_scan_payload.get('initial_scan_cost_estimate'),
-            'initial_scan_report': initial_scan_report_payload,
-            'initial_scan_method': initial_scan_payload.get('initial_scan_method'),
-            'initial_scan_decisions': initial_scan_decisions,
-            'refined_plan': refined_payload['refined_plan'],
-            'decision_log': refined_payload.get('decision_log') or [],
-            'study_active_space_policy': refined_payload.get('study_active_space_policy'),
-            'refined_report': refined_report_payload,
-            'recovery_plan': recovery_payload['recovery_plan'] if recovery_payload else None,
-            'recovery_decisions': recovery_decisions or [],
-            'recovery_report': None,
-            'cost_review_plan_kind': plan_kind,
-            'cost_review_estimate': copy.deepcopy(active_plan.get('cost_estimate') or {}),
+            'options': options,
+            'initial_scan_plan': payload['initial_scan_plan'],
+            'initial_scan_cost_estimate': payload.get('initial_scan_cost_estimate'),
+            'initial_scan_report': initial,
+            'initial_scan_method': payload.get('initial_scan_method'),
+            'initial_scan_decisions': decisions,
+            'refined_plan': None,
+            'decision_log': [],
+            'refined_report': None,
         },
-        'cases': source_report.get('cases') or [],
-        'comparison_table': source_report.get('comparison_table') or [],
         'artifacts': artifacts,
     }
-    if collection_paused:
-        report['summary'] = 'Existing results collected; {0} plan is ready for a separate Run action.'.format(plan_kind)
-        report['adaptive'].pop('cost_review_plan_kind', None)
-        report['adaptive'].pop('cost_review_estimate', None)
-        report['adaptive']['execution_pending_plan_kind'] = plan_kind
-    if active_space_approval_items(report, plan_kind):
-        report['summary'] = 'Adaptive scan paused before {0} execution for active-space approval.'.format(plan_kind)
-        report['adaptive'].pop('cost_review_plan_kind', None)
-        report['adaptive'].pop('cost_review_estimate', None)
-        report['adaptive']['execution_pending_plan_kind'] = plan_kind
-    report['adaptive']['workflow'] = build_report_workflow(report)
-    _append_gate_artifacts(report, adaptive_work_dir, artifacts)
-    artifacts.append(StudyStore(adaptive_work_dir).save_report(
-        report,
-        description='Adaptive scan checkpoint awaiting the next Run or required approval',
-    ))
-    report['artifacts'] = artifacts
+
+
+def _publish_adaptive_report(report: Dict[str, Any], description: str) -> Dict[str, Any]:
+    """All exit paths expose the latest available stage and the same gate artifacts."""
+    directory = Path(report['work_dir'])
+    adaptive = report['adaptive']
+    latest = adaptive['refined_report'] or adaptive['initial_scan_report']
+    report['cases'] = latest.get('cases') or []
+    report['comparison_table'] = latest.get('comparison_table') or []
+    adaptive['workflow'] = build_report_workflow(report)
+    artifacts = report['artifacts']
+    _append_gate_artifacts(report, directory, artifacts)
+    artifacts.append(StudyStore(directory).save_report(report, description=description))
     return _deepcopy_json(report)
+
+
+def _adaptive_pending_report(report: Dict[str, Any], kind: str, reason: str) -> Dict[str, Any]:
+    adaptive = report['adaptive']
+    report['status'] = 'pending_review'
+    if reason == 'cost':
+        adaptive['cost_review_plan_kind'] = kind
+        adaptive['cost_review_estimate'] = copy.deepcopy(adaptive[f'{kind}_plan']['cost_estimate'])
+        report['summary'] = f'Adaptive scan paused before {kind} execution because the estimated resource cost requires approval.'
+    else:
+        adaptive['execution_pending_plan_kind'] = kind
+        report['summary'] = (
+            f'Adaptive scan paused before {kind} execution for active-space approval.'
+            if reason == 'active_space' else f'Existing results collected; {kind} plan is ready for a separate Run action.'
+        )
+    return _publish_adaptive_report(report, 'Adaptive scan checkpoint awaiting the next Run or required approval')
+
+
+def _adaptive_decision_log(report: Dict[str, Any], description: str, **extra: Any) -> None:
+    adaptive = report['adaptive']
+    report['artifacts'].append(_write_json(
+        Path(report['work_dir']) / 'adaptive-decision-log.json',
+        {
+            'schema': _ADAPTIVE_DECISION_LOG_SCHEMA,
+            'initial_scan_decisions': adaptive['initial_scan_decisions'],
+            'refined_decisions': adaptive['decision_log'],
+            'adaptive_options': adaptive['options'],
+            **extra,
+        },
+        kind='adaptive-decision-log',
+        description=description,
+    ))
+
+
+def _blocked_initial_report(report: Dict[str, Any], issues: List[Dict[str, Any]]) -> Dict[str, Any]:
+    adaptive = report['adaptive']
+    adaptive['initial_scan_issues'] = issues
+    _adaptive_decision_log(
+        report, 'Adaptive scan stopped because the initial scan did not produce valid diagnostics',
+        initial_scan_issues=issues,
+    )
+    report['status'] = 'completed_with_issues'
+    report['summary'] = (
+        'Adaptive Study stopped after initial scan; initial_scan_cases={0}; '
+        'initial_scan_issues={1}; refined_cases=0; reason=initial_scan_not_succeeded'
+    ).format(len(adaptive['initial_scan_report'].get('comparison_table') or []), len(issues))
+    return _publish_adaptive_report(report, 'Adaptive scan report stopped after a blocked initial scan')
+
+
+def _completed_adaptive_report(report: Dict[str, Any]) -> Dict[str, Any]:
+    directory = Path(report['work_dir'])
+    adaptive = report['adaptive']
+    refined = adaptive['refined_report']
+    decisions = adaptive['initial_scan_decisions']
+    # Continuity analysis starts only on Analyze Results. Retain the legacy
+    # empty path fields without constructing restart or refinement artifacts.
+    adaptive.update(
+        path_diagnostics=deferred_scan_path_diagnostics(),
+        path_window_restart_plans=None, path_window_restart_approval=None,
+        path_window_restart_decisions=[], path_window_restart_reports={}, path_window_restart_validation=None,
+        path_refinement_plan=None, path_refinement_decisions=[], path_refinement_report=None,
+    )
+    report['artifacts'].append(_write_json(
+        directory / 'adaptive-refined-plan.json', adaptive['refined_plan'],
+        kind='adaptive-refined-plan',
+        description='Refined plan with solver choices selected from initial-scan diagnostics',
+    ))
+    _adaptive_decision_log(
+        report, 'Adaptive scan initial-scan labels and refined method choices',
+        recovery_decisions=adaptive['recovery_decisions'],
+        path_window_restart_decisions=adaptive['path_window_restart_decisions'],
+        path_window_restart_validation=adaptive['path_window_restart_validation'],
+        path_refinement_decisions=adaptive['path_refinement_decisions'],
+        study_active_space_policy=adaptive['study_active_space_policy'],
+    )
+    report['artifacts'].append(_write_json(
+        directory / 'scan-path-diagnostics.json', adaptive['path_diagnostics'],
+        kind='scan-path-diagnostics',
+        description='Deferred cross-case continuity analysis state',
+    ))
+    report['status'] = 'succeeded' if refined.get('status') == 'succeeded' else 'completed_with_issues'
+    report['summary'] = (
+        'Adaptive Study completed; initial_scan_cases={0}; initial_scan_method={1}; refined_cases={2}; '
+        'strong={3}; moderate={4}; refined_status={5}; recovery_cases={6}; path_analysis=deferred'
+    ).format(
+        len(adaptive['initial_scan_report'].get('comparison_table') or []),
+        str(adaptive.get('initial_scan_method') or 'unknown').upper(),
+        len(refined.get('comparison_table') or []),
+        sum(item.get('level') == 'strong' for item in decisions),
+        sum(item.get('level') == 'moderate' for item in decisions),
+        refined.get('status'), len(adaptive['recovery_decisions']),
+    )
+    return _publish_adaptive_report(report, 'Full adaptive scan report')
+
+
+def _run_refined_stages(
+    stages: _AdaptiveStages, spec: Dict[str, Any], report: Dict[str, Any],
+) -> Dict[str, Any]:
+    adaptive = report['adaptive']
+    options = adaptive['options']
+    refined = build_refined_plan_from_decisions(spec, adaptive['initial_scan_decisions'], options)
+    adaptive.update(
+        refined_plan=refined['refined_plan'], decision_log=refined['decision_log'],
+        study_active_space_policy=refined.get('study_active_space_policy'),
+        recovery_plan=None, recovery_decisions=[], recovery_report=None,
+    )
+    plan = StudyPlan.from_dict(adaptive['refined_plan'])
+    pause = stages.pause_reason(report, plan, 'refined')
+    if pause:
+        return _adaptive_pending_report(report, 'refined', pause)
+    adaptive['refined_report'] = stages.execute(plan)
+    report['artifacts'].extend(adaptive['refined_report'].get('artifacts') or [])
+    recovery = build_recovery_plan_for_unresolved_refined_cases(
+        plan, adaptive['refined_report'], adaptive['decision_log'], options,
+    )
+    if recovery:
+        adaptive['recovery_plan'] = recovery['recovery_plan']
+        adaptive['recovery_decisions'] = recovery['recovery_decisions']
+        plan = StudyPlan.from_dict(adaptive['recovery_plan'])
+        pause = stages.pause_reason(report, plan, 'recovery')
+        if pause:
+            return _adaptive_pending_report(report, 'recovery', pause)
+        adaptive['recovery_report'] = stages.execute(plan)
+        report['artifacts'].extend(adaptive['recovery_report'].get('artifacts') or [])
+        adaptive['refined_report'] = _merge_recovery_report(
+            adaptive['refined_report'], adaptive['recovery_report'],
+            adaptive['decision_log'], adaptive['recovery_decisions'],
+        )
+    return _completed_adaptive_report(report)
 
 
 def run_adaptive_study(
@@ -783,321 +922,12 @@ def _run_adaptive_study(
     with study_lock(adaptive_work_dir, wait_seconds=30.0 if collect_only else 0.0):
         if not collect_only and adaptive_id != resume_study_id:
             _write_adaptive_request(adaptive_work_dir, study_spec_payload, adaptive_options)
-        stage_runner = collect_study if collect_only else run_study
-        adaptive_lifecycle = begin_study_execution(
-            lifecycle,
-            entity_id=adaptive_id,
-            details={'source': 'adaptive_study_executor'},
+        stages = _AdaptiveStages(adaptive_work_dir, collect_only, locale, task_executor, resource_profile)
+        current = begin_study_execution(
+            lifecycle, entity_id=adaptive_id, details={'source': 'adaptive_study_executor'},
         )
-        initial_scan_payload = build_adaptive_initial_scan_plan(study_spec_payload, adaptive_options)
-        initial_scan_plan = _initial_plan_for_execution(initial_scan_payload, adaptive_work_dir)
-        initial_scan_cost = initial_scan_payload.get('initial_scan_cost_estimate')
-        if not collect_only and isinstance(initial_scan_cost, dict) and initial_scan_cost.get('approval_required') and not initial_scan_cost.get('approved'):
-            raise CostApprovalRequired(initial_scan_cost)
-        scan_directory = adaptive_work_dir / 'initial-scan'
-        try:
-            initial_scan_report = stage_runner(
-                initial_scan_plan,
-                work_dir=str(scan_directory),
-                locale=locale,
-                task_executor=task_executor,
-                batch_independent=True,
-                resource_profile=resource_profile,
-            )
-        except StudyPlanValidationError as exc:
-            if collect_only or any(item.code != 'invalid_case_model_spec' for item in exc.errors):
-                raise
-            initial_scan_report = _blocked_model_scan(initial_scan_plan, exc, scan_directory)
-        initial_scan_report_payload = initial_scan_report.to_dict()
-        initial_scan_decisions = analyze_initial_scan_report(initial_scan_report_payload, adaptive_options)
-        initial_scan_issues = _initial_scan_issues_from_decisions(initial_scan_decisions)
-        initial_scan_artifacts = _adaptive_initial_scan_artifacts(
-            adaptive_work_dir,
-            initial_scan_payload,
-            initial_scan_report_payload,
-        )
-
-        if initial_scan_issues:
-            artifacts: List[Dict[str, Any]] = []
-            artifacts.extend(initial_scan_report_payload.get('artifacts') or [])
-            artifacts.extend(initial_scan_artifacts)
-            artifacts.append(_write_json(
-                adaptive_work_dir / 'adaptive-decision-log.json',
-                {
-                    'schema': _ADAPTIVE_DECISION_LOG_SCHEMA,
-                    'initial_scan_decisions': initial_scan_decisions,
-                    'initial_scan_issues': initial_scan_issues,
-                    'refined_decisions': [],
-                    'adaptive_options': adaptive_options,
-                },
-                kind='adaptive-decision-log',
-                description='Adaptive scan stopped because the initial scan did not produce valid diagnostics',
-            ))
-            summary = (
-                'Adaptive Study stopped after initial scan; initial_scan_cases={0}; '
-                'initial_scan_issues={1}; refined_cases=0; reason=initial_scan_not_succeeded'
-            ).format(
-                len(initial_scan_report_payload.get('comparison_table') or []),
-                len(initial_scan_issues),
-            )
-            report = {
-                'schema': _ADAPTIVE_STUDY_REPORT_SCHEMA,
-                'study_id': adaptive_id,
-                'name': study_spec_payload.get('name') or 'adaptive-study',
-                'objective': study_spec_payload.get('objective') or 'adaptive scan',
-                'system_type': system_type,
-                'status': 'completed_with_issues',
-                'work_dir': str(adaptive_work_dir),
-                'summary': summary,
-                'lifecycle': copy.deepcopy(adaptive_lifecycle),
-                'adaptive': {
-                    'mode': 'adaptive_scan',
-                    'options': adaptive_options,
-                    'initial_scan_plan': initial_scan_payload['initial_scan_plan'],
-                    'initial_scan_cost_estimate': initial_scan_payload.get('initial_scan_cost_estimate'),
-                    'initial_scan_report': initial_scan_report_payload,
-                    'initial_scan_method': initial_scan_payload.get('initial_scan_method'),
-                    'initial_scan_decisions': initial_scan_decisions,
-                    'initial_scan_issues': initial_scan_issues,
-                    'refined_plan': None,
-                    'decision_log': [],
-                    'refined_report': None,
-                },
-                'cases': initial_scan_report_payload.get('cases') or [],
-                'comparison_table': initial_scan_report_payload.get('comparison_table') or [],
-                'artifacts': artifacts,
-            }
-            report['adaptive']['workflow'] = build_report_workflow(report)
-            _append_gate_artifacts(report, adaptive_work_dir, artifacts)
-            artifacts.append(StudyStore(adaptive_work_dir).save_report(
-                report,
-                description='Adaptive scan report stopped after a blocked initial scan',
-            ))
-            report['artifacts'] = artifacts
-            return _deepcopy_json(report)
-
-        refined_payload = build_refined_plan_from_decisions(study_spec_payload, initial_scan_decisions, adaptive_options)
-        refined_plan = StudyPlan.from_dict(refined_payload['refined_plan'])
-        refined_cost = refined_plan.cost_estimate
-        refinement_unstarted = collect_only and not (adaptive_work_dir / refined_plan.study_id / 'study-state.json').exists()
-        refinement_review = active_space_approval_items({'adaptive': refined_payload}, 'refined')
-        if refinement_unstarted or refinement_review or (not collect_only and isinstance(refined_cost, dict) and refined_cost.get('approval_required') and not refined_cost.get('approved')):
-            return _adaptive_pending_report(
-                adaptive_id=adaptive_id,
-                adaptive_work_dir=adaptive_work_dir,
-                study_spec_payload=study_spec_payload,
-                system_type=system_type,
-                adaptive_options=adaptive_options,
-                initial_scan_payload=initial_scan_payload,
-                initial_scan_report_payload=initial_scan_report_payload,
-                initial_scan_decisions=initial_scan_decisions,
-                initial_scan_artifacts=initial_scan_artifacts,
-                refined_payload=refined_payload,
-                plan_kind='refined',
-                collection_paused=refinement_unstarted,
-                lifecycle=adaptive_lifecycle,
-            )
-        refined_report = stage_runner(
-            refined_plan,
-            work_dir=str(adaptive_work_dir),
-            locale=locale,
-            task_executor=task_executor,
-            # Refined cases are still ordinary independent tasks unless their
-            # request declares a cross-case continuation dependency.  run_study
-            # keeps those dependent cases on the sequential path while batching
-            # the rest for scheduler job arrays.
-            batch_independent=True,
-            resource_profile=resource_profile,
-        )
-        refined_report_payload = refined_report.to_dict()
-        decision_log = refined_payload['decision_log']
-        recovery_payload = build_recovery_plan_for_unresolved_refined_cases(
-            refined_plan,
-            refined_report_payload,
-            decision_log,
-            adaptive_options,
-        )
-        recovery_report_payload = None
-        recovery_decisions: List[Dict[str, Any]] = []
-        if recovery_payload:
-            recovery_plan = StudyPlan.from_dict(recovery_payload['recovery_plan'])
-            recovery_cost = recovery_plan.cost_estimate
-            recovery_unstarted = collect_only and not (adaptive_work_dir / recovery_plan.study_id / 'study-state.json').exists()
-            recovery_review = active_space_approval_items({'adaptive': recovery_payload}, 'recovery')
-            if recovery_unstarted or recovery_review or (not collect_only and isinstance(recovery_cost, dict) and recovery_cost.get('approval_required') and not recovery_cost.get('approved')):
-                return _adaptive_pending_report(
-                    adaptive_id=adaptive_id,
-                    adaptive_work_dir=adaptive_work_dir,
-                    study_spec_payload=study_spec_payload,
-                    system_type=system_type,
-                    adaptive_options=adaptive_options,
-                    initial_scan_payload=initial_scan_payload,
-                    initial_scan_report_payload=initial_scan_report_payload,
-                    initial_scan_decisions=initial_scan_decisions,
-                    initial_scan_artifacts=initial_scan_artifacts,
-                    refined_payload=refined_payload,
-                    refined_report_payload=refined_report_payload,
-                    recovery_payload=recovery_payload,
-                    recovery_decisions=recovery_payload.get('recovery_decisions') or [],
-                    lifecycle=adaptive_lifecycle,
-                    plan_kind='recovery',
-                    collection_paused=recovery_unstarted,
-                )
-            recovery_report = stage_runner(
-                recovery_plan,
-                work_dir=str(adaptive_work_dir),
-                locale=locale,
-                task_executor=task_executor,
-                batch_independent=True,
-                resource_profile=resource_profile,
-            )
-            recovery_report_payload = recovery_report.to_dict()
-            recovery_decisions = recovery_payload['recovery_decisions']
-            refined_report_payload = _merge_recovery_report(
-                refined_report_payload,
-                recovery_report_payload,
-                decision_log,
-                recovery_decisions,
-            )
-
-        # Adaptive execution ends with independent case results. Cross-case
-        # continuity checks and projected-1RDM propagation are analysis actions and
-        # begin only after the user explicitly requests Analyze Results.
-        path_diagnostics = deferred_scan_path_diagnostics()
-        path_window_restart_payload = None
-        path_window_restart_reports: Dict[str, Dict[str, Any]] = {}
-        path_window_restart_decisions: List[Dict[str, Any]] = []
-        path_window_restart_validation = None
-        path_refinement_payload = None
-        path_refinement_decisions: List[Dict[str, Any]] = []
-
-        artifacts: List[Dict[str, Any]] = []
-        artifacts.extend(initial_scan_report_payload.get('artifacts') or [])
-        artifacts.extend(initial_scan_artifacts)
-        artifacts.extend(refined_report_payload.get('artifacts') or [])
-        if recovery_report_payload:
-            artifacts.extend(recovery_report_payload.get('artifacts') or [])
-        for restart_report_payload in path_window_restart_reports.values():
-            artifacts.extend(restart_report_payload.get('artifacts') or [])
-        artifacts.append(_write_json(
-            adaptive_work_dir / 'adaptive-refined-plan.json',
-            refined_payload['refined_plan'],
-            kind='adaptive-refined-plan',
-            description='Refined plan with solver choices selected from initial-scan diagnostics',
-        ))
-        artifacts.append(_write_json(
-            adaptive_work_dir / 'adaptive-decision-log.json',
-            {
-                'schema': _ADAPTIVE_DECISION_LOG_SCHEMA,
-                'initial_scan_decisions': initial_scan_decisions,
-                'refined_decisions': decision_log,
-                'recovery_decisions': recovery_decisions,
-                'path_window_restart_decisions': path_window_restart_decisions,
-                'path_window_restart_validation': path_window_restart_validation,
-                'path_refinement_decisions': path_refinement_decisions,
-                'adaptive_options': adaptive_options,
-                'study_active_space_policy': refined_payload.get('study_active_space_policy'),
-            },
-            kind='adaptive-decision-log',
-            description='Adaptive scan initial-scan labels and refined method choices',
-        ))
-        artifacts.append(_write_json(
-            adaptive_work_dir / 'scan-path-diagnostics.json',
-            path_diagnostics,
-            kind='scan-path-diagnostics',
-            description='Deferred cross-case continuity analysis state',
-        ))
-        if isinstance(path_window_restart_payload, dict):
-            artifacts.append(_write_json(
-                adaptive_work_dir / 'adaptive-path-window-restart-plan.json',
-                path_window_restart_payload,
-                kind='adaptive-path-window-restart-plan',
-                description='Bidirectional same-method continuation candidates using projected one-particle density matrices',
-            ))
-        if isinstance(path_window_restart_validation, dict):
-            artifacts.append(_write_json(
-                adaptive_work_dir / 'adaptive-path-window-restart-validation.json',
-                path_window_restart_validation,
-                kind='adaptive-path-window-restart-validation',
-                description='Consistency checks for independently restarted local path candidates',
-            ))
-        if isinstance(path_refinement_payload, dict):
-            artifacts.append(_write_json(
-                adaptive_work_dir / 'adaptive-path-refinement-plan.json',
-                path_refinement_payload['path_refinement_plan'],
-                kind='adaptive-path-refinement-plan',
-                description='Case-local CASSCF refinement plan proposed from scan-path continuity diagnostics',
-            ))
-
-        succeeded = refined_report_payload.get('status') == 'succeeded'
-        strong_count = sum(1 for item in initial_scan_decisions if item.get('level') == 'strong')
-        moderate_count = sum(1 for item in initial_scan_decisions if item.get('level') == 'moderate')
-        summary = (
-            'Adaptive Study completed; initial_scan_cases={0}; initial_scan_method={1}; refined_cases={2}; '
-            'strong={3}; moderate={4}; refined_status={5}; recovery_cases={6}; path_analysis=deferred'
-        ).format(
-            len(initial_scan_report_payload.get('comparison_table') or []),
-            str(initial_scan_payload.get('initial_scan_method') or 'unknown').upper(),
-            len(refined_report_payload.get('comparison_table') or []),
-            strong_count,
-            moderate_count,
-            refined_report_payload.get('status'),
-            len(recovery_decisions),
-        )
-        report = {
-            'schema': _ADAPTIVE_STUDY_REPORT_SCHEMA,
-            'study_id': adaptive_id,
-            'name': study_spec_payload.get('name') or 'adaptive-study',
-            'objective': study_spec_payload.get('objective') or 'adaptive scan',
-            'system_type': system_type,
-            'status': (
-                'succeeded' if succeeded else 'completed_with_issues'
-            ),
-            'work_dir': str(adaptive_work_dir),
-            'summary': summary,
-            'lifecycle': copy.deepcopy(adaptive_lifecycle),
-            'adaptive': {
-                'mode': 'adaptive_scan',
-                'options': adaptive_options,
-                'initial_scan_plan': initial_scan_payload['initial_scan_plan'],
-                'initial_scan_cost_estimate': initial_scan_payload.get('initial_scan_cost_estimate'),
-                'initial_scan_report': initial_scan_report_payload,
-                'initial_scan_method': initial_scan_payload.get('initial_scan_method'),
-                'initial_scan_decisions': initial_scan_decisions,
-                'refined_plan': refined_payload['refined_plan'],
-                'decision_log': decision_log,
-                'study_active_space_policy': refined_payload.get('study_active_space_policy'),
-                'refined_report': refined_report_payload,
-                'recovery_plan': recovery_payload['recovery_plan'] if recovery_payload else None,
-                'recovery_decisions': recovery_decisions,
-                'recovery_report': recovery_report_payload,
-                'path_diagnostics': path_diagnostics,
-                'path_window_restart_plans': (
-                    path_window_restart_payload.get('path_window_restart_plans')
-                    if isinstance(path_window_restart_payload, dict)
-                    else None
-                ),
-                'path_window_restart_approval': (
-                    path_window_restart_payload.get('path_window_restart_approval')
-                    if isinstance(path_window_restart_payload, dict)
-                    else None
-                ),
-                'path_window_restart_decisions': path_window_restart_decisions,
-                'path_window_restart_reports': path_window_restart_reports,
-                'path_window_restart_validation': path_window_restart_validation,
-                'path_refinement_plan': path_refinement_payload['path_refinement_plan'] if path_refinement_payload else None,
-                'path_refinement_decisions': path_refinement_decisions,
-                'path_refinement_report': None,
-            },
-            'cases': refined_report_payload.get('cases') or [],
-            'comparison_table': refined_report_payload.get('comparison_table') or [],
-            'artifacts': artifacts,
-        }
-        report['adaptive']['workflow'] = build_report_workflow(report)
-        _append_gate_artifacts(report, adaptive_work_dir, artifacts)
-        artifacts.append(StudyStore(adaptive_work_dir).save_report(
-            report,
-            description='Full adaptive scan report',
-        ))
-        report['artifacts'] = artifacts
-        return _deepcopy_json(report)
+        report = _initial_scan_report(stages, study_spec_payload, adaptive_options, current)
+        issues = _initial_scan_issues_from_decisions(report['adaptive']['initial_scan_decisions'])
+        if issues:
+            return _blocked_initial_report(report, issues)
+        return _run_refined_stages(stages, study_spec_payload, report)
