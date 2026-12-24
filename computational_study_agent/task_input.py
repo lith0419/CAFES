@@ -135,14 +135,13 @@ class StudyTaskResolution:
 
 def _has_task_dependencies(task):
     """Inputs whose referents can change independently of the request."""
-    options = (task.get('solver') or {}).get('options') or {}
+    from .case_dependencies import case_dependencies
+
     return bool(
         (task.get('initial_state') or {}).get('source_artifact')
         or (task.get('embedding') or {}).get('enabled')
         or isinstance((task.get('active_space') or {}).get('initial_mo_coeff'), dict)
-        or options.get('reference_density_source')
-        or options.get('restart_manifest')
-        or options.get('orbital_restart_manifest')
+        or case_dependencies(task)
     )
 
 

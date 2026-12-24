@@ -10,6 +10,7 @@ import json
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List
 
+from .case_dependencies import live_dependencies
 from .case_runs import run_binding
 from .normalization import canonical_task_input, merge_task_inputs, project_task_input
 from .schema import StudyPlan
@@ -95,28 +96,6 @@ class RetryAction:
 
     def to_dict(self):
         return asdict(self)
-
-
-def live_dependencies(case):
-    """Only deferred references follow a new parent Run; fixed artifact paths do not."""
-    request = case.inputs
-    initial = request.get('initial_state') or {}
-    artifact = initial.get('source_artifact') or {}
-    sources = set()
-    if initial.get('mode') == 'projected_1rdm' and not artifact.get('path'):
-        source = initial.get('source_case_id') or artifact.get('deferred_case_id')
-        if source:
-            sources.add(source)
-    solver = request.get('solver')
-    options = solver.get('options') or {} if isinstance(solver, dict) else {}
-    density_source = options.get('reference_density_source')
-    if isinstance(density_source, dict) and not density_source.get('path') and density_source.get('source_case_id'):
-        sources.add(density_source['source_case_id'])
-    for key in ('restart_manifest', 'orbital_restart_manifest'):
-        reference = options.get(key)
-        if isinstance(reference, dict) and reference.get('source_case_id'):
-            sources.add(reference['source_case_id'])
-    return sources
 
 
 def retry_edits(before, after):

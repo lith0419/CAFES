@@ -2,11 +2,40 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Collection, Dict
 
 from .schema import StudyCase
 from .study_state import checkpoint_artifact
+
+
+@dataclass(frozen=True)
+class CaseDependency:
+    """Only live references follow a new run. A fixed path still needs validation."""
+    option: str
+    source_case_id: str | None
+
+
+def case_dependencies(inputs: dict[str, Any]) -> tuple[CaseDependency, ...]:
+    """Read canonical inputs before binding artifacts or choosing batch eligibility."""
+    refs = []
+    initial = inputs.get('initial_state') or {}
+    if initial.get('mode') == 'projected_1rdm':
+        artifact = initial.get('source_artifact') or {}
+        source = initial.get('source_case_id') or artifact.get('deferred_case_id')
+        refs.append(CaseDependency('initial_state', None if artifact.get('path') else source))
+    options = (inputs.get('solver') or {}).get('options') or {}
+    for key in ('reference_density_source', 'restart_manifest', 'orbital_restart_manifest'):
+        value = options.get(key)
+        if value:
+            source = value.get('source_case_id') if isinstance(value, dict) and not value.get('path') else None
+            refs.append(CaseDependency(key, source))
+    return tuple(refs)
+
+
+def live_dependencies(case: StudyCase) -> set[str]:
+    return {ref.source_case_id for ref in case_dependencies(case.inputs) if ref.source_case_id}
 
 
 def _resolve_case_density_state(
@@ -68,6 +97,9 @@ def resolve_case_initial_state(
     source_case_id and artifact_kind. It becomes the parent's persisted artifact
     path; checkpoint compatibility remains the receiving solver's responsibility.
     """
+    dependencies = case_dependencies(case.inputs)
+    if not dependencies:
+        return copy.deepcopy(case), None
     resolved, error = _resolve_case_density_state(case, study_state, deferred_case_ids=deferred_case_ids)
     if error:
         return resolved, error
@@ -80,9 +112,12 @@ def resolve_case_initial_state(
     request = resolved.inputs
     solver = request['solver'] if isinstance(request.get('solver'), dict) else {}
     options = solver['options'] if isinstance(solver.get('options'), dict) else {}
-    if options.get('orbital_restart_manifest') and options.get('restart_manifest'):
+    restarts = [ref for ref in dependencies if ref.option in ('restart_manifest', 'orbital_restart_manifest')]
+    if len(restarts) > 1:
         return resolved, 'Orbital-only continuation cannot also request an MPS restart.'
-    option_key = 'restart_manifest' if options.get('restart_manifest') else 'orbital_restart_manifest'
+    if not restarts:
+        return resolved, None
+    option_key = restarts[0].option
     reference = options.get(option_key)
     if not isinstance(reference, dict) or 'source_case_id' not in reference:
         return resolved, None
@@ -136,21 +171,3 @@ def blocked_dependency_report(
         },
         'artifacts': [],
     }
-
-
-def uses_projected_1rdm(case: StudyCase) -> bool:
-    request = case.inputs
-    initial_state = (
-        request['initial_state']
-        if isinstance(request.get('initial_state'), dict)
-        else {}
-    )
-    return str(initial_state.get('mode') or '').strip().lower() == 'projected_1rdm'
-
-
-def uses_solver_continuation(case: StudyCase) -> bool:
-    request = case.inputs
-    solver = request['solver'] if isinstance(request.get('solver'), dict) else {}
-    options = solver['options'] if isinstance(solver.get('options'), dict) else {}
-    return bool(options.get('orbital_restart_manifest') or options.get('restart_manifest')
-                or options.get('reference_density_source'))

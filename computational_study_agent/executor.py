@@ -43,7 +43,7 @@ from .planner import build_study_plan
 from .study_state import REPORT_LOCK, case_index, load_checkpoint, read_json, checkpoint_payload
 from .case_dependencies import (
     blocked_dependency_report, resolve_case_initial_state as _resolve_case_initial_state,
-    uses_projected_1rdm, uses_solver_continuation,
+    case_dependencies, live_dependencies,
 )
 from .reports import merge_case_records, update_study_report
 from .study_store import StudyStore
@@ -1156,7 +1156,6 @@ class _StudyExecution:
 
     def resolve(self, case):
         from .grid.execution import execution_case
-        from .retry import live_dependencies
 
         if case.case_id in self.attempts:
             return case, self.attempts[case.case_id]
@@ -1376,8 +1375,7 @@ def _dispatch_independent(run, batch_result, locale):
         return
     contexts = [run.case_context(case, batch_result) for case in run.plan.cases]
     ready = [c for c in contexts if c['should_execute'] and not c['dependency_error']
-             and not uses_projected_1rdm(c['execution_case'])
-             and not uses_solver_continuation(c['execution_case'])]
+             and not case_dependencies(c['execution_case'].inputs)]
     if ready:
         executed = _execute_contexts(run.plan, run.executor, ready, run.directory, run.state,
                                      locale=locale, resource_profile=run.resource_profile,
