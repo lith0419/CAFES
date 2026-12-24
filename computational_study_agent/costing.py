@@ -103,6 +103,15 @@ def execution_resource_policy(
     }
 
 
+def dispatch_resource_profile(executor: Any, resource_profile: Optional[str]) -> Optional[str]:
+    """A saved scheduler profile has no meaning for an executor without a queue."""
+    describe = getattr(executor, 'describe', None)
+    metadata = describe() if resource_profile and callable(describe) else None
+    if isinstance(metadata, dict) and metadata.get('supports_queue') is False:
+        return None
+    return resource_profile
+
+
 def merge_resource_policy(policy: Dict[str, Any], envelope: Dict[str, Any]) -> Dict[str, Any]:
     merged = {**copy.deepcopy(policy), **envelope}
     if ('resource_profile' in envelope and 'memory_limit_mb' not in envelope

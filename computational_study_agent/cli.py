@@ -4,6 +4,7 @@ from pyscf_agent.serialization import json_default
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from pyscf_agent.executors import (
@@ -134,6 +135,14 @@ def main(argv=None) -> int:
         postprocess=args.postprocess or bool(postprocess_specs),
         postprocess_specs=postprocess_specs,
     )
+    for item in plan.input_resolutions:
+        if item['resolved'] is None:
+            print('{0}={1} is not used by {2}: the selected solver has no such option.'.format(
+                item['field'], item['supplied'], ', '.join(item['case_ids'])), file=sys.stderr)
+    unused_profile = report.execution.get('unused_resource_profile')
+    if unused_profile:
+        print(f'Resource profile {unused_profile!r} applies to Slurm and was not used for this local run.',
+              file=sys.stderr)
     print(json.dumps({
         'status': report.status,
         'summary': report.summary,

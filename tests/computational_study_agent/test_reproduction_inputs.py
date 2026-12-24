@@ -56,8 +56,30 @@ class ReproductionInputTests(unittest.TestCase):
                 options = full['base_task']['solver']['options']
                 self.assertEqual(options['reference_density_guess'], initial_density)
                 self.assertEqual(options['bath_construction'], 'fixed_svd')
-                plan = service.build_plan(reduced)
+                plan, issues = service.validate_plan(service.build_plan(reduced))
+                self.assertEqual(issues, [])
                 self.assertEqual([case.variables for case in plan.cases], [ref['variables'] for ref in references[seed]])
+
+    def test_shipped_study_specs_produce_valid_plans(self):
+        root = ROOT.parent
+        paths = [path for path in ROOT.glob('*/*.study-spec.json') if not path.name.startswith(('afm', 'cdw'))]
+        paths += (root / 'computational_study_agent' / 'examples').glob('*.json')
+        self.assertGreater(len(paths), 4)
+        service = StudyApplicationService()
+        for path in paths:
+            with self.subTest(path=path.relative_to(root).as_posix()):
+                _, issues = service.validate_plan(service.build_plan(json.loads(path.read_text())))
+                self.assertEqual(issues, [])
+
+    def test_local_runs_ignore_a_saved_slurm_profile(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report = StudyApplicationService().run_study({
+                'name': 'local', 'objective': 'run without a scheduler', 'system_type': 'molecular',
+                'base_task': {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g', 'method': 'hf'},
+                'observables': ['energy'], 'resource_policy': {'resource_profile': 'standard', 'approved': True},
+            }, work_dir=folder)
+        self.assertEqual(report.status, 'succeeded')
+        self.assertEqual(report.execution['unused_resource_profile'], 'standard')
 
     def test_honeycomb_tdl_archived_selection_with_and_without_override(self):
         fixture = json.loads((ROOT / 'honeycomb' / 'tdl-reference.json').read_text())

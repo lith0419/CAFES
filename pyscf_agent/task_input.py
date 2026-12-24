@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 from functools import lru_cache
 
-from .cas_solver import CAS_METHODS, normalize_cas_solver, request_method_name
+from .cas_solver import CAS_METHODS, adopt_solver, changes_solver, normalize_cas_solver, request_method_name
 from .input_validation import boolean
 from .registry.platform import default_registry, periodic_solver_capability, task_input_alias_map
 
@@ -164,14 +164,18 @@ def canonical_task_input(request, *, check_conflicts=False, task_type=None, lega
     return result
 
 
-def merge_task_inputs(*layers, check_conflicts=False, task_type=None):
-    """Apply only canonical patches. A new active space needs its own approval."""
+def merge_task_inputs(*layers, check_conflicts=False, task_type=None, dropped=None):
+    """Apply only canonical patches. A new active space needs its own approval.
+
+    Inherited solver options that no longer apply are added to dropped.
+    """
     result = {}
     for layer in layers:
         patch = canonical_task_input(
             layer, check_conflicts=check_conflicts, task_type=result.get('task_type') or task_type,
         )
-        molecular = patch.get('task_type', result.get('task_type', task_type or 'molecular')) == 'molecular'
+        domain = patch.get('task_type', result.get('task_type', task_type or 'molecular'))
+        molecular = domain == 'molecular'
         method = request_method_name(patch) or request_method_name(result)
         if molecular and method in CAS_METHODS:
             # An override can omit the method. Resolve its aliases in the
@@ -180,6 +184,8 @@ def merge_task_inputs(*layers, check_conflicts=False, task_type=None):
                 normalize_cas_solver(patch)
             elif request_method_name(result) not in CAS_METHODS:
                 normalize_cas_solver(result)
+        switched = changes_solver(result, patch, domain)
+        adopt_solver(result, patch, domain, dropped)
         for key, value in patch.items():
             prior = result.get(key)
             if isinstance(prior, dict) and isinstance(value, dict):
@@ -190,7 +196,8 @@ def merge_task_inputs(*layers, check_conflicts=False, task_type=None):
                 if key == 'active_space':
                     if value.keys() == {'approved'}:
                         value = {**prior, **value}
-                elif key == 'solver' and molecular and method in CAS_METHODS:
+                elif key == 'solver' and (
+                        molecular and method in CAS_METHODS or switched and domain == 'model_hamiltonian'):
                     if 'options' in value:
                         value['options'] = {**prior.get('options', {}), **value['options']}
                     value = {**prior, **value}

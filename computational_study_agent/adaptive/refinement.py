@@ -10,7 +10,7 @@ from pyscf_agent.backend.parsing import task_spec_from_partial
 from pyscf_agent.backend.system_input import resolve_system_input
 from pyscf_agent.registry.defaults.task_input import CAS_SOLVER_SHORTHAND
 from pyscf_agent.registry.platform import unsupported_active_space_solver_message
-from pyscf_agent.registry.solvers import automatic_cas_solver, solver_policy
+from pyscf_agent.registry.solvers import automatic_cas_solver, solver_policy, switch_solver
 
 from pyscf_agent.backend.active_space_probe import build_molecular_active_space_probe_request
 
@@ -194,6 +194,7 @@ def _configure_molecular_method_request(
     source = request_method_name(request)
     # Resolve the target before replacing either the method or its orbital selection.
     solver, options = validate_adaptive_solver(request, outputs)
+    executor = request.get('solver') or {}
     if not (method_name == source == 'fci'):
         request.pop('solver', None)
     for alias in CAS_SOLVER_SHORTHAND:
@@ -203,19 +204,45 @@ def _configure_molecular_method_request(
     if method_name != 'dft':
         fields['xc'] = None
     if method_name in CAS_METHODS:
+        if source == 'fci':
+            # The requested states also apply when CAS replaces full-space FCI.
+            inherited, _ = switch_solver(
+                {**executor, 'name': 'fci'}, solver or 'fci', method=method_name, prior_method='fci',
+            )
+            options = {**inherited.get('options', {}), **options}
         if solver:
             request['solver'] = {'name': solver, 'options': options}
+        elif options:
+            # The router still has to choose a solver for these states.
+            request['solver'] = {'options': options}
         # Adaptive diagnostics may use UHF/UMP2, but the executable CAS route is
         # spin adapted so open-shell cases use ROHF and can support SC-NEVPT2.
         fields['restricted'] = True
         apply_strong_post_cas_correction(request, strong_post_cas, outputs)
     else:
         request['active_space'] = {'enabled': False}
+        if method_name == 'fci' != source and solver:
+            adopted, _ = switch_solver({'name': solver, 'options': options}, 'fci', method='fci')
+            if adopted.get('options'):
+                request['solver'] = adopted
         if solver:
             # Preserve a possible recovery target separately from the current solver.
             request['active_space'].update(target_solver=solver, target_solver_options=options)
         request.setdefault('post_cas', {}).setdefault('sc_nevpt2', {})['enabled'] = False
     return request
+
+
+def _unused_options(source: Dict[str, Any], routed: Dict[str, Any]) -> List[str]:
+    """State which requested solver settings do not reach the routed calculation."""
+    requested = dict((source.get('solver') or {}).get('options') or {})
+    if normalize_system_type(source.get('task_type') or 'molecular') == 'molecular':
+        requested.update(active_space_solver_contract_from_request(source)[1])
+    solver = routed.get('solver') or {}
+    unused = sorted(requested.keys() - (solver.get('options') or {}).keys())
+    if not unused:
+        return []
+    name = solver.get('name') or request_method_name(routed)
+    return [f'Requested solver settings not used by {name}: {", ".join(unused)}.']
 
 
 def _molecular_reference_transition(source_request: Dict[str, Any], target_request: Dict[str, Any]) -> Dict[str, Any]:
@@ -408,8 +435,10 @@ def _configure_active_space_solver_request(
     selected_decision: Dict[str, Any],
     adaptive_options: Dict[str, Any],
 ) -> None:
-    requested_solver, requested_options = active_space_solver_contract_from_request(request)
-    solver = requested_solver or _active_space_solver_for_decision(
+    # Options without a name are the states inherited from full-space FCI.
+    requested = request.get('solver') or {}
+    requested_options = requested.get('options') or {}
+    solver = requested.get('name') or _active_space_solver_for_decision(
         selected_decision,
         adaptive_options,
     )
@@ -420,7 +449,10 @@ def _configure_active_space_solver_request(
         request['method']['name'] = policy.adaptive_method
     request['solver'] = {
         'name': policy.name,
-        'options': policy.routed_options(requested_options, adaptive_options),
+        'options': (
+            policy.routed_options(requested_options, adaptive_options) if requested.get('name')
+            else {**requested_options, **policy.routed_options({}, adaptive_options)}
+        ),
     }
     if not policy.supports_sc_nevpt2:
         apply_strong_post_cas_correction(request, None)
@@ -463,13 +495,12 @@ def _build_model_refined_plan_from_decisions(
         solver = str(selected_decision.get('recommended_solver') or adaptive_options['method_policy']['weak']).lower()
         configured_solver_options = adaptive_options.get('model_solver_options')
         configured_solver_options = configured_solver_options if isinstance(configured_solver_options, dict) else {}
-        solver_options = configured_solver_options.get(solver)
-        solver_options = copy.deepcopy(solver_options) if isinstance(solver_options, dict) else {}
+        configured = configured_solver_options.get(solver)
         request = case.inputs
-        request['solver'] = {'name': solver}
-        if solver_options:
-            request['solver']['options'] = solver_options
-        layout = {'solver': request['solver'] if solver_options else solver}
+        request['solver'], _ = switch_solver(request.get('solver') or {}, solver, domain='model_hamiltonian')
+        if isinstance(configured, dict) and configured:
+            request['solver']['options'] = {**request['solver'].get('options', {}), **copy.deepcopy(configured)}
+        layout = {'solver': request['solver'] if request['solver'].get('options') else solver}
         request['analysis'] = {'outputs': _case_outputs_for_solver(original_outputs, solver)}
         layout['analysis'] = request['analysis']
         refined_cases.append(_routed_case(case, request, layout=layout))
@@ -490,7 +521,7 @@ def _build_model_refined_plan_from_decisions(
             'recommended_solver': solver,
             'recommended_method': solver,
             'tags': copy.deepcopy(selected_decision.get('tags') or []),
-            'reasons': copy.deepcopy(selected_decision.get('reasons') or []),
+            'reasons': [*copy.deepcopy(selected_decision.get('reasons') or []), *_unused_options(case.inputs, request)],
         })
     return {'cases': refined_cases, 'decision_log': decision_log, 'observables': original_outputs}
 
@@ -560,7 +591,7 @@ def _build_molecular_refined_plan_from_decisions(
             'study_active_space_policy': copy.deepcopy(study_active_space_policy),
             'diagnostics': copy.deepcopy(selected_decision.get('diagnostics') or {}),
             'tags': copy.deepcopy(selected_decision.get('tags') or []),
-            'reasons': copy.deepcopy(selected_decision.get('reasons') or []),
+            'reasons': [*copy.deepcopy(selected_decision.get('reasons') or []), *_unused_options(case.inputs, request)],
         })
     assign_molecular_outputs(requests, original_outputs)
     refined_cases = [_routed_case(case, request) for case, request in zip(base_plan.cases, requests)]
@@ -975,7 +1006,9 @@ def build_recovery_plan_for_unresolved_refined_cases(
             current_solver = row.get('solver') or case.inputs.get('solver', {}).get('name')
             solver = _recovery_solver(current_solver, _case_model_site_count(case), adaptive_options)
             request = _runtime_recovery_request(case.inputs)
-            request['solver'] = {'name': solver}
+            request['solver'], _ = switch_solver(
+                {**(request.get('solver') or {}), 'name': current_solver}, solver, domain='model_hamiltonian',
+            )
             current_method = current_solver
             recovery_method = solver
             recovery_action = 'switch_solver' if str(solver).lower() != str(current_solver or '').lower() else 'increase_max_cycle'
@@ -1026,7 +1059,7 @@ def build_recovery_plan_for_unresolved_refined_cases(
                     recovery_method.upper(),
                     request.get('runtime', {}).get('max_cycle'),
                 )
-        layout = {'runtime': request['runtime'], 'solver': solver} if refined_plan.system_type == 'model_hamiltonian' else None
+        layout = {'runtime': request['runtime'], 'solver': request['solver']} if refined_plan.system_type == 'model_hamiltonian' else None
         recovery_cases.append(_routed_case(case, request, recovery=True, layout=layout))
         diagnostic_level = decision.get('diagnostic_level') or decision.get('level')
         physics_level = decision.get('physics_level') or diagnostic_level

@@ -149,6 +149,11 @@ class StudyCapabilityView:
             return capability.id
         return None
 
+    def model_solver_results(self, solver: str) -> List[str]:
+        """List the values a model solver always reports with its energy."""
+        capability = self.platform_registry.capability(solver, namespace='model_hamiltonian.solver')
+        return list(capability.metadata.get('result_fields', ())) if capability else []
+
     def supports_molecular_observable(self, observable: str) -> bool:
         capability = self.platform_registry.observable(
             observable, namespace='molecular.observable'

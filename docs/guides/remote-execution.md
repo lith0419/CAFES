@@ -18,6 +18,8 @@ pyscf-agent "run H2 with HF/STO-3G" \
 `pyscf-computational-study` accepts the same options. In the configuration,
 `partition` (empty: cluster default) and `extra_sbatch_args` (for example
 `--nodelist`) apply to every resource profile unless a profile overrides them.
+A Study that names a Slurm resource profile can also run locally. The profile is
+not used there, and the report records it as `unused_resource_profile`.
 
 ## SSH to Slurm
 

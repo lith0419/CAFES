@@ -1010,7 +1010,7 @@ function planInputResolutionMarkup(plan) {
     const ids = Array.isArray(item.case_ids) ? item.case_ids : [];
     const scope = ids.length > 3 ? `${ids.length} cases` : ids.join(', ');
     return `<li><span>${escapeHtml(item.field)}</span> <code>${escapeHtml(item.supplied)}</code> → ` +
-      `<code>${escapeHtml(item.resolved)}</code>${scope ? ` <span>(${escapeHtml(scope)})</span>` : ''}</li>`;
+      `${item.resolved === null ? 'not used' : `<code>${escapeHtml(item.resolved)}</code>`}${scope ? ` <span>(${escapeHtml(scope)})</span>` : ''}</li>`;
   });
   if (!rows.length) return '';
   return `<div class="metric wide input-resolutions"><strong>Your input → planned value</strong><ul>${rows.join('')}</ul></div>`;

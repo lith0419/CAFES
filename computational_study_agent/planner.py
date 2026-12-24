@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import json
 import math
 from dataclasses import dataclass, fields
 from typing import Any, Dict, Iterable, List
@@ -16,6 +17,7 @@ from pyscf_agent.backend.model_hamiltonian.operations import set_model_parameter
 from pyscf_agent.registry import default_registry as default_platform_capability_registry
 from pyscf_agent.registry.defaults.task_input import CAS_SOLVER_FIELDS
 from pyscf_agent.registry.platform import task_input_fields
+from pyscf_agent.registry.solvers import switch_solver
 from pyscf_agent.workflow_modules import compile_study_workflow
 from pyscf_agent.workflow_gates import compile_study_gates
 
@@ -106,11 +108,16 @@ def _required_outputs(
     catalog = registry.platform_registry
     required: List[List[str]] = [[] for _ in solvers]
     for name in observables:
-        item = catalog.observable(name, namespace=f'{domain}.observable')
+        output = (registry.model_observable_output(name) if domain == 'model_hamiltonian' else None) or name
+        item = catalog.observable(output, namespace=f'{domain}.observable')
         if not item or not item.planner_allowed or not item.requestable_output:
             continue
         supported = [item.supports_solver(solver) for solver in solvers]
-        require_validation = not partial and not any(supported)
+        # A solver can report a metric directly, without the diagnostic output.
+        reported = domain == 'model_hamiltonian' and any(
+            name in registry.model_solver_results(solver) for solver in solvers
+        )
+        require_validation = not partial and not any(supported) and not reported
         for outputs, include in zip(required, supported):
             if include or require_validation:
                 outputs.append(item.id)
@@ -311,7 +318,7 @@ def _case_design_operations(
     )
 
 
-def _merge_model_inputs(*layers: Dict[str, Any]) -> Dict[str, Any]:
+def _merge_model_inputs(*layers: Dict[str, Any], dropped: Dict[str, Any] | None = None) -> Dict[str, Any]:
     """Only the operation engine may change the planned Hamiltonian."""
     for layer in layers:
         for key in ('model_hamiltonian', 'model_hamiltonian_input_file'):
@@ -320,7 +327,7 @@ def _merge_model_inputs(*layers: Dict[str, Any]) -> Dict[str, Any]:
                     f'{key} cannot replace the planned Hamiltonian. '
                     'Use base_model_spec or base_model_input_file and case operations.'
                 )
-    return merge_task_inputs(*layers, check_conflicts=True, task_type='model_hamiltonian')
+    return merge_task_inputs(*layers, check_conflicts=True, task_type='model_hamiltonian', dropped=dropped)
 
 
 def _case_design_inputs(
@@ -329,8 +336,10 @@ def _case_design_inputs(
     *,
     base_task: Dict[str, Any] | None = None,
     used_variables: set[str] | None = None,
+    dropped: Dict[str, Any] | None = None,
 ):
     variables = case_item.get('variables') or {}
+    dropped = {} if dropped is None else dropped
     template = _case_design_template(case_design)
     updates = template.get('request_updates', {})
     if updates is None:
@@ -371,12 +380,31 @@ def _case_design_inputs(
                 layer[key] = value
                 if used_variables is not None:
                     used_variables.update(references)
-    if base_task is None:
-        merged = _merge_model_inputs(*layers)
+    def merge(values, dropped):
+        if base_task is None:
+            return _merge_model_inputs(*values, dropped=dropped)
+        return merge_task_inputs(*values, check_conflicts=True, dropped=dropped)
+
+    # The first merge finds the references which survive. Method and solver
+    # names must be known before the second one can fit inherited options.
+    resolved = resolve_templates(merge(layers, None), variables, used_variables=used_variables)
+    named = [_resolve_selections(layer, variables) for layer in layers]
+    if named != layers:
+        resolved = resolve_templates(merge(named, dropped), variables)
     else:
-        merged = merge_task_inputs(*layers, check_conflicts=True)
-    resolved = resolve_templates(merged, variables, used_variables=used_variables)
+        merge(layers, dropped)
     return canonical_task_input(resolved, task_type='model_hamiltonian' if base_task is None else 'molecular'), layers
+
+
+def _resolve_selections(layer: Dict[str, Any], variables: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve the template names that choose a method or solver."""
+    layer = copy.deepcopy(layer)
+    for section, key in (('method', 'name'), *((owner, field) for owner, field, _ in CAS_SOLVER_FIELDS)):
+        entry = layer.get(section) if section else layer
+        owner, field = (entry, key) if isinstance(entry, dict) else (layer, section)
+        if isinstance(owner.get(field), str) and '$' in owner[field]:
+            owner[field] = resolve_templates(owner[field], variables)
+    return layer
 
 
 def _case_design_label(case_item: Dict[str, Any]) -> str:
@@ -436,6 +464,15 @@ def _record_input_names(resolutions, case_id, inputs, layers, variables):
             break
 
 
+def _record_dropped_options(resolutions, case_id, dropped):
+    """Show the inherited settings that the case's solver cannot use."""
+    if resolutions is None:
+        return
+    for name, value in sorted(dropped.items()):
+        supplied = value if isinstance(value, str) else json.dumps(value)
+        resolutions.setdefault((f'solver.options.{name}', supplied, None), []).append(case_id)
+
+
 def _molecular_cases(spec: StudySpec, registry: StudyCapabilityView, resolutions=None) -> List[StudyCase]:
     base_task = copy.deepcopy(spec.base_task)
     if spec.workflow:
@@ -449,9 +486,10 @@ def _molecular_cases(spec: StudySpec, registry: StudyCapabilityView, resolutions
     for case_item in case_items:
         variables = case_item.get('variables') or {}
         used_variables: set[str] = set()
+        dropped: Dict[str, Any] = {}
         if spec.case_design:
             inputs, layers = _case_design_inputs(
-                spec.case_design, case_item, base_task=base_task, used_variables=grid_bindings,
+                spec.case_design, case_item, base_task=base_task, used_variables=grid_bindings, dropped=dropped,
             )
         else:
             resolved = resolve_templates(base_task, variables, used_variables=used_variables)
@@ -466,16 +504,17 @@ def _molecular_cases(spec: StudySpec, registry: StudyCapabilityView, resolutions
                         'atom (for example "N 0 0 0; N 0 0 $bond_length").'.format(name)
                     )
             layers = [resolved, updates]
-            inputs = merge_task_inputs(*layers, check_conflicts=True)
+            inputs = merge_task_inputs(*layers, check_conflicts=True, dropped=dropped)
         normalize_molecular_geometry_fields(inputs.get('system'))
         _validate_molecular_case(inputs, registry)
-        prepared.append((case_item, variables, inputs, layers))
+        prepared.append((case_item, variables, inputs, layers, dropped))
     if normalize_study_mode(spec.study_mode) == 'static':
         assign_molecular_outputs([item[2] for item in prepared], spec.observables or [], registry)
     cases = []
-    for index, (case_item, variables, inputs, layers) in enumerate(prepared, start=1):
+    for index, (case_item, variables, inputs, layers, dropped) in enumerate(prepared, start=1):
         case_id = 'case-{0:04d}'.format(index)
         _record_input_names(resolutions, case_id, inputs, layers, variables)
+        _record_dropped_options(resolutions, case_id, dropped)
         cases.append(StudyCase.from_inputs(
             case_id=case_id,
             label=_case_design_label(case_item),
@@ -602,6 +641,7 @@ class _ModelCase:
     updates: Dict[str, Any]
     layers: List[Dict[str, Any]]
     operations: List[Dict[str, Any]]
+    dropped: Dict[str, Any]
 
 
 def _model_cases(
@@ -636,9 +676,12 @@ def _model_cases(
             model_spec = resize_periodic_lattice(model_spec, sizes)
         operations: List[Dict[str, Any]] = []
         updates, layers = {}, []
+        dropped: Dict[str, Any] = {}
         if spec.case_design:
             operations = _case_design_operations(spec.case_design, case_item, used_variables=grid_bindings)
-            updates, layers = _case_design_inputs(spec.case_design, case_item, used_variables=grid_bindings)
+            updates, layers = _case_design_inputs(
+                spec.case_design, case_item, used_variables=grid_bindings, dropped=dropped,
+            )
             if operations or not sizes:
                 model_spec = apply_model_operations(
                     model_spec, operations, path='cases[{0}].operations'.format(index - 1),
@@ -662,7 +705,14 @@ def _model_cases(
             if choice.name:
                 raise ValueError(registry.unsupported_solver_message(choice.name))
             raise ValueError('Model Hamiltonian study case requires an explicit solver')
-        inherited = options_by_solver.get(solver, selected.options if not selected.name else {})
+        inherited = options_by_solver.get(solver)
+        if inherited is None:
+            adopted, unused = switch_solver(
+                {'name': selected.name, 'options': options_by_solver.get(default_solver, selected.options)},
+                solver, domain='model_hamiltonian',
+            )
+            inherited = adopted.get('options') or {}
+            dropped.update({key: value for key, value in unused.items() if key not in choice.options})
         solver_options = {**copy.deepcopy(inherited), **choice.options}
         if is_grid and 'solver' in variables:
             axis = _model_solver_contract(variables['solver'])
@@ -686,13 +736,12 @@ def _model_cases(
                 raise ValueError('Lx/Ly must be divisible by the fixed DMET impurity_shape; partial fragments are not allowed in size scans')
         prepared.append(_ModelCase(
             item=case_item, model=model_spec, options=solver_options, source_solver=source_solver,
-            updates=updates, layers=layers, operations=operations,
+            updates=updates, layers=layers, operations=operations, dropped=dropped,
         ))
 
     # Resolve the whole scan before deciding if an observable is impossible.
     solvers = [case.model['solver'] for case in prepared]
-    observables = [registry.model_observable_output(value) or value for value in spec.observables or ['energy']]
-    required = _required_outputs('model_hamiltonian', solvers, observables, registry)
+    required = _required_outputs('model_hamiltonian', solvers, list(spec.observables or ['energy']), registry)
     cases = []
     diagnostics = registry.platform_registry.observable(
         'strong_correlation_diagnostics', namespace='model_hamiltonian.observable',
@@ -728,6 +777,7 @@ def _model_cases(
             inputs['solver']['options'] = case.options
         case_id = 'case-{0:04d}'.format(index)
         _record_input_names(resolutions, case_id, inputs, [{'solver': case.source_solver}, *case.layers], variables)
+        _record_dropped_options(resolutions, case_id, case.dropped)
         cases.append(StudyCase.from_inputs(
             case_id=case_id,
             label=_case_design_label(case.item),

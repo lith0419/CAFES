@@ -49,7 +49,7 @@ from .reports import merge_case_records, update_study_report
 from .study_store import StudyStore
 from .case_summary import case_summary as _case_summary, comparison_table_text, observable_artifact_payload, study_summary
 from .costing import (
-    CostApprovalRequired, check_retry_budget, ensure_plan_cost_estimate,
+    CostApprovalRequired, check_retry_budget, dispatch_resource_profile, ensure_plan_cost_estimate,
     execution_resource_policy, merge_resource_policy,
 )
 from .execution_receipts import (
@@ -1138,6 +1138,7 @@ class _StudyExecution:
     preserve_plan: bool
     max_case_attempts: int
     resource_profile: Optional[str]
+    unused_resource_profile: Optional[str]
     batch_independent: bool
 
     @property
@@ -1241,7 +1242,7 @@ class _StudyExecution:
 
 def _restore_execution(plan, executor, work_dir, *, retry_guard, rerun_case_ids, rerun_statuses,
                        study_report, review_kind, collect_only, resume, max_case_attempts,
-                       resource_profile, batch_independent):
+                       resource_profile, unused_resource_profile, batch_independent):
     from .grid.execution import grid_overrides
 
     root = resolve_work_dir(work_dir).resolve()
@@ -1298,7 +1299,8 @@ def _restore_execution(plan, executor, work_dir, *, retry_guard, rerun_case_ids,
         resume=resume, had_pending=had_pending, max_case_attempts=max_case_attempts,
         # Importing historical child results also imports their active requests.
         preserve_plan=not initial_cases and (collect_only or retry_guard is not None),
-        resource_profile=resource_profile, batch_independent=batch_independent,
+        resource_profile=resource_profile, unused_resource_profile=unused_resource_profile,
+        batch_independent=batch_independent,
     )
 
 
@@ -1532,6 +1534,8 @@ def _assemble_report(run, batch_result, pending_execution, artifacts, case_repor
         report.execution['batching']['requested'] = submission['batch_independent']
         if not submission['batch_independent']:
             report.execution['strategy'] = 'sequential'
+    if run.unused_resource_profile:
+        report.execution['unused_resource_profile'] = run.unused_resource_profile
     return report, tasks_pending
 
 
@@ -1684,17 +1688,22 @@ def _run_study(
 
     executor = task_executor or get_local_executor()
     preview = plan.cost_estimate
+    unused_profile = None
     if not collect_only:
         resource_profile = resource_profile or plan.resource_policy.get('resource_profile')
         envelope = execution_resource_policy(executor, resource_profile)
         if envelope:
             plan = replace(plan, resource_policy=merge_resource_policy(plan.resource_policy, envelope))
         ensure_plan_cost_estimate(plan)
+        selected, resource_profile = resource_profile, dispatch_resource_profile(executor, resource_profile)
+        if selected != resource_profile and selected.strip().lower() != 'auto':
+            unused_profile = selected
     run = _restore_execution(
         plan, executor, work_dir, retry_guard=retry_guard, rerun_case_ids=rerun_case_ids,
         rerun_statuses=rerun_statuses, study_report=study_report, review_kind=review_kind,
         collect_only=collect_only, resume=resume, max_case_attempts=max_case_attempts,
-        resource_profile=resource_profile, batch_independent=batch_independent,
+        resource_profile=resource_profile, unused_resource_profile=unused_profile,
+        batch_independent=batch_independent,
     )
     batch = run.collect_pending()
     dispatch_ids = run.planned_submissions(batch, plan, preview if retry_guard is not None else None)

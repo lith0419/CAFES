@@ -98,7 +98,11 @@ diagnostics. They retain the Study's explicit observables wherever supported.
   `active_space.target_solver`. A diagnostic calculation can carry a
   separate CAS target while running its own method.
 - Each case applies its solver overrides together. Changing only `nroots`
-  keeps the provider. Changing only the provider retains compatible options.
+  keeps the provider. Changing the solver or method keeps the requested states
+  (`nroots`, `state_average_weights`) and orbital restart where the new choice
+  supports them. The preview lists every other inherited option as not used.
+  This applies to cases, sweeps, retries and adaptive routing. Options given
+  with the new solver must be valid for it.
   Conflicting spellings in one override fail validation. A new orbital
   selection requires its own approval.
 - Cost estimates and approval details include workflow overrides. A case

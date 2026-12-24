@@ -16,6 +16,13 @@ _NAMESPACES: dict[SolverDomain, str] = {
 }
 
 
+# These options request states or a starting point. All others tune one solver.
+_PORTABLE_OPTIONS = frozenset({
+    'nroots', 'state_average_weights', 'orbital_restart_manifest', 'orbital_restart_provenance',
+    'restart_geometry_policy', 'restart_min_active_overlap',
+})
+
+
 @dataclass(frozen=True)
 class SolverPolicy:
     name: str
@@ -58,6 +65,55 @@ def solver_policy(name: object, domain: SolverDomain = 'molecular') -> SolverPol
         adaptive_defaults=deepcopy(route.get('defaults', {})),
         adaptive_outputs=tuple(route.get('outputs', ())),
     )
+
+
+def accepted_solver_options(
+    name: object, domain: SolverDomain = 'molecular', method: str = 'casscf',
+) -> frozenset[str] | None:
+    """Name the options a solver reads for one method. None means an unknown solver."""
+    policy = solver_policy(name, domain)
+    if policy is None:
+        return None
+    if policy.uses_block2:
+        from ..providers.block2.config import block2_option_names
+
+        names: frozenset[str] = block2_option_names()
+        return names
+    registry = default_registry()
+    if domain != 'molecular':
+        entry = registry.capability(policy.name, namespace=_NAMESPACES[domain])
+        return frozenset(entry.metadata.get('solver_options', ()))
+    capability = registry.capability(method, namespace='molecular.method')
+    states = frozenset(capability.metadata['state_targets']['options'])
+    if method == 'fci':
+        return states
+    entry = registry.capability(policy.name, namespace=_NAMESPACES[domain])
+    return states | frozenset(entry.metadata.get('solver_options', ()))
+
+
+def switch_solver(
+    prior: Mapping[str, Any], name: str, *, domain: SolverDomain = 'molecular',
+    method: str = 'casscf', prior_method: str = 'casscf',
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Give inherited settings to another solver or method, returning what it cannot use.
+
+    Every stage that replaces a solver uses this rule. Only options of the
+    prior solver are dropped. A misspelled one stays for validation to report.
+    Settings supplied with the new solver are merged by the caller.
+    """
+    options = deepcopy(dict(prior.get('options') or {}))
+    source, target = solver_policy(prior.get('name'), domain), solver_policy(name, domain)
+    dropped = {}
+    if source and target:
+        known = accepted_solver_options(source.name, domain, prior_method) or frozenset()
+        accepted = accepted_solver_options(target.name, domain, method) or frozenset()
+        for key in known.intersection(options):
+            if key not in accepted or (source.name != target.name and key not in _PORTABLE_OPTIONS):
+                dropped[key] = options.pop(key)
+    solver: dict[str, Any] = {'name': name}
+    if options:
+        solver['options'] = options
+    return solver, dropped
 
 
 def automatic_cas_solver(*, large: bool) -> str:

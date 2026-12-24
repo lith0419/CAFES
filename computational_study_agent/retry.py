@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pyscf_agent.cas_solver import CAS_METHODS, request_method_name
+from pyscf_agent.cas_solver import CAS_METHODS, changes_solver, request_method_name
 from pyscf_agent.contracts import RuntimeSpec
 from pyscf_agent.registry.defaults.task_input import CAS_SOLVER_SHORTHAND
 from pyscf_agent.registry.platform import default_registry
@@ -107,9 +107,6 @@ class RetryAction:
 def retry_edits(before: Document, after: Document) -> Document:
     """Compare effective fields so changing the spelling alone is not a retry."""
     before, after = canonical_task_input(before), canonical_task_input(after)
-    removed = before.keys() - after.keys()
-    if removed:
-        raise ValueError('Retry cannot remove fields: ' + ', '.join(sorted(removed)))
     edits: Document = {}
     for key, value in after.items():
         previous = before.get(key)
@@ -121,17 +118,28 @@ def retry_edits(before: Document, after: Document) -> Document:
                     edits[key + '.' + name] = item
         elif key not in before or previous != value:
             edits[key] = value
+    # A new method can make the inherited solver inapplicable. Replaying the
+    # edits drops it as well, but no edit can remove an unrelated field.
+    removed = merge_task_inputs(before, _retry_patch(edits, before)).keys() - after.keys()
+    if removed:
+        raise ValueError('Retry cannot remove fields: ' + ', '.join(sorted(removed)))
     return edits
 
 
 def _retry_patch(overrides: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
     """Expand all edits before alias resolution. No field can shadow a sibling by order."""
-    patch: Document = {}
-    # A dotted edit changes just that leaf. CAS layers inherit options in
-    # merge_task_inputs, after checking aliases for conflicts.
+    patch = _expand_overrides(overrides, {})
+    # A dotted edit changes just that leaf. CAS layers and a new solver inherit
+    # options in merge_task_inputs, after checking aliases for conflicts.
     if (any(path.startswith('solver.') for path in overrides)
             and request_method_name(inputs) not in CAS_METHODS):
-        patch['solver'] = copy.deepcopy(inputs.get('solver') or {})
+        domain = inputs.get('task_type', 'molecular')
+        if not changes_solver(inputs, canonical_task_input(patch, task_type=domain), domain):
+            patch = _expand_overrides(overrides, {'solver': copy.deepcopy(inputs.get('solver') or {})})
+    return patch
+
+
+def _expand_overrides(overrides: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     for path, value in overrides.items():
         *parents, field = path.split('.')
         node = patch

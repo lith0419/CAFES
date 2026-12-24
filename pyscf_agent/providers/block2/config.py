@@ -117,13 +117,15 @@ class Block2DMRGConfig:
             yield current, self.adaptive_sweeps
 
 
+def block2_option_names() -> frozenset[str]:
+    return frozenset(item.name for item in fields(Block2DMRGConfig)) | {'stack_memory_gb'}
+
+
 def normalize_block2_options(options: Any = None, *, compute_2rdm: bool = False) -> Block2DMRGConfig:
     if options is not None and not isinstance(options, dict):
         raise ValueError('block2 solver.options must be an object')
     payload = dict(options or {})
-    reject_unknown_fields(payload, {item.name for item in fields(Block2DMRGConfig)} | {
-        'stack_memory_gb',
-    }, 'block2 solver.options')
+    reject_unknown_fields(payload, block2_option_names(), 'block2 solver.options')
     payload = validate_dataclass_input(payload, Block2DMRGConfig, 'block2 solver.options', strict=False)
     if 'stack_memory_gb' in payload:
         payload['stack_memory_gb'] = finite_float(payload['stack_memory_gb'], 'block2.stack_memory_gb')

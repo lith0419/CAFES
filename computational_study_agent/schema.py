@@ -281,12 +281,15 @@ class StudyPlan:
         if self.input_resolutions:
             requests = {case.case_id: case.request for case in self.cases}
             for change in payload['input_resolutions']:
-                section, _, field = change['field'].partition('.')
+                path = change['field'].split('.')
                 ids = []
                 for case_id in change['case_ids']:
-                    current = requests.get(case_id, {}).get(section)
-                    if isinstance(current, dict):
-                        current = current.get(field)
+                    current: Any = requests.get(case_id, {})
+                    for field in path:
+                        if isinstance(current, dict):
+                            current = current.get(field)
+                        elif field != 'name':
+                            current = None  # A bare solver name has no options.
                     if current == change['resolved']:
                         ids.append(case_id)
                 change['case_ids'] = ids

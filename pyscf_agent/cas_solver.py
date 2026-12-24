@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any
+from typing import Any, cast
 
 from .input_validation import reject_unknown_fields
 from .registry.defaults.task_input import CAS_SOLVER_FIELDS
-from .registry.platform import default_registry
-from .registry.solvers import solver_policy
+from .registry.solvers import SolverDomain, accepted_solver_options, solver_policy, switch_solver
 from .serialization import same_json
 
 CAS_METHODS = ('casci', 'casscf')
@@ -58,13 +57,61 @@ def active_space_solver_contract_from_request(
 
 def validate_fci_options(method: str, options: dict[str, Any]) -> None:
     """Full-space FCI and an FCI active-space solver have different option sets."""
-    registry = default_registry()
-    capability = registry.capability(method, namespace='molecular.method')
-    allowed = set(capability.metadata['state_targets']['options'])
-    if method in CAS_METHODS:
-        solver = registry.capability('fci', namespace='molecular.active_space_solver')
-        allowed.update(solver.metadata['solver_options'])
+    allowed = accepted_solver_options('fci', method=method) or ()
     reject_unknown_fields(options, allowed, f'{method} FCI solver.options')
+
+
+def _named_solver(layer: dict[str, Any], domain: str) -> str | None:
+    """A model method other than its HF reference is shorthand for the solver."""
+    solver = layer.get('solver')
+    name = solver.get('name') if isinstance(solver, dict) else None
+    if not name and domain == 'model_hamiltonian':
+        name = request_method_name(layer)
+        name = None if name == 'hf' else name
+    return name if isinstance(name, str) and name else None
+
+
+def changes_solver(prior: dict[str, Any], patch: dict[str, Any], domain: str) -> bool:
+    before, after = _named_solver(prior, domain), _named_solver(patch, domain)
+    if not before or not after or before == after:
+        return False
+    if domain not in ('molecular', 'model_hamiltonian'):
+        return True
+    known = cast(SolverDomain, domain)
+    old, new = solver_policy(before, known), solver_policy(after, known)
+    return (old.name if old else before) != (new.name if new else after)
+
+
+def adopt_solver(prior: dict[str, Any], patch: dict[str, Any], domain: str, dropped: dict[str, Any] | None) -> None:
+    """Fit the inherited solver to the next layer before that layer is merged."""
+    if domain not in ('molecular', 'model_hamiltonian') or not isinstance(prior.get('solver', {}), dict):
+        return
+    inherited = prior.get('solver', {})
+    old_method, method = request_method_name(prior), request_method_name(patch) or request_method_name(prior)
+    before = _named_solver(prior, domain)
+    unused: dict[str, Any] = {}
+    if domain == 'model_hamiltonian':
+        name = _named_solver(patch, domain)
+        if not name or not changes_solver(prior, patch, domain):
+            return
+        prior['solver'], unused = switch_solver({**inherited, 'name': before}, name, domain='model_hamiltonian')
+        fields = prior.get('method')
+        if isinstance(fields, dict) and fields.get('name') not in (None, 'hf'):
+            fields['name'] = name
+    elif inherited and (method != old_method or changes_solver(prior, patch, domain)):
+        if method in CAS_METHODS or method == 'fci':
+            # Options without a solver name belong to the default FCI solver.
+            before = before or 'fci'
+            name = 'fci' if method == 'fci' else _named_solver(patch, domain) or before
+            prior['solver'], unused = switch_solver(
+                {**inherited, 'name': before}, name, method=method,
+                prior_method=old_method if old_method in (*CAS_METHODS, 'fci') else 'casscf',
+            )
+        else:
+            # The other molecular methods have no active-space solver.
+            unused = prior.pop('solver').get('options') or {}
+    if dropped is not None:
+        dropped.update(unused)
 
 
 def normalize_cas_solver(layer: dict[str, Any]) -> None:

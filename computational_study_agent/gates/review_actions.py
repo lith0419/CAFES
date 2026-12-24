@@ -6,7 +6,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from pyscf_agent.lifecycle import ensure_lifecycle, transition_lifecycle
 from pyscf_agent.input_validation import boolean, integer
-from pyscf_agent.registry.solvers import solver_policy
+from pyscf_agent.registry.solvers import solver_policy, switch_solver
 from pyscf_agent.providers.libdmet.recovery import dmet_task_recovery
 
 from ..adaptive.active_space_contracts import (
@@ -666,8 +666,8 @@ def _prepare_recovery(review: _Review, adaptive, lifecycle):
                     f'{case_id}: the current result does not support a total-spin retry. Review the case details.'
                 )
         elif request.get('task_type') == 'model_hamiltonian' or request.get('model_hamiltonian'):
-            request['solver'] = {'name': 'fci'}
-            layout['solver'] = 'fci'
+            request['solver'], _ = switch_solver(request.get('solver') or {}, 'fci', domain='model_hamiltonian')
+            layout['solver'] = request['solver']
         else:
             if active_space_solver_contract_from_request(request)[1].get('total_spin') is not None:
                 raise StudyReviewActionError('Standalone FCI cannot preserve the requested CAS total spin.')

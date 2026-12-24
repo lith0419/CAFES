@@ -193,7 +193,9 @@ class PlannerWebUiTests(StudyAgentTestCase):
             { field: 'method.name', supplied: 'Kohn-Sham', resolved: 'dft', case_ids: ['case-0001'] },
             { field: 'solver.name', supplied: '<solver>', resolved: 'fci',
               case_ids: Array.from({ length: 500 }, (_, i) => 'scan-' + i) },
+            { field: 'solver.options.sweeps', supplied: '12', resolved: null, case_ids: ['case-0002'] },
           ] });
+          assert.match(summary.innerHTML, /solver.options.sweeps.*12.*→ not used.*case-0002/);
           assert.match(summary.innerHTML, /method.name.*Kohn-Sham.*→.*dft.*case-0001/);
           assert.match(summary.innerHTML, /solver.name.*&lt;solver&gt;.*→.*fci.*500 cases/);
           assert.doesNotMatch(summary.innerHTML, /scan-|<solver>/);
