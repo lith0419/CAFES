@@ -12,6 +12,8 @@ import math
 import re
 from decimal import Decimal
 
+from ..capabilities import default_study_capabilities
+
 
 AXES = ('U', 'V', 't', 'epsilon')
 METRICS = {
@@ -271,6 +273,9 @@ def metric_sample(record, metric, case, row):
             value = energy / len(case.model_spec['sites'])
         scope = {'unit': results.get('energy_unit', case.model_spec.get('energy_unit')),
                  'site_count': len(case.model_spec['sites'])}
+    elif name in default_study_capabilities().model_solver_results(results.get('solver') or ''):
+        value = results.get(name)
+        scope = {'source': results['solver']}
     else:
         diagnostic, field = METRICS[name]
         diagnostics = (results.get('strong_correlation_diagnostics') or {}).get('diagnostics') or []

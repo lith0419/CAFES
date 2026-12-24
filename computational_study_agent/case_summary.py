@@ -250,6 +250,9 @@ def _add_model_scalar_summary(row: Dict[str, Any], case: StudyCase, results: Dic
         row['max_double_excitation_amplitude'] = max_t2
     for metric in MODEL_POSTPROCESSING_METRICS:
         field = metric.comparison_field or metric.id
+        if results.get(metric.id) is not None:
+            row[field] = results[metric.id]
+            continue
         diagnostic_name = metric.metadata.get('diagnostic_name')
         if not diagnostic_name:
             continue

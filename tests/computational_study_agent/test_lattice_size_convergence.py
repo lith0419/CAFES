@@ -66,6 +66,19 @@ class LatticeSizeConvergenceTests(unittest.TestCase):
             self.assertEqual({site['U'] for site in case.model_spec['sites']}, {8})
             self.assertEqual({bond['effective_V'] for bond in case.model_spec['bonds']}, {1})
             self.assertNotIn('strong_correlation_diagnostics', case.request['analysis']['outputs'])
+        from computational_study_agent.case_summary import case_summary
+        from computational_study_agent.grid.refinement import metric_sample
+
+        metric = 'mean_double_occupancy'
+        direct = StudyApplicationService().build_plan({**spec, 'observables': ['energy_per_site', metric]})
+        case = direct.cases[0]
+        record = _record(case)
+        task = record['task_report']
+        task['structured_results'].update(solver='kuhf', task_type='model_hamiltonian')
+        row = case_summary(case, task, direct.observables, Path.cwd())
+        self.assertEqual(row[metric], 0.1)
+        self.assertNotIn('strong_correlation_diagnostics', direct.observables)
+        self.assertEqual(metric_sample(record, {'name': metric}, case, row)[0], row[metric])
         self.assertEqual(plan.cost_estimate['cases'][0]['norb'], 8)
         self.assertEqual(plan.cost_estimate['cases'][-1]['norb'], 32)
         plan.cases[0].request['solver']['options']['kmesh'] = [3, 3]

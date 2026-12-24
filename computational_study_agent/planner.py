@@ -72,11 +72,19 @@ def _implicit_model_diagnostics(solver, options, inputs):
     }))
 
 
-def _model_study_observables(observables: Any, registry: StudyCapabilityView) -> List[str]:
-    """Resolve derived metrics and include the common model diagnostic bundle."""
-    values = [registry.model_observable_output(value) or value for value in (observables or ['energy'])]
-    if 'strong_correlation_diagnostics' not in values:
-        values.append('strong_correlation_diagnostics')
+def _model_study_observables(observables, cases, registry):
+    """Display direct solver metrics and only the diagnostics that were requested."""
+    solvers = {case.model_spec['solver'] for case in cases}
+    direct = {key for solver in solvers for key in registry.model_solver_results(solver)}
+    values = [name if name in direct else registry.model_observable_output(name) or name
+              for name in observables]
+    diagnostics = 'strong_correlation_diagnostics'
+    for case in cases:
+        analysis = case.request.get('analysis')
+        outputs = analysis.get('outputs') if isinstance(analysis, dict) else case.request.get('outputs')
+        if isinstance(outputs, (str, list, tuple)) and diagnostics in outputs:
+            values.append(diagnostics)
+            break
     return list(dict.fromkeys(values))
 
 
@@ -880,10 +888,7 @@ def build_study_plan(spec: Any, registry: StudyCapabilityView = None) -> StudyPl
         workflow_provenance['lattice_size_convergence'] = copy.deepcopy(size_policy)
     observables = list(study_spec.observables or ['energy'])
     if system_type == 'model_hamiltonian':
-        if size_policy:
-            observables = [capability_registry.model_observable_output(value) or value for value in observables]
-        else:
-            observables = _model_study_observables(observables, capability_registry)
+        observables = _model_study_observables(observables, cases, capability_registry)
     plan = StudyPlan(
         study_id=make_run_id(),
         name=study_spec.name,
