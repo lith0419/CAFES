@@ -112,6 +112,7 @@ class LatticeSizeScanTests(unittest.TestCase):
         for sweep in ({'Lx': [2], 'Ly': [2, 4, 6]}, {'Ly': [6], 'Lx': [2, 4, 6]}):
             s = study()
             s['sweep'] = sweep
+            s['base_model_spec']['nsites'] = len(s['base_model_spec']['sites'])
             before = copy.deepcopy(s)
             plan = build_study_plan(s)
             self.assertEqual(s, before)
@@ -121,6 +122,7 @@ class LatticeSizeScanTests(unittest.TestCase):
                 m = c.model_spec
                 self.assertEqual(graph_signature(m), graph_signature(honeycomb(lx, ly)))
                 self.assertEqual(len(m['sites']), 2 * lx * ly)
+                self.assertEqual(m['nsites'], len(m['sites']))
                 self.assertEqual(len(m['bonds']), 3 * lx * ly)
                 self.assertEqual(m['nelec'], [lx * ly, lx * ly])
                 degrees = Counter(
@@ -137,6 +139,8 @@ class LatticeSizeScanTests(unittest.TestCase):
                 self.assertEqual(config['fragment_site_counts'], [4] * (lx * ly // 2))
 
     def test_two_cell_source_has_unambiguous_periodic_seams(self):
+        with self.assertRaisesRegex(ValueError, 'nsites'):
+            resize_periodic_lattice(dict(honeycomb(2, 2), nsites=48), {'Lx': 6, 'Ly': 4})
         self.assertEqual(
             graph_signature(
                 resize_periodic_lattice(honeycomb(2, 2), {'Lx': 6, 'Ly': 4})

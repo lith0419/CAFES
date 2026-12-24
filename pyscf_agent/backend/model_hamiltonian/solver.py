@@ -7,7 +7,7 @@ from dataclasses import asdict
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...contracts import RuntimeSpec
-from ...input_validation import validate_dataclass_input
+from ...input_validation import reject_unknown_fields, validate_dataclass_input
 from ...model_input import auxiliary_model_reference
 from ...registry import default_registry
 from ...registry.platform import minimum_output_roots
@@ -234,8 +234,32 @@ def _normalize_model_outputs(outputs: Any = None) -> List[str]:
     return normalized_outputs or ['energy']
 
 
+class ModelSolverOptionError(ValueError):
+    """Keep the same option error available to both validation and direct execution."""
+
+    def __init__(self, code: str, message: str, **details: Any):
+        super().__init__(message)
+        self.code = code
+        self.details = details
+
+
 def _model_root_count(solver_name: str, outputs: List[str], solver_options: Any = None) -> int:
-    options = solver_options if isinstance(solver_options, dict) else {}
+    options = solver_options if solver_options is not None else {}
+    if not isinstance(options, dict):
+        raise ValueError('solver.options must be an object')
+    if solver_name not in ('fci', 'block2_dmrg') and (
+        'nroots' in options or 'excited_states' in outputs
+    ):
+        raise ModelSolverOptionError(
+            'model_roots_require_eigensolver',
+            'Low-lying roots are supported only by FCI and block2 DMRG model solvers.',
+            solver=solver_name, supported_solvers=['fci', 'block2_dmrg'],
+        )
+    # Provider-specific parsers own their full option schemas, including workflow overrides.
+    if solver_name not in ('block2_dmrg', 'dmet', 'kuhf'):
+        capability = default_registry().capability(solver_name, namespace='model_hamiltonian.solver')
+        if capability:
+            reject_unknown_fields(options, capability.metadata.get('solver_options', {}), f'{solver_name} solver.options')
     minimum_roots = minimum_output_roots('model_hamiltonian', outputs)
     if solver_name == 'block2_dmrg' and 'gap' in outputs:
         # DMRG estimates a gap from targeted roots. FCI uses the dense spectrum.
@@ -243,22 +267,20 @@ def _model_root_count(solver_name: str, outputs: List[str], solver_options: Any 
     raw_nroots = options.get('nroots')
     if raw_nroots is None:
         raw_nroots = minimum_roots
-    if isinstance(raw_nroots, bool):
-        raise ValueError('solver.options.nroots must be a positive integer.')
     try:
         nroots = int(raw_nroots)
-    except (TypeError, ValueError) as exc:
-        raise ValueError('solver.options.nroots must be a positive integer.') from exc
-    if nroots <= 0 or str(raw_nroots).strip() not in (str(nroots), '{0}.0'.format(nroots)):
-        raise ValueError('solver.options.nroots must be a positive integer.')
-    if solver_name not in ('fci', 'block2_dmrg') and (
-        'nroots' in options or 'excited_states' in outputs
-    ):
-        raise ValueError(
-            'Low-lying roots are supported only by FCI and block2 DMRG model solvers.'
+    except (TypeError, ValueError, OverflowError):
+        nroots = 0
+    if isinstance(raw_nroots, bool) or nroots <= 0 or str(raw_nroots).strip() not in (str(nroots), f'{nroots}.0'):
+        raise ModelSolverOptionError(
+            'invalid_model_nroots', 'solver.options.nroots must be a positive integer.', nroots=raw_nroots,
         )
     if nroots < minimum_roots:
-        raise ValueError('Request at least two roots for the selected outputs or omit solver.options.nroots.')
+        raise ModelSolverOptionError(
+            'excited_states_require_multiple_roots',
+            'Request at least two roots for the selected outputs or omit solver.options.nroots.',
+            nroots=nroots, minimum_roots=minimum_roots,
+        )
     return nroots
 
 
@@ -296,6 +318,7 @@ def _run_model_post_hf_solver(
     solver_name: str,
     outputs: List[str],
     *,
+    requested_root_count: int,
     solver_options: Any = None,
     scratch_directory: Optional[str] = None,
     runtime: Optional[RuntimeSpec] = None,
@@ -305,7 +328,6 @@ def _run_model_post_hf_solver(
     from pyscf import cc, fci, mp  # pylint: disable=import-outside-toplevel
 
     nelec = tuple(metadata['nelec'])
-    requested_root_count = _model_root_count(solver_name, outputs, solver_options)
     if solver_name == 'dmet':
         if embedding_provider == 'libdmet2':
             from ...providers.libdmet2.model import run_hubbard_dmet  # pylint: disable=import-outside-toplevel
@@ -669,6 +691,7 @@ def run_model_hamiltonian_solver(
     )
     if validation_errors:
         raise ValueError('; '.join(validation_errors))
+    requested_root_count = _model_root_count(normalized_solver, normalized_outputs, solver_options)
     if normalized_solver == 'kuhf':
         from .kuhf import run_periodic_kuhf
 
@@ -695,6 +718,7 @@ def run_model_hamiltonian_solver(
         metadata,
         normalized_solver,
         normalized_outputs,
+        requested_root_count=requested_root_count,
         solver_options=solver_options,
         scratch_directory=scratch_directory,
         runtime=runtime,

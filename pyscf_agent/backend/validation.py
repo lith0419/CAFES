@@ -626,7 +626,12 @@ def _validate_block2_outputs(task_spec: TaskSpec, errors: List[Dict[str, Any]]) 
     return options
 
 
+_SPIN_CONSTRAINT_FIELDS = {'total_spin', 'spin_penalty_shift'}
+
+
 def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any]) -> List[Dict[str, Any]]:
+    from .model_hamiltonian.solver import ModelSolverOptionError, _model_root_count
+
     errors = []
     solver_name = default_registry().canonical_capability_id(
         task_spec.solver.name, namespace='model_hamiltonian.solver',
@@ -675,47 +680,18 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
                 details={'solver': 'dmet'},
             ))
         return errors
-    requests_roots = 'excited_states' in task_spec.analysis.outputs or 'nroots' in options
-    if requests_roots and solver_name not in ('fci', 'block2_dmrg'):
-        errors.append(_make_error(
-            'validation',
-            'model_roots_require_eigensolver',
-            'Low-lying roots are supported only by FCI and block2 DMRG model solvers.',
-            details={'solver': solver_name, 'supported_solvers': ['fci', 'block2_dmrg']},
-        ))
-        return errors
-    if not requests_roots:
-        return errors
-    minimum_roots = minimum_output_roots('model_hamiltonian', task_spec.analysis.outputs)
-    block2_gap = solver_name == 'block2_dmrg' and 'gap' in task_spec.analysis.outputs
-    if block2_gap:
-        minimum_roots = max(2, minimum_roots)
-    raw_nroots = options.get('nroots')
-    if raw_nroots is None:
-        raw_nroots = minimum_roots
+    # _validate_total_spin_scope already reports these with a more specific diagnostic.
+    if _SPIN_CONSTRAINT_FIELDS.intersection(options):
+        options = {key: value for key, value in options.items() if key not in _SPIN_CONSTRAINT_FIELDS}
     try:
-        nroots = int(raw_nroots)
-        integer_text = str(raw_nroots).strip() in (str(nroots), '{0}.0'.format(nroots))
-    except (TypeError, ValueError):
-        nroots = 0
-        integer_text = False
-    if isinstance(raw_nroots, bool) or nroots <= 0 or not integer_text:
-        errors.append(_make_error(
-            'validation',
-            'invalid_model_nroots',
-            'solver.options.nroots must be a positive integer.',
-            details={'nroots': raw_nroots},
-        ))
+        nroots = _model_root_count(solver_name, task_spec.analysis.outputs, options)
+    except ModelSolverOptionError as exc:
+        errors.append(_make_error('validation', exc.code, str(exc), details=exc.details))
         return errors
-    if nroots < minimum_roots:
-        errors.append(_make_error(
-            'validation', 'excited_states_require_multiple_roots',
-            'Request at least two roots for the block2 gap or omit solver.options.nroots.'
-            if block2_gap else 'Request at least two roots for excited_states or omit solver.options.nroots.',
-            details={'nroots': nroots, 'minimum_roots': minimum_roots},
-        ))
+    except ValueError as exc:
+        errors.append(_make_error('validation', 'invalid_model_solver_options', str(exc)))
         return errors
-    if solver_name in ('fci', 'block2_dmrg'):
+    if nroots > 1:
         sites = model_spec.get('sites') if isinstance(model_spec, dict) else None
         nelec = model_spec.get('nelec') if isinstance(model_spec, dict) else None
         if isinstance(sites, list) and isinstance(nelec, (list, tuple)) and len(nelec) == 2:
@@ -742,7 +718,7 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
 
 
 def _validate_total_spin_scope(task_spec: TaskSpec) -> List[Dict[str, Any]]:
-    if not {'total_spin', 'spin_penalty_shift'}.intersection(task_spec.solver.options):
+    if not _SPIN_CONSTRAINT_FIELDS.intersection(task_spec.solver.options):
         return []
     solver = task_spec.solver.name or 'fci'
     # Molecular CAS defaults to restricted when no reference is specified.
@@ -767,7 +743,7 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
     if active_space_solver == 'block2_dmrg':
         solver_options = _validate_block2_outputs(task_spec, errors)
     spin_target = None
-    if 'total_spin' in solver_options or 'spin_penalty_shift' in solver_options:
+    if _SPIN_CONSTRAINT_FIELDS.intersection(solver_options):
         from .correlation.cas_execution import normalize_total_spin_options
         try:
             spin_target = normalize_total_spin_options(solver_options, int(task_spec.system.spin or 0))

@@ -40,10 +40,14 @@ class ModelOperationContractTests(unittest.TestCase):
         ]:
             with self.subTest(operation=operation):
                 edited = apply_model_operations(self.model, [
-                    {'op': operation, 'sites': [0, 2], 'parameter': 'U', **value},
+                    {'op': operation, 'sites': [0, 2, '0'], 'parameter': 'U', **value},
                 ])
                 self.assertEqual([s['U'] for s in edited['sites']], [expected, 4, expected])
                 self.assertEqual([s['U'] for s in self.model['sites']], [4, 4, 4])
+                with self.assertRaisesRegex(ValueError, 'finite number'):
+                    apply_model_operations(self.model, [
+                        {'op': operation, 'site': 0, 'parameter': 'U', 'value': True},
+                    ])
 
     def test_site_ids_are_lossless_integers(self):
         for target in ({'site': 1.5}, {'site': True}, {'sites': [[0, 2]]},

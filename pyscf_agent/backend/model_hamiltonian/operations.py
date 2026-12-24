@@ -168,7 +168,9 @@ def _site_ids_from_selector(model_spec: Dict[str, Any], selector: Dict[str, Any]
             return []
         if str(model_spec.get('boundary') or 'open').strip().lower() == 'periodic':
             raise ValueError('boundary_sites requires an open lattice; a periodic one has no edge')
-        tolerance = float(selector.get('tolerance', 1e-8))
+        tolerance = finite_float(selector.get('tolerance', 1e-8), 'selector.tolerance')
+        if tolerance < 0:
+            raise ValueError('selector.tolerance must be non-negative')
         coordinates = dict(zip(('x', 'y'), zip(*_site_positions(sites))))
         extent = {axis: max(values) - min(values) for axis, values in coordinates.items()}
         # An axis along which the lattice does not extend has no edge.
@@ -186,22 +188,23 @@ def _site_ids_from_selector(model_spec: Dict[str, Any], selector: Dict[str, Any]
                 for axis in axes
             )
         ]
-    if kind == 'nearest_to':
-        x_target = float(selector.get('x', 0.0))
-        y_target = float(selector.get('y', 0.0))
-        count = integer(selector.get('count', 1), 'selector.count')
+    if kind in ('nearest_to', 'within_radius'):
+        x_target = finite_float(selector.get('x', 0.0), 'selector.x')
+        y_target = finite_float(selector.get('y', 0.0), 'selector.y')
         distances = [(x - x_target) ** 2 + (y - y_target) ** 2 for x, y in _site_positions(sites)]
+        if kind == 'within_radius':
+            radius = finite_float(selector.get('radius', 0.0), 'selector.radius')
+            if radius < 0:
+                raise ValueError('selector.radius must be non-negative')
+            return [
+                int(site['id']) for site, d2 in zip(sites, distances)
+                if 'id' in site and d2 <= radius ** 2
+            ]
+        count = integer(selector.get('count', 1), 'selector.count')
+        if count < 1:
+            raise ValueError('selector.count must be positive')
         ranked = sorted(range(len(sites)), key=distances.__getitem__)
         return [int(sites[index]['id']) for index in ranked[:count] if 'id' in sites[index]]
-    if kind == 'within_radius':
-        x_target = float(selector.get('x', 0.0))
-        y_target = float(selector.get('y', 0.0))
-        radius2 = float(selector.get('radius', 0.0)) ** 2
-        return [
-            int(site['id'])
-            for site, (x, y) in zip(sites, _site_positions(sites))
-            if 'id' in site and (x - x_target) ** 2 + (y - y_target) ** 2 <= radius2
-        ]
     raise ValueError('Unsupported site selector: {0}'.format(kind or selector))
 
 
@@ -277,7 +280,7 @@ def _operation_value(operation: Dict[str, Any], mode: str) -> float:
     field = {'set': 'value', 'shift': 'shift', 'scale': 'factor'}[mode]
     if field not in operation and 'value' not in operation:
         raise ValueError('{0} operation requires {1}'.format(mode, field))
-    return float(operation.get(field, operation.get('value')))
+    return finite_float(operation.get(field, operation.get('value')), field)
 
 
 def _set_site_parameter(model_spec: Dict[str, Any], operation: Dict[str, Any], mode: str) -> None:
@@ -289,10 +292,10 @@ def _set_site_parameter(model_spec: Dict[str, Any], operation: Dict[str, Any], m
     site_ids = resolve_site_ids(model_spec, operation)
     if not site_ids:
         raise ValueError('Site selector did not match any sites')
-    for site_id in site_ids:
+    for site_id in dict.fromkeys(site_ids):
         if site_id not in lookup:
             raise ValueError('Unknown site id: {0}'.format(site_id))
-        current = float(lookup[site_id].get(parameter, 0.0))
+        current = finite_float(lookup[site_id].get(parameter, 0.0), parameter)
         lookup[site_id][parameter] = {
             'set': value,
             'shift': current + value,
@@ -314,7 +317,7 @@ def _set_bond_parameter(model_spec: Dict[str, Any], operation: Dict[str, Any], m
         if bond_id not in lookup:
             raise ValueError('Unknown bond id: {0}'.format(bond_id))
         bond = lookup[bond_id]
-        current = float(bond.get('effective_' + parameter, bond.get(parameter, 0.0)))
+        current = finite_float(bond.get('effective_' + parameter, bond.get(parameter, 0.0)), parameter)
         lookup[bond_id][parameter] = {
             'set': value,
             'shift': current + value,

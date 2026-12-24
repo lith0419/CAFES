@@ -491,12 +491,18 @@ def _molecular_cases(spec: StudySpec, registry: StudyCapabilityView, resolutions
     return cases
 
 
-def _load_base_model_spec(spec: StudySpec) -> Dict[str, Any]:
+def load_study_model(spec: StudySpec) -> Dict[str, Any]:
+    """Read the selected model before any single-task solver defaults are applied."""
     if spec.base_model_input_file:
-        return normalize_model_spec(load_model_spec_from_file(spec.base_model_input_file))
-    if spec.base_model_spec:
-        return normalize_model_spec(copy.deepcopy(spec.base_model_spec))
+        return load_model_spec_from_file(spec.base_model_input_file)
+    if spec.base_model_spec and isinstance(spec.base_model_spec, dict):
+        return spec.base_model_spec
     raise ValueError('Model Hamiltonian studies require base_model_spec or base_model_input_file')
+
+
+def _load_base_model_spec(spec: StudySpec) -> Dict[str, Any]:
+    """Normalize a selected template for frozen grids and reciprocal-space scans."""
+    return normalize_model_spec(load_study_model(spec))
 
 
 def _validate_model_sweep(sweep: Dict[str, List[Any]], registry: StudyCapabilityView) -> None:
@@ -550,12 +556,39 @@ def _check_grid_effects(case_design: Dict[str, Any], cases: List[StudyCase]) -> 
             )
 
 
-def _model_solver_contract(value: Any) -> tuple[str, Dict[str, Any]]:
+def _model_solver_contract(value: Any, path: str = 'solver') -> SolverSpec:
     # solver_contract extracts only name and options. Validate the envelope
     # before that conversion can hide a misspelled field or malformed options.
     if isinstance(value, dict):
-        validate_dataclass_input(value, SolverSpec, 'solver')
-    return solver_contract(value)
+        validate_dataclass_input(value, SolverSpec, path)
+        if 'name' in value and not isinstance(value['name'], str):
+            raise ValueError(f'{path}.name must be a string')
+    elif value is not None and not isinstance(value, str):
+        raise ValueError(f'{path} must be a name or an object')
+    return SolverSpec(*solver_contract(value))
+
+
+class MissingModelSolver(ValueError):
+    """A Study requires an explicit choice, including one supplied by a solver sweep."""
+
+
+def study_model_solvers(
+    spec: StudySpec, model: Dict[str, Any], *, policy_solver: str = '',
+) -> tuple[SolverSpec, SolverSpec]:
+    """Resolve the model and task choices once, before expanding the cases."""
+    if not isinstance(spec.base_task, dict):
+        raise ValueError('base_task must be an object')
+    path = 'base_model_input_file' if spec.base_model_input_file else 'base_model_spec'
+    embedded = _model_solver_contract(model.get('solver'), path + '.solver')
+    selected = _model_solver_contract(model_solver_input(spec.base_task, policy_solver or embedded.name))
+    sweep = spec.sweep if not spec.case_design and isinstance(spec.sweep, dict) else {}
+    if not selected.name and not sweep.get('solver'):
+        raise MissingModelSolver(
+            'Model Hamiltonian studies require an explicit solver. Recommended: fci for small exact '
+            'benchmarks, block2_dmrg or dmet for supported larger correlated models, ccsd/ccsd_t for '
+            'approximate correlated comparisons, or mp2 when explicitly requested.'
+        )
+    return embedded, selected
 
 
 @dataclass(frozen=True)
@@ -578,25 +611,22 @@ def _model_cases(
     resolutions=None,
     reciprocal_template: Dict[str, Any] | None = None,
 ) -> List[StudyCase]:
-    if not isinstance(spec.base_task, dict):
-        raise ValueError('base_task must be an object')
-    base_model_spec = reciprocal_template if reciprocal_template is not None else _load_base_model_spec(spec)
-    base_model_solver, base_model_solver_options = solver_contract(base_model_spec.get('solver'))
-    default_solver_value = model_solver_input(spec.base_task, base_model_solver)
-    base_model_solver = registry.canonical_model_solver(base_model_solver) or base_model_solver
-    if not default_solver_value and not (isinstance(spec.sweep, dict) and spec.sweep.get('solver')):
-        raise ValueError('Model Hamiltonian studies require an explicit solver')
-    default_solver_name, default_solver_options = _model_solver_contract(default_solver_value)
-    default_solver = registry.canonical_model_solver(default_solver_name) or default_solver_name
-    if not default_solver_options and default_solver == base_model_solver:
-        default_solver_options = base_model_solver_options
+    if not spec.case_design:
+        _validate_model_sweep(spec.sweep, registry)
+    source = reciprocal_template if reciprocal_template is not None else load_study_model(spec)
+    embedded, selected = study_model_solvers(spec, source)
+    base_model_spec = normalize_model_spec(source) if reciprocal_template is None else source
+    default_solver = registry.canonical_model_solver(selected.name) or selected.name
+    options_by_solver = {
+        registry.canonical_model_solver(choice.name): choice.options
+        for choice in (embedded, selected) if choice.options
+    }
     prepared = []
     is_grid = bool(spec.case_design) and _case_design_mode(spec.case_design) == 'grid'
     grid_bindings = set(SIZE_AXES)
     if spec.case_design:
         case_items = _case_design_case_items(spec.case_design)
     else:
-        _validate_model_sweep(spec.sweep, registry)
         case_items = ({'variables': variables} for variables in _cartesian_product(spec.sweep))
     for index, case_item in enumerate(case_items, start=1):
         variables = case_item.get('variables') or {}
@@ -621,31 +651,23 @@ def _model_cases(
                 if parameter == 'solver' or parameter in SIZE_AXES:
                     continue
                 set_model_parameter(model_spec, parameter, value)
-        model_solver_name, model_solver_options = solver_contract(model_spec.get('solver'))
-        model_solver = registry.canonical_model_solver(model_solver_name) or model_solver_name
         operation_solver = next((
             op.get('solver') or op.get('value') for op in reversed(operations)
             if str(op.get('op') or op.get('operation')).strip() == 'change_solver'
         ), None)
-        source_solver = variables.get('solver') or operation_solver or default_solver_value
-        solver_value = model_solver_input(updates, source_solver)
-        solver_name, solver_options = _model_solver_contract(solver_value)
-        solver = registry.canonical_model_solver(solver_name)
+        source_solver = variables.get('solver') or operation_solver or selected.name
+        choice = _model_solver_contract(model_solver_input(updates, source_solver))
+        solver = registry.canonical_model_solver(choice.name)
         if not solver:
-            if solver_name:
-                raise ValueError(registry.unsupported_solver_message(solver_name))
+            if choice.name:
+                raise ValueError(registry.unsupported_solver_message(choice.name))
             raise ValueError('Model Hamiltonian study case requires an explicit solver')
-        if not solver_options:
-            if solver == default_solver:
-                solver_options = copy.deepcopy(default_solver_options)
-            elif solver == base_model_solver:
-                solver_options = copy.deepcopy(base_model_solver_options)
-            elif solver == model_solver:
-                solver_options = copy.deepcopy(model_solver_options)
+        inherited = options_by_solver.get(solver, selected.options if not selected.name else {})
+        solver_options = {**copy.deepcopy(inherited), **choice.options}
         if is_grid and 'solver' in variables:
-            axis_solver, axis_options = _model_solver_contract(variables['solver'])
-            if (registry.canonical_model_solver(axis_solver) != solver
-                    or any(solver_options.get(k) != v for k, v in axis_options.items())):
+            axis = _model_solver_contract(variables['solver'])
+            if (registry.canonical_model_solver(axis.name) != solver
+                    or any(solver_options.get(k) != v for k, v in axis.options.items())):
                 raise ValueError(
                     'Grid solver {0!r} conflicts with the resolved solver in case {1}. '
                     'Remove the conflicting solver override.'.format(variables['solver'], index)
@@ -736,7 +758,7 @@ def _lattice_size_cases(study_spec: StudySpec, registry: StudyCapabilityView, po
         template_size = {axis: min(size, 4) for axis, size in zip(SIZE_AXES, repetitions)}
         model_template = resize_periodic_lattice(model_template, template_size)
     case_spec = copy.copy(study_spec)
-    _, options = _model_solver_contract(study_spec.base_task.get('solver'))
+    options = _model_solver_contract(study_spec.base_task.get('solver')).options
     case_spec.base_task = {**study_spec.base_task, 'solver': size_check.SOLVER_ID}
     case_spec.case_design = size_check.case_design(policy, options)
     return _model_cases(case_spec, registry, resolutions=resolutions, reciprocal_template=model_template), policy

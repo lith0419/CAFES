@@ -10,13 +10,12 @@ from .capabilities import (
     default_study_capabilities,
     molecular_request_contract_issues,
 )
-from .planner import build_study_plan
+from .planner import MissingModelSolver, build_study_plan, load_study_model, study_model_solvers
 from .schema import StudyPlan, StudySpec, check_design_fields, observables_shape_issue
 from .transformations import validate_model_parameter_updates
 from .costing import estimate_case_cost
 from .normalization import (
     canonical_task_input,
-    model_solver_input,
     normalize_study_mode,
     normalize_system_type,
     solver_contract,
@@ -325,35 +324,30 @@ def validate_study_spec(spec: Any, registry: StudyCapabilityView = None) -> List
     if system_type == 'model_hamiltonian':
         if not study_spec.base_model_spec and not study_spec.base_model_input_file:
             issues.append(_issue('error', 'missing_model_spec', 'Model Hamiltonian studies require base_model_spec or base_model_input_file', 'base_model_spec'))
-        solver_path = 'base_task.solver'
-        base_solver = None
-        if isinstance(study_spec.base_task, dict):
-            base_solver, _ = solver_contract(model_solver_input(study_spec.base_task))
-            if base_solver and not solver_contract(study_spec.base_task.get('solver'))[0]:
-                solver_path = 'base_task.method'
-        if not base_solver and (
-            not study_spec.base_model_input_file
-            and isinstance(study_spec.base_model_spec, dict)
-        ):
-            base_solver, _ = solver_contract(study_spec.base_model_spec.get('solver'))
-            solver_path = 'base_model_spec.solver'
-        if size_policy and isinstance(study_spec.base_task, dict) and not study_spec.base_task.get('solver'):
-            base_solver = size_check.SOLVER_ID
-        has_solver_sweep = isinstance(study_spec.sweep, dict) and isinstance(study_spec.sweep.get('solver'), list) and bool(study_spec.sweep.get('solver'))
-        if not base_solver and not has_solver_sweep:
-            issues.append(_issue(
-                'error',
-                'missing_model_solver',
-                'Model Hamiltonian studies require an explicit solver. Recommended: fci for small exact benchmarks, block2_dmrg or dmet for supported larger correlated models, ccsd/ccsd_t for approximate correlated comparisons, or mp2 when explicitly requested.',
-                'base_task.solver',
-            ))
-        elif base_solver and not capability_registry.supports_model_solver(base_solver):
+            return issues
+        source_path = 'base_model_input_file' if study_spec.base_model_input_file else 'base_model_spec'
+        try:
+            model = load_study_model(study_spec)
+        except (ValueError, OSError, SyntaxError) as exc:
+            return [*issues, _issue('error', 'invalid_base_model_spec', str(exc), source_path)]
+        try:
+            _, selected = study_model_solvers(
+                study_spec, model, policy_solver=size_check.SOLVER_ID if size_policy else '',
+            )
+        except MissingModelSolver as exc:
+            return [*issues, _issue('error', 'missing_model_solver', str(exc), 'base_task.solver')]
+        except ValueError as exc:
+            return [*issues, _issue('error', 'invalid_task_input', str(exc), 'base_task.solver')]
+        base_solver = selected.name
+        if base_solver and not capability_registry.supports_model_solver(base_solver):
+            solver_path = 'base_task.solver' if solver_contract(study_spec.base_task.get('solver'))[0] else (
+                'base_task.method' if 'method' in study_spec.base_task else source_path + '.solver'
+            )
             issues.append(_issue('error', 'unsupported_model_solver',
                                  capability_registry.unsupported_solver_message(base_solver), solver_path))
-        if study_spec.base_model_spec and not study_spec.base_model_input_file:
-            solver = capability_registry.canonical_model_solver(base_solver) or base_solver or 'fci'
-            for message in validate_model_hamiltonian_spec(study_spec.base_model_spec, solver):
-                issues.append(_issue('error', 'invalid_base_model_spec', message, 'base_model_spec'))
+        solver = capability_registry.canonical_model_solver(base_solver) or base_solver
+        for message in validate_model_hamiltonian_spec(model, solver):
+            issues.append(_issue('error', 'invalid_base_model_spec', message, source_path))
     return issues
 
 

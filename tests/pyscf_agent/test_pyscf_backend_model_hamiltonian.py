@@ -711,11 +711,11 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
     def test_model_fci_root_capacity_is_enforced_at_validation_and_execution(self):
         spec = hubbard_dimer_spec()
         outputs = ['energy', 'excited_states']
-        for count, code, message in (
-            (1, 'excited_states_require_multiple_roots', 'at least two roots'),
-            (5, 'model_nroots_exceeds_spin_sector', 'contains only 4 states'),
+        for options, code, message in (
+            ({'nroot': 2}, 'invalid_model_solver_options', 'nroot'),
+            ({'nroots': 1}, 'excited_states_require_multiple_roots', 'at least two roots'),
+            ({'nroots': 5}, 'model_nroots_exceeds_spin_sector', 'contains only 4 states'),
         ):
-            options = {'nroots': count}
             request = json.dumps({
                 'task_type': 'model_hamiltonian', 'model_hamiltonian': {'spec': spec},
                 'solver': {'name': 'fci', 'options': options}, 'outputs': outputs,

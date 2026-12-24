@@ -347,6 +347,11 @@ def _with_defaults(parent: Dict[str, Any], name: str, defaults: Dict[str, Any]) 
             section.setdefault(key, value)
 
 
+def check_site_count(spec: Dict[str, Any], count: int) -> None:
+    if spec.get('nsites') is not None and integer(spec['nsites'], 'nsites') != count:
+        raise ValueError(f'nsites does not match the {count} listed sites')
+
+
 def normalize_model_spec(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
     """Fill in omitted settings. A value that was given is never replaced."""
     spec = copy.deepcopy(raw_spec)
@@ -630,8 +635,10 @@ def validate_model_hamiltonian_spec(
             continue
         site_id = _as_int(site.get('id'), 'site[{0}].id'.format(index), errors, default=index)
         site_ids.append(site_id)
-    if spec.get('nsites') is not None and _as_int(spec['nsites'], 'nsites', errors) != len(sites):
-        errors.append('nsites does not match the {0} listed sites'.format(len(sites)))
+    try:
+        check_site_count(spec, len(sites))
+    except ValueError as exc:
+        errors.append(str(exc))
     if len(site_ids) != len(set(site_ids)):
         errors.append('Site ids must be unique')
     site_id_set = set(site_ids)

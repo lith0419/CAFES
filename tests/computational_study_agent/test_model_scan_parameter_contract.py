@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from computational_study_agent.grid.refinement import build_point
 from computational_study_agent.llm_planner import PlannerDraftError, build_study_spec_from_goal
 from computational_study_agent.planner import build_study_plan
-from computational_study_agent.validation import validate_study_spec
+from computational_study_agent.validation import validate_study_spec, validate_study_workflow
 from tests.computational_study_agent.support import hubbard_dimer_spec
 
 
@@ -40,6 +40,25 @@ def misplaced_spec():
 
 
 class ModelScanParameterContractTests(unittest.TestCase):
+    def test_model_solver_must_be_explicit_and_checked_before_applying_defaults(self):
+        model = hubbard_dimer_spec()
+        spec = {'system_type': 'model_hamiltonian', 'base_model_spec': model}
+        for source, message in (
+            (model, 'explicit solver'),
+            (dict(model, solver={'name': 'fci', 'optinos': {'nroots': 2}}), 'optinos'),
+        ):
+            request = {**spec, 'base_model_spec': source}
+            with self.subTest(message=message):
+                self.assertIn(message, validate_study_spec(request)[0].message)
+                with self.assertRaisesRegex(ValueError, message):
+                    build_study_plan(request)
+        self.assertFalse(validate_study_workflow({**spec, 'sweep': {'solver': ['fci', 'mp2']}}))
+        embedded = {'name': 'fci', 'options': {'nroots': 2}}
+        model['solver'] = embedded
+        self.assertEqual(build_study_plan(spec).cases[0].inputs['solver'], embedded)
+        embedded['options'] = {'nroot': 2}
+        self.assertIn('invalid_model_solver_options', {issue.code for issue in validate_study_workflow(spec)})
+
     def test_misplaced_parameters_are_rejected_with_and_without_refinement(self):
         for refine in (False, True):
             for location in ('template', 'cases', 'overrides'):

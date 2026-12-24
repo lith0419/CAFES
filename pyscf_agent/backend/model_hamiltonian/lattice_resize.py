@@ -9,7 +9,7 @@ from collections import Counter
 
 from ...input_validation import integer
 from ...providers.libdmet.translation import audit_builder_translation
-from .spec import model_spec_graph_view
+from .spec import check_site_count, model_spec_graph_view
 
 
 SIZE_AXES = ('Lx', 'Ly')
@@ -105,6 +105,7 @@ def resize_periodic_lattice(spec, sizes):
     if not math.isfinite(det) or abs(det) < 1e-12:
         raise ValueError('Lx/Ly scans require independent primitive lattice vectors')
     sites = spec['sites']
+    check_site_count(spec, len(sites))
     by_cell = {(tuple(s['cell_index']), s['basis_index']): s for s in sites}
     basis_size = audit['basis_size']
     if set(c for c, _ in by_cell) != set(
@@ -190,6 +191,8 @@ def resize_periodic_lattice(spec, sizes):
         ),
     }
     result['nelec'] = electrons
+    if 'nsites' in result:
+        result['nsites'] = len(result['sites'])
     result['spin_multiplicity'] = abs(electrons[0] - electrons[1]) + 1
     result['graph'] = model_spec_graph_view(result)
     return result
