@@ -98,12 +98,14 @@ class OrbitalContinuationTests(unittest.TestCase):
     def test_failed_parent_blocks_descendants_without_submission(self):
         from computational_study_agent.retry import dependent_scope
 
-        for spelling in ('solver', 'flat', 'target'):
+        for spelling in ('solver', 'flat', 'target', 'module'):
             plan = chain_plan()
             for case in plan.cases:
                 if spelling == 'flat':
                     solver = case.request.pop('solver')
                     case.request.update(active_space_solver=solver['name'], active_space_solver_options=solver['options'])
+                elif spelling == 'module' and case.request['solver']['options']:
+                    case.request['workflow'] = {'module_config': {'solver.block2.dmrg': case.request['solver'].pop('options')}}
                 elif spelling == 'target':
                     solver = case.request.pop('solver')
                     case.request['active_space'].update(target_solver=solver['name'], target_solver_options=solver['options'])
@@ -129,6 +131,13 @@ class OrbitalContinuationTests(unittest.TestCase):
         retried, error = _resolve_case_initial_state(case, changed)
         self.assertIsNone(error)
         self.assertNotEqual(resolved.request, retried.request)
+
+        # A workflow can override the donor. Binding must update that override too.
+        case.request['workflow'] = {'module_config': {'solver.block2.dmrg': case.request['solver'].pop('options')}}
+        bound, error = _resolve_case_initial_state(case, state)
+        self.assertIsNone(error)
+        module = bound.inputs['workflow']['module_config']['solver.block2.dmrg']
+        self.assertEqual(module['orbital_restart_manifest'], '/shared/case-0001/manifest.json')
 
         report['structured_results']['converged'] = False
         self.assertIn('converged source', _resolve_case_initial_state(chain_plan().cases[1], state)[1])

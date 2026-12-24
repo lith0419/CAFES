@@ -5,6 +5,7 @@ import copy
 from dataclasses import dataclass
 
 from pyscf_agent.application.calculation_service import CalculationApplicationService
+from pyscf_agent.registry.defaults.task_input import CAS_SOLVER_SHORTHAND
 from pyscf_agent.registry.solvers import solver_policy
 from pyscf_agent.serialization import canonical_json, same_json
 
@@ -28,11 +29,11 @@ def molecular_execution_request(request):
 
 def _molecular_payload(payload):
     # A non-CAS diagnostic may still declare a provider for its later CAS stage.
-    if 'active_space_solver_options' in payload or 'active_space_solver' in payload:
+    if payload.keys() & set(CAS_SOLVER_SHORTHAND):
         name, _ = active_space_solver_contract_from_request(payload)
         if solver_policy(name):
-            payload.pop('active_space_solver', None)
-            payload.pop('active_space_solver_options', None)
+            for key in CAS_SOLVER_SHORTHAND:
+                payload.pop(key, None)
     active_space = payload.get('active_space')
     if isinstance(active_space, dict):
         for field in ACTIVE_SPACE_REVIEW_FIELDS:
@@ -44,13 +45,27 @@ def effective_solver_options(task: dict) -> dict:
     """Honor the provider's workflow overrides in every pre-execution view."""
     solver = task.get('solver') or {}
     domain = task.get('task_type', 'molecular')
-    policy = solver_policy(solver.get('name'), domain)
+    policy = solver_policy(solver.get('name'), domain) if domain in ('model_hamiltonian', 'molecular') else None
     if policy and policy.uses_block2:
         from pyscf_agent.contracts import task_spec_from_dict
         from pyscf_agent.providers.block2.module import block2_task_options
 
         return block2_task_options(task_spec_from_dict(task))
     return solver.get('options') or {}
+
+
+def bind_solver_options(inputs: dict, updates: dict) -> None:
+    """Bind artifacts to the execution copy, including the effective workflow override."""
+    solver = inputs['solver']
+    options = solver.setdefault('options', {})
+    modules = (inputs.get('workflow') or {}).get('module_config')
+    policy = solver_policy(solver.get('name'), inputs.get('task_type', 'molecular'))
+    if modules and policy and policy.uses_block2:
+        from pyscf_agent.providers.block2.module import update_block2_options
+
+        update_block2_options(options, modules, updates)
+    else:
+        options.update(updates)
 
 
 @dataclass(frozen=True)

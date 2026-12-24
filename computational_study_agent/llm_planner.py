@@ -174,7 +174,7 @@ def _check_task_field_names(request, path, contract=TaskSpec):
     """Check field names while leaving template values and provider options unresolved."""
     hints = get_type_hints(contract)
     if contract is TaskSpec:
-        allowed = set(task_input_fields()) | {'active_space_solver', 'active_space_solver_options'}
+        allowed = set(task_input_fields())
     else:
         allowed = set(hints) | {'schema'}
         if contract is ActiveSpaceSpec:

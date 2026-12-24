@@ -39,11 +39,7 @@ _EXCITED_DEFAULTS = {'excited_state_mode': 'state_averaged'}
 
 
 def block2_task_options(task_spec: TaskSpec) -> Dict[str, Any]:
-    """Preview the same provider and root overrides used during task.prepare.
-
-    Workflow compilation rejects configurations for unselected modules. Only
-    these two modules can override the schedule or number of targeted roots.
-    """
+    """Preview the schedule, roots and restart source used during task.prepare."""
     config = task_spec.workflow.module_config
     options = _provider_options(task_spec, config.get('solver.block2.dmrg', {}))
     excited = config.get('solver.block2.excited_states')
@@ -51,7 +47,16 @@ def block2_task_options(task_spec: TaskSpec) -> Dict[str, Any]:
         # The provider must accept the initial schedule before feature modules run.
         normalized_block2_provider_options(options)
         options = _override_options(options, {**_EXCITED_DEFAULTS, **excited})
-    return options
+    return _override_options(options, config.get('solver.block2.mps_continuation', {}))
+
+
+def update_block2_options(options: dict, modules: dict, updates: dict) -> None:
+    """Bind resolved values wherever a workflow would override the solver."""
+    options.update(updates)
+    for module in ('solver.block2.dmrg', 'solver.block2.mps_continuation'):
+        override = modules.get(module, {})
+        for key in override.keys() & updates.keys():
+            override[key] = copy.deepcopy(updates[key])
 
 
 def apply_block2_retry(task: TaskSpec, dmrg: Dict[str, Any], retry_count: int) -> bool:
@@ -69,11 +74,7 @@ def apply_block2_retry(task: TaskSpec, dmrg: Dict[str, Any], retry_count: int) -
             restart_manifest=copy.deepcopy(checkpoint), restart_required=True,
             restart_provenance={'selection': 'same_task_automatic_dmrg_recovery', 'source_retry_count': retry_count},
         )
-    task.solver.options.update(updates)
-    for module in ('solver.block2.dmrg', 'solver.block2.mps_continuation'):
-        override = task.workflow.module_config.get(module, {})
-        for key in override.keys() & updates.keys():
-            override[key] = copy.deepcopy(updates[key])
+    update_block2_options(task.solver.options, task.workflow.module_config, updates)
     return True
 
 
@@ -139,7 +140,7 @@ def configure_symmetry_analysis(state: Dict[str, Any], invocation: ModuleInvocat
 
 
 __all__ = [
-    'block2_task_options',
+    'block2_task_options', 'update_block2_options',
     'configure_bond_dimension_planning',
     'configure_entanglement_diagnostics',
     'configure_excited_states',
