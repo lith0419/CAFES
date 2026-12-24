@@ -40,7 +40,7 @@ from .case_runs import (
 )
 from .locking import study_lock
 from .planner import build_study_plan
-from .study_state import REPORT_LOCK, case_index, load_checkpoint, read_json, checkpoint_payload
+from .study_state import REPORT_LOCK, case_index, load_checkpoint, local_array_inputs, read_json, checkpoint_payload
 from .case_dependencies import (
     blocked_dependency_report, resolve_case_initial_state as _resolve_case_initial_state,
     case_dependencies, live_dependencies,
@@ -1262,6 +1262,7 @@ def _restore_execution(plan, executor, work_dir, *, retry_guard, rerun_case_ids,
     if file_backed:
         for case in plan.cases:
             case.request = compact_request(case.request, study_work_dir / 'arrays')
+            local_array_inputs({'request': case.request}, study_work_dir)
     if collect_only and not state_path.is_file():
         raise ValueError('No existing study checkpoint to collect')
     previous_report, full_plan, initial_cases, stored_cases = _study_context(

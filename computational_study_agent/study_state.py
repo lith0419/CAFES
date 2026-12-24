@@ -73,6 +73,21 @@ def local_path(directory: Path, relative: str) -> Path:
     return target
 
 
+def local_array_inputs(record: Dict[str, Any], directory: Path) -> None:
+    """Rebase Study-owned input arrays on a fresh read, never submitted job evidence."""
+    from pyscf_agent.artifacts.arrays import array_references, is_managed_array_name
+
+    for key in ('request', 'definition', 'overrides', 'prepared_task'):
+        for ref in array_references(record.get(key)):
+            path = Path(ref.get('path') or '')
+            if (path.is_absolute() and path.parent.name == 'arrays'
+                    and path.parent.parent.name == directory.name and is_managed_array_name(path.name)):
+                target = local_path(directory, 'arrays/' + path.name)
+                if target.name != path.name:
+                    raise ValueError('Study array name differs from its reference.')
+                ref['path'] = str(target)
+
+
 def local_task_report(report: Dict[str, Any], directory: Path, study_id: str) -> Dict[str, Any]:
     """Rebase local case outputs on read, keeping the submitted inputs and job handles intact."""
     raw = report.get('work_dir')
@@ -157,6 +172,7 @@ class _StoredReport(dict[str, Any]):
 
 
 def _hydrate_record(record: Dict[str, Any], directory: Path, study_id: str, *, include_reports: bool) -> None:
+    local_array_inputs(record, directory)
     _receipt_paths(record, directory, study_id, saving=False)
     reference = record.get('task_report_ref')
     if isinstance(reference, dict):

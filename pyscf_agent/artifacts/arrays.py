@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -20,17 +21,25 @@ def is_array_reference(value: Any) -> bool:
     return isinstance(value, dict) and value.get('schema') == ARRAY_SCHEMA
 
 
+def _array_name(array: Any) -> str:
+    digest = hashlib.sha256()
+    digest.update(str(array.dtype).encode())
+    digest.update(str(array.shape).encode())
+    digest.update(memoryview(array).cast('B'))
+    return digest.hexdigest() + '.npy'
+
+
+def is_managed_array_name(name: str) -> bool:
+    return re.fullmatch(r'[0-9a-f]{64}\.npy', name) is not None
+
+
 def write_array(value: Any, directory: Path) -> dict:
     import numpy as np
 
     array = np.ascontiguousarray(value)
     if array.dtype.kind not in 'biufc':
         raise ValueError('Numerical artifacts require a numeric array, without Python objects.')
-    digest = hashlib.sha256()
-    digest.update(str(array.dtype).encode())
-    digest.update(str(array.shape).encode())
-    digest.update(memoryview(array).cast('B'))
-    path = Path(os.path.abspath(directory)) / (digest.hexdigest() + '.npy')
+    path = Path(os.path.abspath(directory)) / _array_name(array)
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
         temporary = path.with_name('.' + path.name + '.' + uuid.uuid4().hex + '.tmp')
@@ -59,6 +68,9 @@ def read_array(value: Any, *, mmap_mode: str | None = 'r') -> Any:
         raise ValueError('Numerical artifact shape or dtype differs from its reference.')
     if array.dtype.kind not in 'biufc':
         raise ValueError('Numerical artifacts must not contain Python objects.')
+    name = Path(value['path']).name
+    if is_managed_array_name(name) and _array_name(np.ascontiguousarray(array)) != name:
+        raise ValueError('Numerical artifact content differs from its reference.')
     return array
 
 

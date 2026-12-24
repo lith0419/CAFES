@@ -63,6 +63,9 @@ class FileBackedStorageTests(unittest.TestCase):
         reference = write_array(np.eye(3), self.root)
         with self.assertRaisesRegex(ValueError, 'shape or dtype'):
             read_array({**reference, 'shape': [2, 2]})
+        np.save(reference['path'], np.zeros((3, 3)))
+        with self.assertRaisesRegex(ValueError, 'content differs'):
+            read_array(reference)
         Path(reference['path']).unlink()
         with self.assertRaises(FileNotFoundError):
             read_array(reference)
@@ -132,6 +135,18 @@ class FileBackedStorageTests(unittest.TestCase):
         self.assertEqual([task.task_id for task in executor.submissions[-1]], ['case-0001'])
         self.assertEqual(retried.cases[1]['task_report'], first.cases[1]['task_report'])
         self.assertEqual(retried.cases[0]['request']['active_space']['initial_mo_coeff'], first_reference)
+
+        moved = self.root / 'moved'
+        moved.mkdir()
+        directory = (self.root / plan.study_id).rename(moved / plan.study_id)
+        before = (directory / 'study-state.json').read_bytes()
+        loaded = service.load_plan(plan.study_id, work_dir=moved)
+        reference = loaded['cases'][0]['request']['active_space']['initial_mo_coeff']
+        self.assertEqual(Path(reference['path']).parent, directory.resolve() / 'arrays')
+        np.testing.assert_array_equal(read_array(reference), np.eye(80))
+        self.assertEqual((directory / 'study-state.json').read_bytes(), before)
+        service.run_study(loaded, work_dir=moved)
+        self.assertEqual(executor.submit_count, 2)
 
     def test_failed_streaming_write_keeps_the_previous_json(self):
         class Invalid:

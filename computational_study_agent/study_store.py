@@ -9,7 +9,7 @@ from typing import Any, Literal, TypedDict
 from pyscf_agent.artifacts import default_artifact_repository
 from pyscf_agent.schema_contracts import ADAPTIVE_STUDY_REPORT_SCHEMA
 
-from .study_state import local_path, local_task_report, read_json
+from .study_state import local_array_inputs, local_path, local_task_report, read_json
 
 
 Document = dict[str, Any]
@@ -87,6 +87,10 @@ class StudyStore:
         plan: Document = read_json(self.plan_path)
         if plan.get('study_id') != study_id:
             raise ValueError('Saved plan belongs to a different Study')
+        directory = self.directory.resolve()
+        for case in plan.get('cases') or []:
+            if isinstance(case, dict):
+                local_array_inputs(case, directory)
         return plan
 
     def load_request(self) -> Document:
@@ -151,6 +155,8 @@ class StudyStore:
                     row['execution'] = reference(row['execution'], 'receipt_path')
                 if row.get('task_reference'):
                     row['task_reference'] = reference(row['task_reference'], 'checkpoint')
+                if not saving:
+                    local_array_inputs(row, directory)
                 if not saving and isinstance(row.get('task_report'), dict):
                     row['task_report'] = local_task_report(row['task_report'], directory, report['study_id'])
                 cases.append(row)
