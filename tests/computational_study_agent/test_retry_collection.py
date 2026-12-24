@@ -177,6 +177,8 @@ class RetryCollectionTests(unittest.TestCase):
                     collected = inspect_receipt(load_receipt(receipt_path(Path(root) / plan.study_id)), executor)
                     states = [case['state'] for case in collected['status_summary']['cases']]
                     self.assertEqual(states, ['completed'] * submitted_count)
+                    repeated = service.reconcile_execution(plan, work_dir=root, submission_path='/server/submission.json')
+                    self.assertEqual(repeated['status'], 'collected')
 
     def test_collect_never_retries_mixed_results_and_explicit_retry_preserves_artifacts(self):
         executor = Remote()

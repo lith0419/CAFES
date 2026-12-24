@@ -125,6 +125,8 @@ def _legacy_runs(checkpoint: Document | None) -> list[CaseRun]:
     )
     run['attempt_count'] = execution['attempt_count'] if 'attempt_count' in execution else checkpoint.get('attempt_count', 0)
     _copy_receipt(run, execution)
+    if 'case_fingerprint' in checkpoint:
+        run['legacy_case_fingerprint'] = checkpoint['case_fingerprint']
     if pending:
         # The case level still holds the previous result until collection.
         run['request'] = execution.get('pending_request')
@@ -163,21 +165,23 @@ def restore_pending_request(checkpoint: Document, case: StudyCase) -> Document:
     """Bind a v1 pending run to its saved case before changing its status."""
     runs = _legacy_runs(checkpoint)
     run = runs[-1]
-    fingerprint = checkpoint.get('case_fingerprint')
-    if fingerprint:
+    if 'legacy_case_fingerprint' in run:
         contract = {key: getattr(case, key) for key in ('request', 'variables', 'operations', 'model_spec')}
-        if fingerprint != json_fingerprint(contract):
+        if run['legacy_case_fingerprint'] != json_fingerprint(contract):
             raise ValueError('Saved inputs differ from the pending execution: ' + case.case_id)
-        run['legacy_case_fingerprint'] = fingerprint
     run['request'] = case.request
     return _project(checkpoint, runs)
 
 
 def matches_submission(run: CaseRun, receipt: Document, case_id: str, evidence: object) -> bool:
     """Require comparable evidence of the submitted inputs on both sides."""
+    run_ids = receipt.get('run_ids')
+    if not run.get('run_id') or (run_ids is not None and (
+            not isinstance(run_ids, dict) or run_ids.get(case_id) != run['run_id'])):
+        return False
     if 'submitted_request' in run:
         if (not isinstance(evidence, dict) or not isinstance(evidence.get('request'), str)
-                or not run.get('run_id') or evidence.get('run_id') != run['run_id']):
+                or evidence.get('run_id') != run['run_id']):
             return False
         return bool(same_json(json.loads(evidence['request']), run['submitted_request']))
     tasks = receipt.get('task_fingerprints')

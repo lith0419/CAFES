@@ -73,6 +73,29 @@ def local_path(directory: Path, relative: str) -> Path:
     return target
 
 
+def local_task_report(report: Dict[str, Any], directory: Path, study_id: str) -> Dict[str, Any]:
+    """Rebase local case outputs on read, keeping the submitted inputs and job handles intact."""
+    raw = report.get('work_dir')
+    if not isinstance(raw, str):
+        return report
+    work = Path(raw)
+    if not work.is_absolute() or work.name != 'cases' or work.is_relative_to(directory):
+        return report
+    original = next((parent for parent in work.parents if parent.name == study_id), None)
+    if original is None:
+        return report
+    view = {**report, 'work_dir': str(local_path(directory, str(work.relative_to(original))))}
+    if report.get('artifacts'):
+        artifacts = []
+        for item in report['artifacts']:
+            path = Path(item.get('path') or '')
+            if path.is_relative_to(original):
+                item = {**item, 'path': str(local_path(directory, str(path.relative_to(original))))}
+            artifacts.append(item)
+        view['artifacts'] = artifacts
+    return view
+
+
 def _receipt_paths(record: Dict[str, Any], directory: Path, study_id: str, *, saving: bool) -> None:
     """Keep receipt associations portable without changing scheduler handles."""
     for field in (None, 'execution', 'previous_execution'):
@@ -139,13 +162,16 @@ def _hydrate_record(record: Dict[str, Any], directory: Path, study_id: str, *, i
     if isinstance(reference, dict):
         reference = _report_reference(reference, directory, study_id)
         if include_reports and record.get('task_report') is None:
-            report = _StoredReport(read_json(local_path(directory, reference['path'])))
+            payload = read_json(local_path(directory, reference['path']))
+            report = _StoredReport(local_task_report(payload, directory, study_id))
             report.attach(directory, reference)
             record['task_report'] = report
             record.pop('task_report_ref')
             record.pop('task_summary', None)
         else:
             record['task_report_ref'] = reference
+    elif include_reports and isinstance(record.get('task_report'), dict):
+        record['task_report'] = local_task_report(record['task_report'], directory, study_id)
     # The current result is loaded once through the case-level projection.
     for run in record.get('runs') or []:
         _hydrate_record(run, directory, study_id, include_reports=False)

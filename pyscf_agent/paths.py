@@ -18,6 +18,8 @@ def default_runs_root() -> Path:
 
 
 def resolve_work_dir(work_dir: Any = None, run_id: Any = None) -> Path:
+    if isinstance(work_dir, os.PathLike):
+        work_dir = os.fspath(work_dir)
     if isinstance(work_dir, str) and work_dir.strip():
         root = Path(os.path.abspath(os.path.expanduser(work_dir)))
         if isinstance(run_id, str) and run_id.strip() and root.name == run_id.strip():

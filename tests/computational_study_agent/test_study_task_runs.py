@@ -128,14 +128,16 @@ class StudyTaskRunTests(unittest.TestCase):
                 (copied / 'study-state.json').write_text(json.dumps(state))
             table = copied / 'comparison-table.tsv'
             table.write_bytes(b'local copy')
-            report = self.service.open_study(self.plan.study_id, work_dir=str(copied.parent))['report']
+            report = self.service.open_study(self.plan.study_id, work_dir=copied.parent)['report']
             self.assertEqual(Path(report['work_dir']), copied)
+            self.assertEqual(Path(report['cases'][0]['task_report']['work_dir']), copied / 'cases')
             artifact = next(a for a in report['artifacts'] if a['kind'] == 'comparison-table')
             self.assertEqual(self.service.read_artifact(report, artifact['path']).content, b'local copy')
-            status = self.service.inspect_execution(self.plan.study_id, work_dir=str(copied.parent))
+            status = self.service.inspect_execution(self.plan.study_id, work_dir=copied.parent)
             self.assertEqual(status['receipt_count'], 1)
-            result = self.service.collect_study(self.plan.study_id, work_dir=str(copied.parent))
+            result = self.service.collect_study(self.plan.study_id, work_dir=copied.parent)
             self.assertEqual(result.status, 'succeeded')
+            self.assertEqual(result.comparison_table[0]['run_dir'], 'cases/case-0001')
             self.assertEqual(self.executor.submit_count, 1)
 
     def test_changed_review_request_is_saved_and_collect_recovers_by_study_id(self):
