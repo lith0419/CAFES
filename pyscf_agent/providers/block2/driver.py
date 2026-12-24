@@ -490,6 +490,46 @@ def _single_orbital_entropy_from_spin_free_rdms(
     return -np.sum(terms, axis=1)
 
 
+def _measurement_ket(driver: Any, ket: Any) -> Any:
+    """Give block2 an unambiguous sweep center without editing the restart MPS.
+
+    When a two-site update spans the entire chain, both ends have center 0.
+    The implicit NPDM conversion can then read a left-centered state from
+    the right. Let the driver use the canonical form to choose the end.
+    """
+    if getattr(ket, 'dot', None) != 2 or ket.n_sites != ket.dot:
+        return ket
+    measurement = ket.deep_copy(ket.info.tag + '@NPDM')
+    driver.adjust_mps(measurement, dot=1)
+    return measurement
+
+
+def _read_density(driver, ket, hamiltonian, symmetry, *, order, root):
+    """Check particle and ordered-pair counts before a density reaches PySCF."""
+    import numpy as np
+
+    raw = driver.get_1pdm(ket) if order == 1 else driver.get_2pdm(ket)
+    if symmetry == 'su2':
+        n = hamiltonian.total_electrons
+        blocks = [raw]
+        counts = [n if order == 1 else n * (n - 1)]
+    else:
+        a, b = hamiltonian.n_electrons
+        blocks = raw
+        counts = [a, b] if order == 1 else [a * (a - 1), a * b, b * (b - 1)]
+    if len(blocks) != len(counts):
+        raise ValueError(f'block2 root {root} returned an incomplete {order}-RDM.')
+    for index, (block, expected) in enumerate(zip(blocks, counts)):
+        # Native 2-PDM indices are p,q,s,r, before the PySCF transpose below.
+        trace = np.trace(block) if order == 1 else np.einsum('ijji->', block)
+        if not np.isclose(trace, expected, atol=1e-6, rtol=1e-8) or not np.isfinite(np.sum(block)):
+            raise ValueError(
+                f'Invalid block2 {order}-RDM for root {root}, {symmetry} block {index}. '
+                f'Expected a finite density with trace {expected}, got {trace}.'
+            )
+    return raw
+
+
 def _prepare_npdm_entanglement_state(
     driver: Any,
     ket: Any,
@@ -570,7 +610,7 @@ def _entanglement_summary(
         try:
             single_entropy = np.asarray(
                 driver.get_orbital_entropies(
-                    ket,
+                    _measurement_ket(driver, ket),
                     orb_type=1,
                     use_npdm=True,
                     iprint=config.iprint,
@@ -682,7 +722,7 @@ def _checkpoint_manifest(
         for path in sorted(item for item in scratch.rglob('*') if item.is_file()):
             if is_rebuildable_environment_file(path.name):
                 continue
-            if any(marker in path.name for marker in ('@ENT-SZ', '@ORB-ENT-TMP')):
+            if any(marker in path.name for marker in ('@ENT-SZ', '@ORB-ENT-TMP', '@NPDM')):
                 continue
             files.append({
                 'path': str(path),
@@ -815,24 +855,17 @@ def run_block2_dmrg(
             else [ket]
         )
         analysis_ket = root_kets[0]
-        rdm1_root_kets = (
-            root_kets
-            if config.rdm1_root_scope == 'all_states'
-            else root_kets[:1]
-        )
-        rdm2_root_kets = (
-            root_kets
-            if config.rdm2_root_scope == 'all_states'
-            else root_kets[:1]
-        )
-        root_rdm1_raw = [
-            driver.get_1pdm(root_ket) if config.compute_1rdm else None
-            for root_ket in rdm1_root_kets
-        ]
-        root_rdm2_raw = [
-            driver.get_2pdm(root_ket) if config.compute_2rdm else None
-            for root_ket in rdm2_root_kets
-        ]
+        def read_roots(order, enabled, scope):
+            if not enabled:
+                return [None]
+            states = root_kets if scope == 'all_states' else root_kets[:1]
+            return [
+                _read_density(driver, _measurement_ket(driver, state), hamiltonian, symmetry, order=order, root=i)
+                for i, state in enumerate(states)
+            ]
+
+        root_rdm1_raw = read_roots(1, config.compute_1rdm, config.rdm1_root_scope)
+        root_rdm2_raw = read_roots(2, config.compute_2rdm, config.rdm2_root_scope)
         rdm1_raw = root_rdm1_raw[0]
         rdm2_raw = root_rdm2_raw[0]
         if symmetry == 'su2':
@@ -853,9 +886,9 @@ def run_block2_dmrg(
             spin_rdm2 = None if rdm2_raw is None else [np.asarray(value).transpose(0, 3, 1, 2) for value in rdm2_raw]
             rdm1 = None if spin_rdm1 is None else spin_rdm1[0] + spin_rdm1[1]
             rdm2 = None
-            spin_rdms = None if spin_rdm1 is None else {
-                'rdm1_alpha': spin_rdm1[0],
-                'rdm1_beta': spin_rdm1[1],
+            spin_rdms = {
+                'rdm1_alpha': spin_rdm1[0] if spin_rdm1 is not None else None,
+                'rdm1_beta': spin_rdm1[1] if spin_rdm1 is not None else None,
                 'rdm2_alpha_alpha': spin_rdm2[0] if spin_rdm2 is not None else None,
                 'rdm2_alpha_beta': spin_rdm2[1] if spin_rdm2 is not None else None,
                 'rdm2_beta_beta': spin_rdm2[2] if spin_rdm2 is not None else None,

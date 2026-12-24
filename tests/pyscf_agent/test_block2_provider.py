@@ -1010,8 +1010,9 @@ class Block2ProviderNumericalTests(unittest.TestCase):
         from pyscf import ao2mo, fci, gto, scf
         from pyscf_agent.providers.block2.driver import run_block2_dmrg
 
-        for nsites in (2, 4, 6):
-            with self.subTest(nsites=nsites), tempfile.TemporaryDirectory() as scratch:
+        # Both sweep directions end at center 0 when the update spans the chain.
+        for nsites, options in ((2, {}), (2, _small_dmrg_options()), (4, _small_dmrg_options()), (6, _small_dmrg_options())):
+            with self.subTest(nsites=nsites, options=options), tempfile.TemporaryDirectory() as scratch:
                 mol = gto.M(atom=[('H', (0, 0, i * 1.4)) for i in range(nsites)], basis='sto-3g', verbose=0)
                 mf = scf.RHF(mol).run(conv_tol=1e-12)
                 self.assertTrue(mf.converged)
@@ -1029,7 +1030,7 @@ class Block2ProviderNumericalTests(unittest.TestCase):
                 shared_scratch = Path(scratch) / 'shared'
                 shared_scratch.symlink_to(physical_scratch, target_is_directory=True)
                 result = run_block2_dmrg(hamiltonian, {
-                    **_small_dmrg_options(), 'mpo_algorithm': 'conventional',
+                    **options, 'mpo_algorithm': 'conventional',
                     'orbital_ordering': 'canonical' if nsites == 6 else 'fiedler',
                     'davidson_thresholds': [1e-13],
                     'save_mps': True,
@@ -1047,6 +1048,10 @@ class Block2ProviderNumericalTests(unittest.TestCase):
                 np.testing.assert_allclose(arrays['rdm2'], dm2, atol=1e-6, rtol=0)
                 reconstructed = mol.energy_nuc() + np.einsum('ij,ji', h1e, arrays['rdm1']) + 0.5 * np.einsum('ijkl,ijkl', g2e, arrays['rdm2'])
                 self.assertAlmostEqual(reconstructed, result['energy'], places=9)
+                if nsites == 2 and not options:
+                    with mock.patch('pyblock2.driver.core.DMRGDriver.get_1pdm', return_value=np.zeros_like(dm1)):
+                        with self.assertRaisesRegex(ValueError, 'Invalid block2 1-RDM'):
+                            run_block2_dmrg(hamiltonian, _small_dmrg_options(), scratch_directory=scratch)
                 self.assertEqual(result['mpo_algorithm']['effective'], 'ConventionalNC' if nsites == 2 else 'Conventional')
                 self.assertEqual(result['configuration']['integral_cutoff'], 1e-12)
 
