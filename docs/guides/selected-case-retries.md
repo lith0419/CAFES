@@ -44,16 +44,25 @@ saved preview (`action_id`, `execution_case_ids`, `contexts`, `changes`,
 `cost_estimate`); `start_retry(study_id, action_id, ...)` runs it. The HTTP
 endpoints are `/api/study-retry-prepare` and `/api/study-retry-start`.
 
-Overrides may change only `runtime`, `solver`, `method`, `xc`, `active_space` and
-`post_cas`, not the base task, sweep, geometry, Hamiltonian or case identity.
-The DMET, SCF and FCI recovery buttons use the same path.
+Use `runtime`, `solver`, `method`, `xc`, `active_space` or `post_cas` for
+overrides. A dotted path edits one setting and preserves its siblings.
+[CAS solver spellings](study-workbench.md#comparing-methods-and-solvers)
+follow the same rules as the original plan. The DMET, SCF and FCI
+recovery buttons use the same path.
+
+Older clients can still request a Study revision through `retry_context`
+or `/api/study-retry-context`. If supplied, `base_study_fingerprint` must
+match when the preview is created. Prepare a fresh preview after upgrading
+if the previous preview lacks a result revision. A legacy continuation
+approval token must match the saved decision it refers to.
 
 ## Guarantees
 
 - Empty, duplicate or unknown case IDs, and overrides for unselected cases, are
   rejected.
-- The selected requests are rebuilt from the saved Study at launch; if one
-  differs from the preview, the retry is rejected and needs a new preview.
+- Launch checks the selected requests and their reviewed Runs. A new Run
+  invalidates a second preview for that case even when its inputs are
+  unchanged. Unrelated case results can change without requiring a new preview.
 - Execution never goes beyond the previewed cases and selected dependents.
 - A ledger in `retry-actions/` prevents duplicate submissions. An uncertain
   launch is not replayed: inspect or collect first, then prepare a new action.

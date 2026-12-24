@@ -93,12 +93,29 @@ diagnostics. They retain the Study's explicit observables wherever supported.
   method determines which outputs the refined case can compute.
 - Requesting `excited_states` implies at least two roots. To request more,
   set `solver.options.nroots`. The cost preview accounts for the root count.
-- For CASCI and CASSCF, `solver: "block2"` and
-  `active_space_solver: "block2"` select the same provider. An options-only
-  solver object preserves that selection. Conflicting choices fail validation.
+- For CASCI and CASSCF, put the provider and its options in `solver`.
+  The input parser also accepts `active_space_solver` and
+  `active_space.target_solver`. A diagnostic calculation can carry a
+  separate CAS target while running its own method.
+- Each case applies its solver overrides together. Changing only `nroots`
+  keeps the provider. Changing only the provider retains compatible options.
+  Conflicting spellings in one override fail validation. A new orbital
+  selection requires its own approval.
+- Cost estimates and approval details include workflow overrides. A case
+  that requests orbitals from another case waits for a converged donor and
+  its artifact before starting.
 - For model FCI and DMRG, the auxiliary HF solution supplies a reference
   energy for comparison. Check its reference type and convergence separately
   from the convergence of the correlated calculation.
+
+## Moving a Study
+
+Copy the complete Study directory with its original name. Open it using
+the new parent directory as `work_dir`. CAFES resolves Study-owned reports
+and receipts under the opened directory, including legacy absolute paths.
+External scheduler files and provider checkpoints still need to be
+accessible at the submitted locations. Moving a directory does not
+transfer a running job.
 
 ## Limits
 
