@@ -161,6 +161,10 @@ class EntanglementActiveSpaceTests(unittest.TestCase):
 
     def test_builder_requires_joint_optimized_orbital_checkpoint(self):
         report = _report()
+        casci = _plan()
+        casci.cases[0].request['method'] = 'casci'
+        self.assertIsNone(build_entanglement_active_space_review_plan(casci, report))
+
         manifest = report['cases'][0]['task_report']['structured_results'][
             'cas_result'
         ]['dmrg_result']['checkpoint_manifest']

@@ -77,7 +77,8 @@ def build_entanglement_active_space_review_plan(
             continue
         request = source_case.inputs
         method = request_method_name(request)
-        if method not in ('casci', 'casscf'):
+        # The candidate's indices refer to the optimized orbitals in this checkpoint.
+        if method != 'casscf':
             continue
         request['active_space'] = copy.deepcopy(candidate)
         request['active_space']['approved'] = False

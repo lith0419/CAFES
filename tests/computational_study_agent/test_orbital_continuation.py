@@ -13,7 +13,7 @@ def chain_plan():
     for index in range(1, 4):
         request = {
             'task_type': 'molecular', 'atom': 'H 0 0 0; H 0 0 1',
-            'basis': 'sto-3g', 'method': 'casci',
+            'basis': 'sto-3g', 'method': 'casscf',
             'active_space': {'ncas': 2, 'nelecas': 2, 'approved': True},
             'solver': {'name': 'block2_dmrg', 'options': {}},
         }
@@ -52,7 +52,6 @@ class OrbitalContinuationTests(unittest.TestCase):
     def test_joint_mps_chain_resolves_parent_and_never_batches_children(self):
         plan = chain_plan()
         for case in plan.cases[1:]:
-            case.request['method'] = 'casscf'
             case.request['orbital_processing'] = {'continuation_policy': 'project_all'}
             options = case.request['solver']['options']
             options['restart_manifest'] = options.pop('orbital_restart_manifest')
