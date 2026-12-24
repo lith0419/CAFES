@@ -180,7 +180,6 @@ def _run_adaptive_ring(root: Path) -> Dict[str, Any]:
             'adaptive_noise': 1e-4,
             'estimate_energy_error': True,
             'save_mps': False,
-            'symmetry': 'su2',
         },
         scratch_directory=str(root / 'hubbard-ring'),
     )

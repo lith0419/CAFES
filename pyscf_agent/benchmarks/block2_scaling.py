@@ -63,7 +63,6 @@ def _dmrg_scaling_options(
         'energy_tolerance': 1e-6,
         'discarded_weight_tolerance': 5e-4,
         'save_mps': False,
-        'symmetry': 'su2',
         'orbital_ordering': ordering,
     }
 

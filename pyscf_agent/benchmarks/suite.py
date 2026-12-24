@@ -478,7 +478,6 @@ def _block2_options(**updates: Any) -> Dict[str, Any]:
         'energy_tolerance': 1e-9,
         'discarded_weight_tolerance': 1e-8,
         'save_mps': True,
-        'symmetry': 'su2',
     }
     options.update(updates)
     return options
