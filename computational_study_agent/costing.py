@@ -12,7 +12,7 @@ from pyscf_agent.registry.solvers import solver_policy
 from pyscf_agent.backend.model_hamiltonian.fci_observables import full_diagonalization_resource_estimate
 from pyscf_agent.backend.parsing import spec_builder, task_spec_from_partial
 from pyscf_agent.backend.system_input import resolve_system_input, validate_atom_format
-from pyscf_agent.contracts import SystemSpec, task_spec_from_dict, task_spec_to_dict
+from pyscf_agent.contracts import SystemSpec, task_spec_to_dict
 from pyscf_agent.input_validation import boolean
 
 from .normalization import CAS_METHODS, canonical_task_input, normalize_system_type
@@ -481,10 +481,9 @@ def estimate_case_cost(case: Any, system_type: str) -> Dict[str, Any]:
 
     policy = solver_policy(solver, 'model_hamiltonian' if normalized_system == 'model_hamiltonian' else 'molecular')
     if policy and policy.uses_block2 and (normalized_system == 'model_hamiltonian' or method in CAS_METHODS):
-        from pyscf_agent.providers.block2.module import block2_task_options
+        from .task_input import effective_solver_options
 
-        # Only the direct solver receives the task's requested outputs.
-        block2_options = block2_task_options(task_spec_from_dict({**request, 'task_type': normalized_system}))
+        block2_options = effective_solver_options({**request, 'task_type': normalized_system})
     elif normalized_system == 'model_hamiltonian' and solver == 'dmet':
         dmet_options = _solver_options(request)
         raw_impurity_solver = dmet_options.get('impurity_solver') or 'fci'

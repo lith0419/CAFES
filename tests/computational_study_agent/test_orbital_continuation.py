@@ -96,12 +96,24 @@ class OrbitalContinuationTests(unittest.TestCase):
         self.assertIsInstance(plan.cases[1].request['solver']['options']['orbital_restart_manifest'], dict)
 
     def test_failed_parent_blocks_descendants_without_submission(self):
-        executor = OrbitalExecutor(fail_anchor=True)
-        with tempfile.TemporaryDirectory() as directory:
-            report = run_study(chain_plan(), work_dir=directory, task_executor=executor)
-        self.assertEqual(executor.single_calls, [])
-        self.assertEqual([c['task_report']['execution_status'] for c in report.cases],
-                         ['failed', 'blocked', 'blocked'])
+        from computational_study_agent.retry import dependent_scope
+
+        for spelling in ('solver', 'flat', 'target'):
+            plan = chain_plan()
+            for case in plan.cases:
+                if spelling == 'flat':
+                    solver = case.request.pop('solver')
+                    case.request.update(active_space_solver=solver['name'], active_space_solver_options=solver['options'])
+                elif spelling == 'target':
+                    solver = case.request.pop('solver')
+                    case.request['active_space'].update(target_solver=solver['name'], target_solver_options=solver['options'])
+            with self.subTest(spelling=spelling), tempfile.TemporaryDirectory() as directory:
+                self.assertEqual(dependent_scope(plan.cases, {'case-0001'}), {c.case_id for c in plan.cases})
+                executor = OrbitalExecutor(fail_anchor=True)
+                report = run_study(plan, work_dir=directory, task_executor=executor)
+                self.assertEqual(executor.single_calls, [])
+                self.assertEqual([c['task_report']['execution_status'] for c in report.cases],
+                                 ['failed', 'blocked', 'blocked'])
 
     def test_resolves_both_density_and_orbitals_and_tracks_new_parent_run(self):
         case = chain_plan().cases[1]

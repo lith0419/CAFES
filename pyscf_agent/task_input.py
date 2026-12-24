@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 from functools import lru_cache
 
+from .cas_solver import CAS_METHODS, normalize_cas_solver, request_method_name
 from .input_validation import boolean
 from .registry.platform import default_registry, periodic_solver_capability, task_input_alias_map
 
@@ -158,39 +159,9 @@ def canonical_task_input(request, *, check_conflicts=False, task_type=None, lega
     if 'task_type' in result:
         result['task_type'] = domain
     _canonical_names(result, domain)
+    if domain == 'molecular' and request_method_name(result) in CAS_METHODS:
+        normalize_cas_solver(result)
     return result
-
-
-# The same CAS solver settings can be written in any of these places.
-CAS_SOLVER_FIELDS = (
-    ('solver', 'name', 'options'),
-    (None, 'active_space_solver', 'active_space_solver_options'),
-    ('active_space', 'target_solver', 'target_solver_options'),
-)
-
-
-def _override_cas_solver(result, patch):
-    """Let a later layer change the CAS solver wherever an earlier layer wrote it.
-
-    Update the earlier fields instead of removing them, so a saved request keeps
-    its layout. A layer that contradicts itself is still reported as a conflict.
-    """
-    def entries(inputs):
-        for section, name, options in CAS_SOLVER_FIELDS:
-            entry = inputs if section is None else inputs.get(section)
-            if isinstance(entry, dict):
-                yield entry, name, options
-
-    solver, changed = None, {}
-    for entry, name, options in entries(patch):
-        solver = solver or entry.get(name)
-        if isinstance(entry.get(options), dict):
-            changed.update(entry[options])
-    for entry, name, options in entries(result):
-        if solver and entry.get(name):
-            entry[name] = solver
-        if isinstance(entry.get(options), dict):
-            entry[options].update((key, copy.deepcopy(changed[key])) for key in changed.keys() & entry[options].keys())
 
 
 def merge_task_inputs(*layers, check_conflicts=False, task_type=None):
@@ -200,7 +171,15 @@ def merge_task_inputs(*layers, check_conflicts=False, task_type=None):
         patch = canonical_task_input(
             layer, check_conflicts=check_conflicts, task_type=result.get('task_type') or task_type,
         )
-        _override_cas_solver(result, patch)
+        molecular = patch.get('task_type', result.get('task_type', task_type or 'molecular')) == 'molecular'
+        method = request_method_name(patch) or request_method_name(result)
+        if molecular and method in CAS_METHODS:
+            # An override can omit the method. Resolve its aliases in the
+            # inherited role, or bind a prior diagnostic target at CAS entry.
+            if request_method_name(patch) not in CAS_METHODS:
+                normalize_cas_solver(patch)
+            elif request_method_name(result) not in CAS_METHODS:
+                normalize_cas_solver(result)
         for key, value in patch.items():
             prior = result.get(key)
             if isinstance(prior, dict) and isinstance(value, dict):
@@ -211,6 +190,10 @@ def merge_task_inputs(*layers, check_conflicts=False, task_type=None):
                 if key == 'active_space':
                     if value.keys() == {'approved'}:
                         value = {**prior, **value}
+                elif key == 'solver' and molecular and method in CAS_METHODS:
+                    if 'options' in value:
+                        value['options'] = {**prior.get('options', {}), **value['options']}
+                    value = {**prior, **value}
                 elif key in ('method', 'system', 'runtime', 'analysis', 'orbital_processing',
                              'density_fitting', 'embedding', 'molecular_dynamics', 'post_cas', 'periodic'):
                     value = {**prior, **value}

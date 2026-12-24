@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import math
 import re
@@ -925,12 +926,27 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
             {**base, 'active_space': {**base['active_space'], 'target_solver': 'fci', 'target_solver_options': options}},
         ):
             with self.subTest(task=task):
+                from pyscf_agent.backend.parsing import task_spec_from_partial
+
                 scan = build_study_plan({**study, 'base_task': task, 'sweep': {'solver': ['fci', 'block2']}})
                 self.assertFalse(validate_study_plan(scan))
                 self.assertEqual([case.prepared_task['task_spec']['solver']['name'] for case in scan.cases],
                                  ['fci', 'block2_dmrg'])
+                self.assertEqual([case.inputs['solver']['options'] for case in scan.cases], [options, options])
                 self.assertEqual([(item['field'], item['supplied']) for item in scan.input_resolutions],
                                  [('solver.name', 'block2')])
+                dmrg = copy.deepcopy(task)
+                if 'solver' in dmrg:
+                    dmrg['solver']['name'] = 'block2'
+                elif 'active_space_solver' in dmrg:
+                    dmrg['active_space_solver'] = 'block2'
+                else:
+                    dmrg['active_space']['target_solver'] = 'block2'
+                self.assertEqual(task_spec_from_partial(dmrg).solver.name, 'block2_dmrg')
+                patched = build_study_plan({**study, 'base_task': dmrg, 'case_design': {
+                    'mode': 'cases', 'cases': [{'request_updates': {'solver': {'options': {'nroots': 3}}}}],
+                }})
+                self.assertEqual(patched.cases[0].inputs['solver'], {'name': 'block2_dmrg', 'options': {'nroots': 3}})
                 plan = build_study_plan({**study, 'base_task': task})
                 overrides = {'solver.options.nroots': 3}
                 for _replay in range(2):

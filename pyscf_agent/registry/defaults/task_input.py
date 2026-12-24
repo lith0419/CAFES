@@ -103,7 +103,15 @@ _TASK_INPUT_PATHS = {
     'xc': 'method.xc',
 }
 
-TASK_INPUT_FIELDS = tuple(_TASK_INPUT_PATHS)
+# The diagnostic target and executing solver coincide only at a CAS stage.
+# The flat spellings are accepted at input, never advertised as additional knobs.
+CAS_SOLVER_FIELDS = (
+    ('solver', 'name', 'options'),
+    ('', 'active_space_solver', 'active_space_solver_options'),
+    ('active_space', 'target_solver', 'target_solver_options'),
+)
+CAS_SOLVER_SHORTHAND = tuple(key for section, *keys in CAS_SOLVER_FIELDS if not section for key in keys)
+TASK_INPUT_FIELDS = (*_TASK_INPUT_PATHS, *CAS_SOLVER_SHORTHAND)
 
 # Geometry spellings are accepted only when importing Study inputs.
 _STUDY_INPUT_PATHS = {'geometry': 'system.atom', 'coordinates': 'system.atom'}

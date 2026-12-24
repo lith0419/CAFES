@@ -8,9 +8,7 @@ from pyscf_agent.application.calculation_service import CalculationApplicationSe
 from pyscf_agent.registry.solvers import solver_policy
 from pyscf_agent.serialization import canonical_json, same_json
 
-from .normalization import (
-    CAS_METHODS, active_space_solver_contract_from_request, canonical_task_input, request_method_name,
-)
+from .normalization import active_space_solver_contract_from_request, canonical_task_input
 
 
 # These fields belong to the Study's ActiveSpaceAudit review contract, not
@@ -29,15 +27,10 @@ def molecular_execution_request(request):
 
 
 def _molecular_payload(payload):
-    # Only a CAS stage consumes the provider. Keep undeclared fields for
-    # strict validation and preserve the original authoring layout on the case.
-    is_cas = request_method_name(payload) in CAS_METHODS
-    if is_cas or 'active_space_solver_options' in payload or 'active_space_solver' in payload:
-        solver, options = active_space_solver_contract_from_request(payload)
-        if is_cas and solver:
-            existing = payload.get('solver', {})
-            payload['solver'] = {**existing, 'name': solver, 'options': options}
-        if is_cas or solver_policy(payload.get('active_space_solver')):
+    # A non-CAS diagnostic may still declare a provider for its later CAS stage.
+    if 'active_space_solver_options' in payload or 'active_space_solver' in payload:
+        name, _ = active_space_solver_contract_from_request(payload)
+        if solver_policy(name):
             payload.pop('active_space_solver', None)
             payload.pop('active_space_solver_options', None)
     active_space = payload.get('active_space')
@@ -45,6 +38,19 @@ def _molecular_payload(payload):
         for field in ACTIVE_SPACE_REVIEW_FIELDS:
             active_space.pop(field, None)
     return payload
+
+
+def effective_solver_options(task: dict) -> dict:
+    """Honor the provider's workflow overrides in every pre-execution view."""
+    solver = task.get('solver') or {}
+    domain = task.get('task_type', 'molecular')
+    policy = solver_policy(solver.get('name'), domain)
+    if policy and policy.uses_block2:
+        from pyscf_agent.contracts import task_spec_from_dict
+        from pyscf_agent.providers.block2.module import block2_task_options
+
+        return block2_task_options(task_spec_from_dict(task))
+    return solver.get('options') or {}
 
 
 @dataclass(frozen=True)

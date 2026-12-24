@@ -142,6 +142,16 @@ class StudyExecutionAndCostingTests(StudyAgentTestCase):
         self.assertNotIn('solver', case.request)
         self.assertIn('audit', case.request['active_space'])
 
+        from computational_study_agent.gates.evaluators import active_space_approval_items
+        case.request['workflow'] = {'module_config': {'solver.block2.dmrg': {'bond_dimensions': [20, 40]}}}
+        case.request['active_space']['enabled'] = True
+        estimate = estimate_plan_cost([case], 'molecular')['cases'][0]
+        report = {'adaptive': {'refined_plan': {'cases': [case.to_dict()]}}}
+        approval = active_space_approval_items(report, 'refined')[0]
+        self.assertEqual(approval['solver'], estimate['solver'])
+        self.assertEqual(estimate['bond_dimension'], 40)
+        self.assertIn('max bond dimension=40', approval['detail'])
+
     def test_dmet_block2_cost_uses_embedded_impurity_dimensions(self):
         model_spec = {
             'model': 'hubbard',

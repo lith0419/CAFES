@@ -18,7 +18,7 @@ from pyscf_agent.workflow_gates import (
 )
 
 from .actions import gate_action as _action
-from ..adaptive.active_space_contracts import active_space_solver_contract_from_request
+from ..normalization import active_space_solver_contract_from_request
 from ..normalization import canonical_task_input
 from ..adaptive.path_diagnostics import ORBITAL_REVIEW_KINDS
 
@@ -172,8 +172,9 @@ def active_space_approval_items(
                 from pyscf_agent.providers.block2.config import normalize_block2_options
 
                 try:
-                    _, options = active_space_solver_contract_from_request(request)
-                    schedule = normalize_block2_options(options)
+                    from ..task_input import effective_solver_options
+
+                    schedule = normalize_block2_options(effective_solver_options(request))
                 except (TypeError, ValueError):
                     detail += f' Solver={policy.label}. Check invalid solver options.'
                 else:

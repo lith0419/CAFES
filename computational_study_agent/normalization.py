@@ -7,7 +7,7 @@ from typing import Any, Dict
 
 from pyscf_agent.input_validation import finite_float, reject_unknown_fields
 from pyscf_agent.registry.platform import default_registry, study_input_aliases
-from pyscf_agent.registry.solvers import solver_policy
+from pyscf_agent.cas_solver import CAS_METHODS, active_space_solver_contract_from_request, request_method_name
 from pyscf_agent.task_input import canonical_task_input, merge_task_inputs, project_task_input
 
 
@@ -36,49 +36,6 @@ def solver_contract(value: Any) -> tuple[str, dict[str, Any]]:
     return str(value or '').strip(), {}
 
 
-CAS_METHODS = ('casci', 'casscf')
-
-
-def request_method_name(request: dict[str, Any]) -> str:
-    method = request.get('method')
-    return str((method.get('name') if isinstance(method, dict) else method) or '').strip().lower()
-
-
-def active_space_solver_contract_from_request(
-    request: dict[str, Any], *, adaptive: bool = False,
-) -> tuple[str | None, dict[str, Any]]:
-    """Resolve the CAS provider before defaults, keeping an options-only section independent.
-
-    The diagnostic method can differ from the intended CAS method. During
-    adaptive preflight check that intent before the probe replaces the solver.
-    """
-    solver = request.get('solver') if adaptive or request_method_name(request) in CAS_METHODS else None
-    if not isinstance(solver, dict):
-        solver = {'name': solver}
-    active = request.get('active_space')
-    active = active if isinstance(active, dict) else {}
-    name = None
-    options: dict[str, Any] = {}
-    for source, raw, settings in (
-        ('solver.options', solver.get('name'), solver.get('options', {})),
-        ('active_space_solver_options', request.get('active_space_solver'), request.get('active_space_solver_options', {})),
-        ('active_space.target_solver_options', active.get('target_solver'), active.get('target_solver_options', {})),
-    ):
-        if raw is not None and raw != '':
-            policy = solver_policy(raw)
-            candidate = policy.name if policy else str(raw).strip()
-            if name and candidate != name:
-                raise ValueError(f'Conflicting active-space solvers: {name} and {candidate}.')
-            name = candidate
-        if not isinstance(settings, dict):
-            raise ValueError(f'{source} must be an object.')
-        for key, value in settings.items():
-            if key in options and options[key] != value:
-                raise ValueError(f'Conflicting active-space solver option: {key}.')
-            options[key] = copy.deepcopy(value)
-    return name or ('fci' if options else None), options
-
-
 def model_solver_input(task: dict, fallback: Any = None) -> Any:
     """A solver options object inherits the method shorthand or the preceding solver."""
     value = task.get('solver')
@@ -101,6 +58,7 @@ def solver_payload(name: Any, options: Any = None) -> Any:
 
 
 __all__ = [
+    'CAS_METHODS', 'active_space_solver_contract_from_request', 'request_method_name',
     'canonical_task_input',
     'project_task_input',
     'merge_task_inputs',

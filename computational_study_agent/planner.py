@@ -14,8 +14,8 @@ from pyscf_agent.backend.model_hamiltonian.solver import load_model_spec_from_fi
 from pyscf_agent.backend.model_hamiltonian.lattice_resize import SIZE_AXES, resize_periodic_lattice
 from pyscf_agent.backend.model_hamiltonian.operations import set_model_parameter
 from pyscf_agent.registry import default_registry as default_platform_capability_registry
+from pyscf_agent.registry.defaults.task_input import CAS_SOLVER_FIELDS
 from pyscf_agent.registry.platform import task_input_fields
-from pyscf_agent.registry.solvers import solver_policy
 from pyscf_agent.workflow_modules import compile_study_workflow
 from pyscf_agent.workflow_gates import compile_study_gates
 
@@ -410,32 +410,29 @@ def _record_input_names(resolutions, case_id, inputs, layers, variables):
     """Group only effective name changes, never a shadowed base name or a default."""
     if resolutions is None:
         return
-    paths = ['method.name', 'solver.name', 'active_space.target_method', 'active_space.target_solver']
-    if not solver_contract(inputs.get('solver'))[0] and inputs.get('method', {}).get('name') in CAS_METHODS:
-        paths.append('active_space_solver')
-    for path in paths:
+    for path in ('method.name', 'solver.name', 'active_space.target_method', 'active_space.target_solver'):
         section, _, field = path.partition('.')
         entry = inputs.get(section)
-        resolved = entry.get(field) if isinstance(entry, dict) else entry if not field else None
+        resolved = entry.get(field) if isinstance(entry, dict) else None
         if not isinstance(resolved, str):
             continue
+        fields = ((section, field, ''),)
+        if path == 'solver.name' and inputs.get('method', {}).get('name') in CAS_METHODS:
+            fields = CAS_SOLVER_FIELDS
         for layer in reversed(layers):
-            if section not in layer:
-                continue
-            source = layer[section]
-            if isinstance(source, dict):
-                if field not in source and section != 'solver':
+            for owner, key, _ in fields:
+                entry = layer.get(owner) if owner else layer
+                source = entry.get(key) if isinstance(entry, dict) else entry if key == 'name' else None
+                if not isinstance(source, str):
                     continue
-                source = source.get(field)
-            elif field and field != 'name':
+                if '$' in source:
+                    source = resolve_templates(source, variables)
+                if isinstance(source, str) and source != resolved:
+                    spelling = f'{owner}.{key}' if owner else key
+                    resolutions.setdefault((spelling, source, resolved), []).append(case_id)
+                break
+            else:
                 continue
-            if isinstance(source, str) and '$' in source:
-                source = resolve_templates(source, variables)
-            policy = solver_policy(source) if isinstance(source, str) and path != 'method.name' else None
-            if policy and policy.name != resolved:
-                break  # A later layer chose another solver through a different field.
-            if isinstance(source, str) and source != resolved:
-                resolutions.setdefault((path, source, resolved), []).append(case_id)
             break
 
 

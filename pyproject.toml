@@ -132,6 +132,7 @@ files = [
   "computational_study_agent/study_state.py",
   "computational_study_agent/study_store.py",
   "pyscf_agent/backend/script_helpers.py",
+  "pyscf_agent/cas_solver.py",
   "pyscf_agent/backend/model_hamiltonian/kuhf.py",
   "pyscf_agent/registry/solvers.py",
   "pyscf_agent/registry/contracts.py",
