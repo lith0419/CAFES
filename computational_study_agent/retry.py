@@ -19,6 +19,7 @@ from .case_runs import run_binding
 from .normalization import canonical_task_input, merge_task_inputs, project_task_input
 from .schema import StudyCase, StudyPlan
 from .study_state import read_json, load_checkpoint, result_revision
+from .task_input import effective_solver_options
 
 Document = dict[str, Any]
 RETRY_ACTION_SCHEMA = 'pyscf-agent.retry-action.v1'
@@ -104,7 +105,7 @@ class RetryAction:
         return {key: value for key, value in asdict(self).items() if value is not None}
 
 
-def retry_edits(before: Document, after: Document) -> Document:
+def retry_edits(before: Document, after: Document, *, for_run: bool = False) -> Document:
     """Compare effective fields so changing the spelling alone is not a retry."""
     before, after = canonical_task_input(before), canonical_task_input(after)
     edits: Document = {}
@@ -121,6 +122,11 @@ def retry_edits(before: Document, after: Document) -> Document:
     # A new method can make the inherited solver inapplicable. Replaying the
     # edits drops it as well, but no edit can remove an unrelated field.
     removed = merge_task_inputs(before, _retry_patch(edits, before)).keys() - after.keys()
+    if for_run and 'solver' in removed:
+        # A round trip through another method can return to the implicit solver.
+        # Record the absence only in the saved Run, never as a public edit.
+        removed.remove('solver')
+        edits['solver'] = None
     if removed:
         raise ValueError('Retry cannot remove fields: ' + ', '.join(sorted(removed)))
     return edits
@@ -151,21 +157,47 @@ def _expand_overrides(overrides: dict[str, Any], patch: dict[str, Any]) -> dict[
     return patch
 
 
+def _preview_inputs(inputs: Document, edits: Document | None = None) -> Document:
+    """Diff the same workflow settings used for pricing and execution."""
+    if not inputs.get('solver') or not (inputs.get('workflow') or {}).get('module_config'):
+        return inputs
+    options = effective_solver_options(inputs)
+    if edits:
+        # Only explicit edits must win. A workflow may override inherited defaults.
+        patch = _expand_overrides(edits, {})
+        patch['method'] = inputs.get('method', {})
+        requested = canonical_task_input(patch, task_type=inputs.get('task_type'))
+        explicit = (requested.get('solver') or {}).get('options') or {}
+        unbound = effective_solver_options({**inputs, 'workflow': {}}) if explicit else {}
+        for key in explicit:
+            if not same_json(unbound.get(key), options.get(key)):
+                raise ValueError(f'Workflow overrides solver.options.{key}. Update the workflow before retrying.')
+    return {**inputs, 'solver': {**inputs['solver'], 'options': options}}
+
+
 def _apply_overrides(case: StudyCase, overrides: Document, changes: list[Document] | None) -> None:
     if not overrides:
         return
     inputs = case.inputs
     patch = _retry_patch(overrides, inputs)
+    if changes is None and 'solver' in overrides:
+        # Stored retry_edits contain the complete, unbound solver selection.
+        # Merging it with the original solver would revive deleted options.
+        inputs.pop('solver', None)
+        if patch['solver'] is None:
+            del patch['solver']
     updated = merge_task_inputs(inputs, patch, check_conflicts=True)
     case.request = project_task_input(updated, case.request, patch)
     if changes is None:
         return
-    # Report effective values even if the edit used another spelling.
-    for root, after in updated.items():
+    inputs = _preview_inputs(inputs)
+    updated = _preview_inputs(updated, overrides)
+    for root in dict.fromkeys((*updated, *inputs)):
+        after = updated.get(root)
         before = inputs.get(root)
         if same_json(before, after):
             continue
-        if root in ('runtime', 'method') and root not in overrides:
+        if root in ('runtime', 'method') and root not in overrides and isinstance(after, dict):
             for field, value in after.items():
                 default = getattr(RuntimeSpec(), field, None) if root == 'runtime' else None
                 old = (before or {}).get(field, default)
@@ -312,7 +344,7 @@ def compile_saved_retry(
         base = definitions[case.case_id]
         attempts[case.case_id] = {
             'definition': copy.deepcopy(base.request),
-            'overrides': retry_edits(base.request, case.request),
+            'overrides': retry_edits(base.request, case.request, for_run=True),
         }
         # Bind external donors before validating the subset. A selected
         # parent must still supply its *new* Run when its child executes.

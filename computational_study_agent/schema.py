@@ -284,7 +284,9 @@ class StudyPlan:
                 path = change['field'].split('.')
                 ids = []
                 for case_id in change['case_ids']:
-                    current: Any = requests.get(case_id, {})
+                    if case_id not in requests:
+                        continue
+                    current: Any = requests[case_id]
                     for field in path:
                         if isinstance(current, dict):
                             current = current.get(field)

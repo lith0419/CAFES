@@ -236,6 +236,48 @@ class RetryActionTests(unittest.TestCase):
         updated = compile_retry(plan, action)[0].cases[0].inputs['solver']['options']
         self.assertEqual(updated['impurity_solver_options'], {'bond_dimensions': [32, 64], 'sweeps': 8})
 
+        case.request['solver'] = {'name': 'block2_dmrg', 'options': {'bond_dimensions': [50, 100]}}
+        case.request['workflow'] = {'module_config': {'solver.block2.dmrg': {'bond_dimensions': [80]}}}
+        action.case_overrides[case.case_id] = {'solver.options.bond_dimensions': [120, 240]}
+        with self.assertRaisesRegex(ValueError, 'Workflow.*bond_dimensions'):
+            compile_retry(plan, action)
+        action.case_overrides[case.case_id] = {'solver.options.sweeps': 6}
+        change = compile_retry(plan, action)[1][0]
+        for side in ('before', 'after'):
+            self.assertEqual(change[side]['options']['bond_dimensions'], [80])
+
+    def test_saved_retry_replays_only_the_last_solver_selection(self):
+        from tests.computational_study_agent.test_solver_switching import molecular_study
+
+        spec = molecular_study('fci', {'total_spin': 0}, 'nested')
+        self.plan = self.service.build_plan({**spec, 'sweep': {'solver': ['fci', 'block2']}})
+        self.directory = self.root / self.plan.study_id
+        self.service.run_study(self.plan, work_dir=str(self.root))
+        key = 'case-0001'
+
+        def prepare(edits):
+            action = self.action([key])
+            action['case_overrides'][key] = edits
+            return self.prepare(action)
+
+        removed = prepare({'method': 'ccsd'})
+        self.assertTrue(any(c['path'] == 'solver' and c['after'] is None for c in removed['changes']))
+        self.assertNotIn('input_resolutions', removed['plan'])
+        for solver in ('block2', 'fci'):
+            self.start(prepare({'solver': solver}))
+        preview = prepare({'runtime.max_cycle': 110})
+        task = preview['plan']['cases'][0]['prepared_task']['task_spec']
+        self.assertNotIn('total_spin', task['solver']['options'])
+        self.start(preview)
+        self.assertNotIn('total_spin', json.loads(self.executor.submissions[-1][0].request)['solver']['options'])
+        review = self.service.review_study(
+            self.plan.study_id, 'try_fci_recovery', work_dir=str(self.root), case_ids=[key], plan_kind='static',
+        )
+        self.assertEqual(review['plan']['cases'][0]['prepared_task']['task_spec']['method']['name'], 'fci')
+        for method in ('ccsd', 'casscf'):
+            self.start(prepare({'method': method}))
+        self.assertNotIn('solver', prepare({})['plan']['cases'][0]['request'])
+
     def test_conversation_exact_id_never_calls_study_spec_planner(self):
         self.use_dmet_for_last_case()
         with patch(
