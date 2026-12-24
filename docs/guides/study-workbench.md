@@ -105,6 +105,12 @@ diagnostics. They retain the Study's explicit observables wherever supported.
   with the new solver must be valid for it.
   Conflicting spellings in one override fail validation. A new orbital
   selection requires its own approval.
+- With block2, SZ fixes the spin projection and SU(2) fixes total spin.
+  Molecular CASSCF requires spin-free densities and accepts `auto` or
+  `su2`. Only CASSCF accepts a block2 orbital restart manifest.
+  Finite models default to SZ. To compare states in one total-spin sector,
+  set `solver.options.symmetry` to `su2` and omit outputs that require
+  spin-resolved densities, such as double occupancy.
 - Cost estimates and approval details include workflow overrides. A case
   that requests orbitals from another case waits for a converged donor and
   its artifact before starting.
@@ -112,11 +118,24 @@ diagnostics. They retain the Study's explicit observables wherever supported.
   energy for comparison. Check its reference type and convergence separately
   from the convergence of the correlated calculation.
 
+## Specifying a finite model
+
+Choose one way to target sites or bonds in each operation. For example,
+use either `site` or `sites`. Coordinate selectors use lowercase `x` and `y`.
+
+By default, each bond contributes hopping in both directions. With
+`add_hermitian_conjugate=false`, supply both hopping directions explicitly.
+Their sums must form a Hermitian matrix. The flag applies only to hopping.
+KUHF and DMET require the default undirected form.
+
 ## Moving a Study
 
 Copy the complete Study directory with its original name. Open it using
 the new parent directory as `work_dir`. CAFES resolves Study-owned reports
 and receipts under the opened directory, including legacy absolute paths.
+Keep the `arrays/` directory with the plan. CAFES reads the local copies
+of stored orbital inputs and checks their contents without rewriting the
+submitted requests.
 External scheduler files and provider checkpoints still need to be
 accessible at the submitted locations. Moving a directory does not
 transfer a running job.

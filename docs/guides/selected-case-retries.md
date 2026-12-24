@@ -47,8 +47,10 @@ endpoints are `/api/study-retry-prepare` and `/api/study-retry-start`.
 Use `runtime`, `solver`, `method`, `xc`, `active_space` or `post_cas` for
 overrides. A dotted path edits one setting and preserves its siblings.
 [CAS solver spellings](study-workbench.md#comparing-methods-and-solvers)
-follow the same rules as the original plan. The DMET, SCF and FCI
-recovery buttons use the same path.
+follow the same rules as the original plan. The preview lists removals
+as well as additions. Later retries keep those removals. If the workflow
+overrides an edit, change the workflow setting before retrying.
+The DMET, SCF and FCI recovery buttons use the same path.
 
 Older clients can still request a Study revision through `retry_context`
 or `/api/study-retry-context`. If supplied, `base_study_fingerprint` must

@@ -122,6 +122,10 @@ resubmit automatically. Corrupt checkpoints or receipts are reported as errors.
 
 ## Local process limits
 
+When a saved Study switches from Slurm to local execution, CAFES checks
+costs against local limits before launch. Explicit Study limits still
+apply. Memory limits from the previous Slurm profile apply only to Slurm.
+
 Local Web jobs keep their supervisor, calculation identity, cancellation
 request and status in the run directory, so a server restart keeps control of
 them. Set a per-task limit with `--local-wall-time-seconds 600` or
