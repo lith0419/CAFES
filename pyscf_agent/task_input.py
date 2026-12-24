@@ -197,7 +197,7 @@ def merge_task_inputs(*layers, check_conflicts=False, task_type=None, dropped=No
                     if value.keys() == {'approved'}:
                         value = {**prior, **value}
                 elif key == 'solver' and (
-                        molecular and method in CAS_METHODS or switched and domain == 'model_hamiltonian'):
+                        molecular and method in (*CAS_METHODS, 'fci') or switched and domain == 'model_hamiltonian'):
                     if 'options' in value:
                         value['options'] = {**prior.get('options', {}), **value['options']}
                     value = {**prior, **value}

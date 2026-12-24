@@ -17,7 +17,7 @@ from pyscf_agent.backend.model_hamiltonian.operations import set_model_parameter
 from pyscf_agent.registry import default_registry as default_platform_capability_registry
 from pyscf_agent.registry.defaults.task_input import CAS_SOLVER_FIELDS
 from pyscf_agent.registry.platform import task_input_fields
-from pyscf_agent.registry.solvers import switch_solver
+from pyscf_agent.registry.solvers import solver_policy, switch_solver
 from pyscf_agent.workflow_modules import compile_study_workflow
 from pyscf_agent.workflow_gates import compile_study_gates
 
@@ -56,6 +56,20 @@ def _as_study_spec(spec: Any) -> StudySpec:
     if issue:
         raise ValueError(issue[1])
     return study_spec
+
+
+def _implicit_model_diagnostics(solver, options, inputs):
+    policy = solver_policy(solver, 'model_hamiltonian')
+    if not (policy and policy.uses_block2):
+        return True
+    from pyscf_agent.providers.block2.config import model_uses_su2
+    from .task_input import effective_solver_options
+
+    # Only add implicit diagnostics when the target can supply spin-resolved densities.
+    return not model_uses_su2(effective_solver_options({
+        'task_type': 'model_hamiltonian', 'solver': {'name': solver, 'options': options},
+        'workflow': inputs.get('workflow') or {},
+    }))
 
 
 def _model_study_observables(observables: Any, registry: StudyCapabilityView) -> List[str]:
@@ -657,10 +671,6 @@ def _model_cases(
     embedded, selected = study_model_solvers(spec, source)
     base_model_spec = normalize_model_spec(source) if reciprocal_template is None else source
     default_solver = registry.canonical_model_solver(selected.name) or selected.name
-    options_by_solver = {
-        registry.canonical_model_solver(choice.name): choice.options
-        for choice in (embedded, selected) if choice.options
-    }
     prepared = []
     is_grid = bool(spec.case_design) and _case_design_mode(spec.case_design) == 'grid'
     grid_bindings = set(SIZE_AXES)
@@ -705,15 +715,18 @@ def _model_cases(
             if choice.name:
                 raise ValueError(registry.unsupported_solver_message(choice.name))
             raise ValueError('Model Hamiltonian study case requires an explicit solver')
-        inherited = options_by_solver.get(solver)
-        if inherited is None:
-            adopted, unused = switch_solver(
-                {'name': selected.name, 'options': options_by_solver.get(default_solver, selected.options)},
-                solver, domain='model_hamiltonian',
-            )
-            inherited = adopted.get('options') or {}
-            dropped.update({key: value for key, value in unused.items() if key not in choice.options})
-        solver_options = {**copy.deepcopy(inherited), **choice.options}
+        # Both the model file and the task can supply settings for this case.
+        solver_options = {}
+        for layer in (embedded, selected):
+            if layer.options:
+                adopted, unused = switch_solver(
+                    {'name': layer.name, 'options': layer.options}, solver, domain='model_hamiltonian',
+                )
+                solver_options.update(adopted.get('options', {}))
+                dropped.update(unused)
+        solver_options.update(choice.options)
+        for key in solver_options:
+            dropped.pop(key, None)
         if is_grid and 'solver' in variables:
             axis = _model_solver_contract(variables['solver'])
             if (registry.canonical_model_solver(axis.name) != solver
@@ -765,7 +778,8 @@ def _model_cases(
             if spec.observables:
                 _include_model_outputs(inputs, outputs)
         else:
-            if diagnostics and diagnostics.supports_solver(solver):
+            if (diagnostics and diagnostics.supports_solver(solver)
+                    and _implicit_model_diagnostics(solver, case.options, inputs)):
                 outputs.append(diagnostics.id)
             _include_model_outputs(inputs, outputs or ['energy'])
         if 'task_type' in inputs and normalize_system_type(inputs['task_type']) != 'model_hamiltonian':

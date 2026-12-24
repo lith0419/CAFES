@@ -4,7 +4,7 @@ import copy
 from typing import Any, Dict, Iterable, Optional
 
 from pyscf_agent.backend.correlation.cas_execution import normalize_total_spin_options
-from pyscf_agent.cas_solver import validate_fci_options
+from pyscf_agent.cas_solver import full_fci_states, validate_fci_options
 from pyscf_agent.contracts import SolverSpec
 from pyscf_agent.input_validation import finite_float_list, integer, validate_dataclass_input
 from pyscf_agent.providers.block2.config import normalized_block2_provider_options
@@ -51,19 +51,17 @@ def _requested_roots(
 
 def validate_adaptive_solver(
     request: Dict[str, Any], outputs: Optional[Iterable[str]] = None,
+    *, route_to_cas: bool = False,
 ) -> tuple[Optional[str], Dict[str, Any]]:
     """Validate the combined options against the intended provider before probing."""
     method = request_method_name(request)
     solver = validate_dataclass_input(request.get('solver', {}), SolverSpec, 'task_spec.solver')
-    # Validate full-space FCI independently of the CAS target retained by the probe.
-    if method == 'fci':
-        if solver.get('name') and normalize_active_space_solver_name(solver['name']) != 'fci':
-            raise ValueError('Full-space FCI requires the FCI solver. Specify a separate CAS solver '
-                             'with active_space.target_solver.')
-        settings = solver.get('options', {})
-        validate_fci_options(method, settings)
-        _requested_roots(request, settings, outputs)
     name, options = active_space_solver_contract_from_request(request, adaptive=method != 'fci')
+    if method == 'fci':
+        settings = full_fci_states(solver)
+        _requested_roots(request, settings, outputs)
+        if route_to_cas:
+            options = {**settings, **options}
     if name is None:
         return name, options
     policy = solver_policy(name)

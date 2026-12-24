@@ -17,10 +17,11 @@ _NAMESPACES: dict[SolverDomain, str] = {
 
 
 # These options request states or a starting point. All others tune one solver.
-_PORTABLE_OPTIONS = frozenset({
-    'nroots', 'state_average_weights', 'orbital_restart_manifest', 'orbital_restart_provenance',
+_ORBITAL_RESTART = frozenset({
+    'orbital_restart_manifest', 'orbital_restart_provenance',
     'restart_geometry_policy', 'restart_min_active_overlap',
 })
+_PORTABLE_OPTIONS = _ORBITAL_RESTART | {'nroots', 'state_average_weights'}
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,13 @@ def switch_solver(
     if source and target:
         known = accepted_solver_options(source.name, domain, prior_method) or frozenset()
         accepted = accepted_solver_options(target.name, domain, method) or frozenset()
+        # CASCI can reuse an MPS. Only CASSCF reads the orbital checkpoint.
+        # A joint checkpoint cannot supply its projection settings on its own.
+        if domain == 'molecular' and (
+            (prior_method == 'casscf' and method != 'casscf')
+            or (source.name != target.name and not options.get('orbital_restart_manifest'))
+        ):
+            accepted -= _ORBITAL_RESTART
         for key in known.intersection(options):
             if key not in accepted or (source.name != target.name and key not in _PORTABLE_OPTIONS):
                 dropped[key] = options.pop(key)

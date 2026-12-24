@@ -193,8 +193,7 @@ def _configure_molecular_method_request(
     method_name = str(method or '').strip().lower()
     source = request_method_name(request)
     # Resolve the target before replacing either the method or its orbital selection.
-    solver, options = validate_adaptive_solver(request, outputs)
-    executor = request.get('solver') or {}
+    solver, options = validate_adaptive_solver(request, outputs, route_to_cas=method_name in CAS_METHODS)
     if not (method_name == source == 'fci'):
         request.pop('solver', None)
     for alias in CAS_SOLVER_SHORTHAND:
@@ -204,14 +203,11 @@ def _configure_molecular_method_request(
     if method_name != 'dft':
         fields['xc'] = None
     if method_name in CAS_METHODS:
-        if source == 'fci':
-            # The requested states also apply when CAS replaces full-space FCI.
-            inherited, _ = switch_solver(
-                {**executor, 'name': 'fci'}, solver or 'fci', method=method_name, prior_method='fci',
-            )
-            options = {**inherited.get('options', {}), **options}
         if solver:
-            request['solver'] = {'name': solver, 'options': options}
+            request['solver'], _ = switch_solver(
+                {'name': solver, 'options': options}, solver, method=method_name,
+                prior_method=source if source in CAS_METHODS else 'casscf',
+            )
         elif options:
             # The router still has to choose a solver for these states.
             request['solver'] = {'options': options}
@@ -222,9 +218,7 @@ def _configure_molecular_method_request(
     else:
         request['active_space'] = {'enabled': False}
         if method_name == 'fci' != source and solver:
-            adopted, _ = switch_solver({'name': solver, 'options': options}, 'fci', method='fci')
-            if adopted.get('options'):
-                request['solver'] = adopted
+            request['solver'], _ = switch_solver({'name': solver, 'options': options}, 'fci', method='fci')
         if solver:
             # Preserve a possible recovery target separately from the current solver.
             request['active_space'].update(target_solver=solver, target_solver_options=options)

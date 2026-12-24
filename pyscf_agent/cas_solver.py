@@ -61,6 +61,16 @@ def validate_fci_options(method: str, options: dict[str, Any]) -> None:
     reject_unknown_fields(options, allowed, f'{method} FCI solver.options')
 
 
+def full_fci_states(executor: dict[str, Any]) -> dict[str, Any]:
+    """Validate full-space FCI independently of a possible later CAS target."""
+    name, states = _read_solver({'solver': executor}, include_executor=True)
+    if name and name != 'fci':
+        raise ValueError('Full-space FCI requires the FCI solver. Specify a separate CAS solver '
+                         'with active_space.target_solver.')
+    validate_fci_options('fci', states)
+    return states
+
+
 def _named_solver(layer: dict[str, Any], domain: str) -> str | None:
     """A model method other than its HF reference is shorthand for the solver."""
     solver = layer.get('solver')
@@ -73,6 +83,8 @@ def _named_solver(layer: dict[str, Any], domain: str) -> str | None:
 
 def changes_solver(prior: dict[str, Any], patch: dict[str, Any], domain: str) -> bool:
     before, after = _named_solver(prior, domain), _named_solver(patch, domain)
+    if not before and domain == 'molecular' and request_method_name(prior) in CAS_METHODS:
+        before = 'fci'
     if not before or not after or before == after:
         return False
     if domain not in ('molecular', 'model_hamiltonian'):
@@ -105,7 +117,7 @@ def adopt_solver(prior: dict[str, Any], patch: dict[str, Any], domain: str, drop
             name = 'fci' if method == 'fci' else _named_solver(patch, domain) or before
             prior['solver'], unused = switch_solver(
                 {**inherited, 'name': before}, name, method=method,
-                prior_method=old_method if old_method in (*CAS_METHODS, 'fci') else 'casscf',
+                prior_method=old_method if old_method in CAS_METHODS else 'casscf',
             )
         else:
             # The other molecular methods have no active-space solver.
@@ -116,7 +128,10 @@ def adopt_solver(prior: dict[str, Any], patch: dict[str, Any], domain: str, drop
 
 def normalize_cas_solver(layer: dict[str, Any]) -> None:
     """Collapse aliases before merging. An options-only patch must inherit its provider."""
-    name, options = _read_solver(layer, include_executor=True)
+    separate = request_method_name(layer) == 'fci'
+    name, options = _read_solver(layer, include_executor=not separate)
+    if separate:
+        options = {**full_fci_states(layer.get('solver') or {}), **options}
     for section, field, config in CAS_SOLVER_FIELDS:
         if section == 'solver':
             continue

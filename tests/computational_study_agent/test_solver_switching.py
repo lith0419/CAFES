@@ -97,6 +97,31 @@ class SolverSwitchingTests(unittest.TestCase):
             ('block2', BLOCK2, 'method', 'ccsd', (None, {})),
         ), ('sweep', 'case', 'template', 'retry', 'dotted retry'))
 
+        implicit = molecular_study('fci', {'total_spin': 0, 'nroots': 2}, 'nested')
+        implicit['base_task']['solver'].pop('name')
+        for channel in ('sweep', 'retry'):
+            plan = switched_plan(implicit, 'solver', 'block2', channel)
+            self.assertEqual(plan.cases[0].inputs['solver']['options'], {'nroots': 2})
+
+        source = molecular_study('block2', {**BLOCK2, 'nroots': 3}, 'nested')
+        for extra in ({}, {'solver': ['fci']}):
+            plan = build_study_plan({**source, 'sweep': {'method': ['fci'], **extra}})
+            self.assertEqual(validate_study_plan(plan), [])
+            self.assertEqual(plan.cases[0].prepared_task['task_spec']['solver']['options'], {'nroots': 3})
+            self.assertEqual(plan.cost_estimate['cases'][0]['nroots'], 3)
+
+        source['base_task'].update(method='fci', solver={'name': 'fci', 'options': {'nroots': 3}},
+                                   active_space={'target_solver': 'block2'})
+        patch = {'method': 'casscf', 'active_space': NITROGEN['active_space']}
+        plan = build_study_plan({**source, 'case_design': {'mode': 'cases', 'cases': [{'request_updates': patch}]}})
+        self.assertEqual(plan.cases[0].inputs['solver'], {'name': 'block2_dmrg', 'options': {'nroots': 3}})
+
+        for provider in ('block2', 'fci'):
+            study = molecular_study(provider, {'orbital_restart_manifest': 'old.json'}, 'nested')
+            plan = switched_plan(study, 'method', 'casci', 'sweep')
+            self.assertNotIn('orbital_restart_manifest', plan.cases[0].inputs['solver'].get('options', {}))
+            self.assertIn('solver.options.orbital_restart_manifest', [v['field'] for v in plan.input_resolutions])
+
     def test_model_solver_changes(self):
         self.check(model_study, ('nested', 'method', 'model'), (
             ('fci', {'nroots': 2}, 'solver', 'block2_dmrg', ('block2_dmrg', {'nroots': 2})),
@@ -104,6 +129,12 @@ class SolverSwitchingTests(unittest.TestCase):
             ('fci', {'nroots': 2}, 'solver', 'ccsd', ('ccsd', {})),
             ('dmet', DMET, 'solver', 'fci', ('fci', {})),
         ), ('sweep', 'case', 'template', 'retry', 'dotted retry'))
+
+        source = model_study('fci', {'nroots': 3}, 'model')
+        for selection in ({'sweep': {'solver': ['block2_dmrg']}}, {'base_task': {'solver': 'block2_dmrg'}}):
+            plan = build_study_plan({**source, **selection})
+            self.assertEqual(plan.cases[0].inputs['solver']['options'], {'nroots': 3})
+            self.assertEqual(plan.cost_estimate['cases'][0]['nroots'], 3)
 
     def test_a_misspelled_inherited_option_is_reported(self):
         study = molecular_study('fci', {'nrots': 2}, 'nested')
@@ -116,10 +147,13 @@ class SolverSwitchingTests(unittest.TestCase):
         states = {'nroots': 3}
         for source, method, expected in (
             ('fci', 'casscf', states), ('fci', 'casci', states), ('casscf', 'fci', states), ('fci', 'ccsd', {}),
+            ('casscf', 'casci', states),
         ):
             with self.subTest(source=source, method=method):
                 task = {'atom': 'N 0 0 0; N 0 0 1.8', 'basis': '6-31g', 'method': source,
-                        'solver': {'name': 'fci', 'options': states}}
+                        'solver': {'name': 'fci', 'options': states.copy()}}
+                if source == 'casscf':
+                    task['solver']['options']['state_average_weights'] = [0.4, 0.3, 0.3]
                 decision = {'case_id': 'case-0001', 'variables': {}, 'recommended_method': method,
                             'level': 'strong', 'active_space_contract': active_space}
                 refined = build_refined_plan_from_decisions({
