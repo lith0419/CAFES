@@ -28,6 +28,8 @@ def target_sector_dimension(
     )
     if symmetry != 'su2':
         return int(determinant_dimension)
+    # Both spin projections of a multiplet belong to the same SU(2) sector.
+    nalpha, nbeta = max(nalpha, nbeta), min(nalpha, nbeta)
     high_spin_dimension = _comb_or_zero(n_orbitals, nalpha + 1) * _comb_or_zero(
         n_orbitals, nbeta - 1
     )

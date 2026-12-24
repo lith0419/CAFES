@@ -258,6 +258,9 @@ class Block2ProviderContractTests(unittest.TestCase):
         self.assertEqual(target_sector_dimension(2, 1, 1, 'sz'), 4)
         self.assertEqual(target_sector_dimension(2, 1, 1, 'su2'), 3)
         self.assertEqual(target_sector_dimension(4, 2, 2, 'su2'), 20)
+        # Total spin has no sign, so both projections belong to one sector.
+        self.assertEqual(target_sector_dimension(2, 0, 1, 'su2'), 2)
+        self.assertEqual(target_sector_dimension(4, 1, 3, 'su2'), target_sector_dimension(4, 3, 1, 'su2'))
 
     def test_nonfinite_excited_root_fails_convergence_and_publication(self):
         from pyscf_agent.providers.block2.driver import _convergence_summary

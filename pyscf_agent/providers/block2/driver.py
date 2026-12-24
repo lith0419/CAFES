@@ -735,7 +735,7 @@ def _symmetry_summary(driver: Any, ket: Any, hamiltonian: ElectronicHamiltonian,
         'particle_number': int(hamiltonian.total_electrons),
         'symmetry_backend': symmetry,
         'spin_quantum_number_kind': 'total_spin' if symmetry == 'su2' else 'spin_projection',
-        'twice_spin_quantum_number': int(hamiltonian.spin),
+        'twice_spin_quantum_number': abs(int(hamiltonian.spin)) if symmetry == 'su2' else int(hamiltonian.spin),
         'spin_square': spin_square,
         'inferred_total_spin': inferred_spin,
         'orbital_symmetries': [int(value) for value in hamiltonian.orbital_symmetries],
@@ -853,7 +853,8 @@ def run_block2_dmrg(
         driver.initialize_system(
             n_sites=int(hamiltonian.n_orbitals),
             n_elec=int(hamiltonian.total_electrons),
-            spin=int(hamiltonian.spin),
+            # SU(2) targets the total spin, which has no sign.
+            spin=abs(int(hamiltonian.spin)) if symmetry == 'su2' else int(hamiltonian.spin),
             orb_sym=list(hamiltonian.orbital_symmetries or [0] * hamiltonian.n_orbitals),
         )
         mpo_algorithm = _mpo_algorithm(config, hamiltonian.n_orbitals)
