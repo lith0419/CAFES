@@ -134,8 +134,7 @@ Copy the complete Study directory with its original name. Open it using
 the new parent directory as `work_dir`. CAFES resolves Study-owned reports
 and receipts under the opened directory, including legacy absolute paths.
 Keep the `arrays/` directory with the plan. CAFES reads the local copies
-of stored orbital inputs and checks their contents without rewriting the
-submitted requests.
+of stored orbital inputs without rewriting the submitted requests.
 External scheduler files and provider checkpoints still need to be
 accessible at the submitted locations. Moving a directory does not
 transfer a running job.

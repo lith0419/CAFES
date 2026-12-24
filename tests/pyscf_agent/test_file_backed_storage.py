@@ -63,9 +63,6 @@ class FileBackedStorageTests(unittest.TestCase):
         reference = write_array(np.eye(3), self.root)
         with self.assertRaisesRegex(ValueError, 'shape or dtype'):
             read_array({**reference, 'shape': [2, 2]})
-        np.save(reference['path'], np.zeros((3, 3)))
-        with self.assertRaisesRegex(ValueError, 'content differs'):
-            read_array(reference)
         Path(reference['path']).unlink()
         with self.assertRaises(FileNotFoundError):
             read_array(reference)
