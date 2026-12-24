@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional, get_type_hints
 from pyscf_agent.contracts import ActiveSpaceSpec, TaskSpec
 from pyscf_agent.input_validation import reject_unknown_fields
 from pyscf_agent.pyscf_i18n import require_english
+from pyscf_agent.request_builder.approvals import same_approved_selection
 from pyscf_agent.request_builder.constants import (
     HttpPost,
     LLM_BASE_URL_ENV,
@@ -49,6 +50,7 @@ from .validation import ValidationIssue
 from .normalization import (
     normalize_molecular_geometry_fields, normalize_study_mode, normalize_system_type, supported_study_modes,
 )
+from .planner import build_study_plan
 from .schema import StudySpec
 from .task_input import ACTIVE_SPACE_REVIEW_FIELDS
 from .transformations import TEMPLATE_EXACT_RE, iter_request_updates, validate_model_parameter_updates
@@ -222,7 +224,40 @@ def _study_spec_from_llm(payload: Dict[str, Any], seed_spec: Optional[Dict[str, 
                 'A scan revision must include the complete sweep or case_design. '
                 'To replace it with a single point, supply an explicit case_design.cases entry.'
             )
+    _discard_draft_approvals(spec, seed_spec)
     return spec
+
+
+def _discard_draft_approvals(spec: StudySpec, seed_spec: Optional[Dict[str, Any]]) -> None:
+    """Only the user approves a cost or an active space. A draft can keep that approval, not grant one."""
+    policy = spec.resource_policy
+    if policy.get('approved') and policy != (seed_spec or {}).get('resource_policy'):
+        spec.resource_policy = {key: value for key, value in policy.items() if key != 'approval_scope'}
+        spec.resource_policy['approved'] = False
+    if spec.system_type != 'molecular':
+        return
+
+    def approved_cases(study):
+        return [case.inputs for case in build_study_plan(study).cases
+                if (case.inputs.get('active_space') or {}).get('approved')]
+
+    def withdraw(node):
+        for item in node.values() if isinstance(node, dict) else node:
+            if isinstance(item, (dict, list)):
+                withdraw(item)
+        if isinstance(node, dict):
+            for field in ('approved', 'active_space_approved'):
+                if field in node:
+                    node[field] = [False] if isinstance(node[field], list) else False
+
+    try:
+        drafted = approved_cases(spec)
+        reviewed = approved_cases(StudySpec.from_dict(seed_spec)) if drafted and seed_spec else []
+    except (TypeError, ValueError):
+        drafted, reviewed = [{}], []  # Validation reports why the cases cannot be built.
+    if not all(any(same_approved_selection(case, item) for item in reviewed) for case in drafted):
+        for section in (spec.base_task, spec.case_design, spec.sweep):
+            withdraw(section)
 
 
 def _model_site_context(seed_spec: Optional[Dict[str, Any]]) -> Dict[str, Any]:

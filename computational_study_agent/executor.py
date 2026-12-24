@@ -239,6 +239,10 @@ def _study_context(study_dir, plan, supplied_report, *, review_kind, collect_onl
     ):
         raise ValueError('Historical results require saved execution evidence; the supplied report is read-only')
     saved = store.load_plan(plan.study_id) if store.plan_path.is_file() else None
+    probe = ((saved or {}).get('workflow_provenance') or {}).get('direct_active_space_probe')
+    if review_kind and probe:
+        # The probe ran only the cases that needed orbital evidence. The review covers the whole Study.
+        saved['cases'] = merge_case_records(probe['target_cases'], saved['cases'])
     known = case_index(saved['cases'] if saved else list(previous_cases.values()), 'Stored Study plan')
     if saved and not retry and not review_kind:
         plan.cases = [_bind_stored_request(case, known.get(case.case_id)) for case in plan.cases]

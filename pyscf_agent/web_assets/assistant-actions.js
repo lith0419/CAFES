@@ -557,8 +557,15 @@ function parseActiveSpaceApprovalDraft() {
   const ncas = Number.parseInt(activeSpace.ncas, 10);
   const orbitalIndices = normalizeApprovalOrbitalIndices(activeSpace.orbital_indices);
   const nelecas = activeSpace.nelecas;
-  const hasInitialOrbitals = Array.isArray(activeSpace.initial_mo_coeff);
-  const isAvas = activeSpace.selection_method === 'avas' && hasInitialOrbitals;
+  // The orbital matrix is either inline or a reference to its saved file.
+  const initialOrbitals = activeSpace.initial_mo_coeff;
+  const hasInitialOrbitals = Array.isArray(initialOrbitals)
+    ? initialOrbitals.length > 0
+    : Boolean(initialOrbitals && typeof initialOrbitals === 'object' && initialOrbitals.path);
+  const isAvas = activeSpace.selection_method === 'avas';
+  if (isAvas && !hasInitialOrbitals) {
+    return null;
+  }
   const hasNelecas = Array.isArray(nelecas)
     ? nelecas.length > 0
     : nelecas !== null && typeof nelecas !== 'undefined' && String(nelecas).trim() !== '';

@@ -651,6 +651,30 @@ def build_refined_plan_from_decisions(
     }
 
 
+def _active_space_review_case(
+    case: StudyCase, candidate: Dict[str, Any], adaptive_options: Dict[str, Any],
+) -> StudyCase:
+    """Propose one orbital choice. The review keeps every setting the user wrote."""
+    request = case.inputs
+    solver, _ = active_space_solver_contract_from_request(request)
+    if not solver:
+        policy = solver_policy(_active_space_solver_for_decision(
+            {'active_space_contract': candidate}, adaptive_options,
+        ))
+        corrected = ((request.get('post_cas') or {}).get('sc_nevpt2') or {}).get('enabled')
+        # An automatic choice must be able to run the requested method.
+        if (not policy or policy.adaptive_method not in ('', request_method_name(request))
+                or (corrected and not policy.supports_sc_nevpt2)):
+            policy = solver_policy('fci')
+        request['solver'] = {
+            'name': policy.name, 'options': policy.routed_options({}, adaptive_options),
+        }
+    request['active_space'] = {
+        **candidate, 'enabled': True, 'selection_method': 'manual', 'approved': False,
+    }
+    return _routed_case(case, request)
+
+
 def _unify_active_space_review_cases(
     review_cases: List[StudyCase],
     review_decisions: List[Dict[str, Any]],
@@ -679,6 +703,7 @@ def _unify_active_space_review_cases(
     requests = [case.inputs for case in review_cases]
     assign_molecular_outputs(requests, observables)
     for case, request in zip(review_cases, requests):
+        # Cases without a CAS method have no decision and stay in the Study.
         decision = decisions_by_id.get(case.case_id, {})
         contract = decision.get('active_space_contract')
         if isinstance(contract, dict):
@@ -708,39 +733,25 @@ def build_casscf_active_space_review_plan(
     observables = list(base_plan.observables or ['energy'])
     review_cases: List[StudyCase] = []
     review_decisions: List[Dict[str, Any]] = []
-    target_case_count = 0
 
     for case in base_plan.cases:
         requested_method = request_method_name(case.inputs)
         if requested_method not in CAS_METHODS:
+            review_cases.append(case)
             continue
-        target_case_count += 1
         candidate = _active_space_candidate_from_case_or_decision(case, {})
         if not candidate:
             return None
-        request = _routed_molecular_request(
-            case,
-            requested_method,
-            {},
-            observables,
-            candidate,
-            adaptive_options,
-            partial=False,
-        )
-        active_space = request.get('active_space')
-        if not isinstance(active_space, dict):
-            continue
-        active_space['enabled'] = True
-        active_space['selection_method'] = 'manual'
-        active_space['approved'] = False
-        review_cases.append(_routed_case(case, request))
+        case = _active_space_review_case(case, candidate, adaptive_options)
+        review_cases.append(case)
+        request = case.inputs
         review_decision = {
             'case_id': case.case_id,
             'label': case.label,
             'variables': copy.deepcopy(case.variables),
-            'recommended_method': request_method_name(request),
-            'recommended_solver': request['solver']['name'],
-            'active_space_contract': copy.deepcopy(active_space),
+            'recommended_method': requested_method,
+            'recommended_solver': active_space_solver_contract_from_request(request)[0],
+            'active_space_contract': copy.deepcopy(request['active_space']),
             'tags': [
                 'direct_casscf_request',
                 'review_active_space',
@@ -754,7 +765,7 @@ def build_casscf_active_space_review_plan(
         }
         review_decisions.append(review_decision)
 
-    if not target_case_count or len(review_cases) != target_case_count:
+    if not review_decisions:
         return None
     review_decisions, study_active_space_policy = _unify_active_space_review_cases(
         review_cases,
@@ -768,6 +779,7 @@ def build_casscf_active_space_review_plan(
         system_type='molecular',
         cases=review_cases,
         observables=observables,
+        input_resolutions=copy.deepcopy(base_plan.input_resolutions),
         comparison=copy.deepcopy(base_plan.comparison),
         capability_snapshot=copy.deepcopy(base_plan.capability_snapshot),
         resource_policy=policy_for_new_stage(base_plan.resource_policy),
@@ -798,9 +810,10 @@ def build_casscf_active_space_probe_plan(
 
     for case in base_plan.cases:
         requested_method = request_method_name(case.inputs)
+        # The review after the probe restores the complete Study.
+        target_cases.append(case.to_dict())
         if requested_method not in CAS_METHODS:
             continue
-        target_cases.append(case.to_dict())
         if _active_space_candidate_from_case_or_decision(case, {}):
             continue
         target_solver, target_solver_options = active_space_solver_contract_from_request(case.inputs)
@@ -837,6 +850,7 @@ def build_casscf_active_space_probe_plan(
         system_type='molecular',
         cases=probe_cases,
         observables=list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES),
+        input_resolutions=copy.deepcopy(base_plan.input_resolutions),
         comparison=copy.deepcopy(base_plan.comparison),
         capability_snapshot=copy.deepcopy(base_plan.capability_snapshot),
         resource_policy=policy_for_new_stage(base_plan.resource_policy),
@@ -864,7 +878,6 @@ def build_casscf_active_space_review_from_probe(
     target_payloads = metadata.get('target_cases')
     if not isinstance(target_payloads, list) or not target_payloads:
         return None
-    target_case_count = sum(isinstance(payload, dict) for payload in target_payloads)
     report_cases = {
         str(item.get('case_id')): item
         for item in (probe_report.get('cases') or [])
@@ -883,6 +896,10 @@ def build_casscf_active_space_review_from_probe(
         if not isinstance(payload, dict):
             continue
         target_case = StudyCase.from_dict(payload)
+        method = request_method_name(target_case.inputs)
+        if method not in CAS_METHODS:
+            review_cases.append(target_case)
+            continue
         candidate = _active_space_candidate_from_case_or_decision(target_case, {})
         source = 'user-provided active-space contract'
         if not candidate:
@@ -891,24 +908,17 @@ def build_casscf_active_space_review_from_probe(
             )
             source = 'per-case molecular active-space probe'
         if not candidate:
-            continue
-        method = request_method_name(target_case.inputs) or 'casscf'
-        candidate['enabled'] = True
-        candidate['selection_method'] = 'manual'
-        candidate['approved'] = False
-        request = _routed_molecular_request(
-            target_case, method, {'active_space_contract': candidate},
-            observables, candidate, adaptive_options, partial=False,
-        )
-        method = request_method_name(request)
-        review_cases.append(_routed_case(target_case, request))
+            return None
+        target_case = _active_space_review_case(target_case, candidate, adaptive_options)
+        review_cases.append(target_case)
+        request = target_case.inputs
         review_decision = {
             'case_id': target_case.case_id,
             'label': target_case.label,
             'variables': copy.deepcopy(target_case.variables),
             'recommended_method': method,
-            'recommended_solver': request['solver']['name'],
-            'active_space_contract': copy.deepcopy(candidate),
+            'recommended_solver': active_space_solver_contract_from_request(request)[0],
+            'active_space_contract': copy.deepcopy(request['active_space']),
             'tags': [
                 'direct_casscf_request',
                 'review_active_space',
@@ -923,7 +933,7 @@ def build_casscf_active_space_review_from_probe(
         }
         review_decisions.append(review_decision)
 
-    if not target_case_count or len(review_cases) != target_case_count:
+    if not review_decisions:
         return None
     review_decisions, study_active_space_policy = _unify_active_space_review_cases(
         review_cases,
@@ -937,6 +947,7 @@ def build_casscf_active_space_review_from_probe(
         system_type='molecular',
         cases=review_cases,
         observables=observables,
+        input_resolutions=copy.deepcopy(plan.input_resolutions),
         comparison=copy.deepcopy(plan.comparison),
         capability_snapshot=copy.deepcopy(plan.capability_snapshot),
         resource_policy=policy_for_new_stage(plan.resource_policy),

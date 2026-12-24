@@ -566,6 +566,25 @@ class LLMRequestBuilderTests(unittest.TestCase):
         corrected = build_prepared_request([], request='Use FCI as the solver.', task_spec=invalid_seed, http_post=post)
         self.assertEqual(corrected['probe_request']['active_space']['target_solver'], 'fci')
 
+    def test_llm_draft_cannot_approve_a_different_active_space(self):
+        window = {'enabled': True, 'ncas': 2, 'nelecas': 2, 'orbital_indices': [6, 7], 'approved': True}
+        seed = {'atom': 'N 0 0 0; N 0 0 1.1', 'basis': 'sto-3g', 'method': 'casscf', 'active_space': window}
+        larger = {**window, 'ncas': 4, 'nelecas': 4, 'orbital_indices': [5, 6, 7, 8]}
+        for draft, status in (
+            ({'max_cycle': 100}, 'ready'),
+            ({'max_cycle': 100, 'active_space': {**window, 'approved': False}}, 'ready'),
+            ({'active_space': larger}, 'awaiting_approval'),
+            ({'atom': 'N 0 0 0; N 0 0 1.3'}, 'awaiting_approval'),
+        ):
+            with self.subTest(draft=draft), mock.patch(
+                'pyscf_agent.request_builder.prepare.llm_request_builder_is_configured', return_value=True,
+            ), mock.patch('pyscf_agent.request_builder.prepare._call_llm', return_value=draft):
+                prepared = build_prepared_request(
+                    [{'role': 'user', 'content': 'Continue with these settings.'}], task_spec=seed,
+                )
+                self.assertEqual(prepared['status'], status)
+                self.assertEqual(prepared['structured_request']['active_space']['approved'], status == 'ready')
+
     def test_structured_casscf_seed_with_unapproved_contract_opens_active_space_review(self):
         prepared = build_prepared_request([], task_spec={
             'atom': 'H 0 0 0; H 0 0 0.74',

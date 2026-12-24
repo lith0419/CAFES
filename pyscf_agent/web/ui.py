@@ -616,7 +616,7 @@ UI_STRINGS = {
     'wikiExtractFailed': 'Wiki candidate extraction failed',
     'wikiReviewCandidate': 'Review candidate',
     'approvalEmptyDraft': 'The structure draft cannot be empty. Edit it before confirming, or cancel this draft.',
-    'approvalInvalidActiveSpace': 'The active-space JSON could not be parsed or is missing ncas/nelecas/orbital_indices.',
+    'approvalInvalidActiveSpace': 'The active-space JSON could not be parsed or is missing ncas/nelecas/orbital_indices. An AVAS selection also needs its orbitals in initial_mo_coeff.',
     'approvalFailed': 'Approval state update failed',
     'approvalConfirmed': 'The structure draft has been confirmed.',
     'approvalActiveSpaceConfirmed': 'The active space has been approved and an active-space request is ready.',

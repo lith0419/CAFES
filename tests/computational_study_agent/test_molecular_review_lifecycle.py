@@ -36,6 +36,39 @@ class MolecularReviewLifecycleTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), previous)
             self.assertIsNone(inspect_invocation(path.parent))
 
+    def test_static_study_runs_every_case_after_active_space_review(self):
+        window = {'ncas': 2, 'nelecas': 2, 'orbital_indices': [0, 1]}
+        for active_space, first_status in ((window, 'active_space_review'), (None, 'active_space_probe')):
+            cas = {} if active_space is None else {'active_space': active_space}
+            spec = {'name': 'mixed-methods', 'system_type': 'molecular', 'observables': ['energy'],
+                    'base_task': {'atom': 'H 0 0 0; H 0 0 0.9', 'basis': '6-31g', 'method': 'hf'},
+                    'case_design': {'mode': 'cases', 'cases': [
+                        {'request_updates': {'method': 'hf'}},
+                        {'request_updates': {'method': 'casci', **cas}},
+                        {'request_updates': {'method': 'ccsd'}},
+                        {'request_updates': {'method': 'casscf', **cas}}]}}
+            with self.subTest(first_status), tempfile.TemporaryDirectory() as tmp:
+                service = StudyApplicationService(task_executor=LocalProcessExecutor(wall_time_seconds=60))
+                service._study_launcher = inline_launcher(service)
+                prepared = service.prepare_study(spec, work_dir=tmp)
+                self.assertEqual(prepared['status'], first_status)
+                study_id = prepared['study_id']
+                if active_space is None:
+                    service.start_study(study_id, work_dir=tmp)
+                for case_id, ready in (('case-0002', False), ('case-0004', True)):
+                    review = service.review_study(
+                        study_id, 'approve_active_space', work_dir=tmp, case_ids=[case_id])
+                    self.assertEqual(review['can_run'], ready)
+                service.start_study(study_id, work_dir=tmp)
+                self.assertIsNone(inspect_invocation(Path(tmp) / study_id)['error'])
+                report = service.open_study(study_id, work_dir=tmp)['report']
+                self.assertEqual(report['status'], 'succeeded')
+                self.assertEqual(
+                    [(case['request']['method'], case['task_report']['execution_status']) for case in report['cases']],
+                    [(method, 'succeeded') for method in ('hf', 'casci', 'ccsd', 'casscf')])
+                # A review changes the orbital choice, never the requested calculation.
+                self.assertFalse(any('post_cas' in case['request'] for case in report['cases']))
+
     def test_adaptive_review_resume_collect_and_plot(self):
         spec = {
             'name': 'n2-review-lifecycle', 'study_mode': 'adaptive',

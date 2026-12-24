@@ -465,24 +465,22 @@ def _active_space_for_case(
 
 
 def _configure_casscf(request: Dict[str, Any], active_space: Mapping[str, Any], *, approved: bool) -> None:
-    # A request that was already routed to CAS keeps the post-CAS correction its
-    # plan chose; a request promoted here from another method takes the routing
-    # policy's strong-route correction.
+    """Set the reviewed active space. Only a promoted case also changes its method."""
     inputs = canonical_task_input(request)
-    method = request_method_name(inputs)
-    policy = adaptive_routing_policy()['molecular_method_policy']
-    _configure_molecular_method_request(
-        inputs, method if method in CAS_METHODS else 'casscf',
-        strong_post_cas=None if method in CAS_METHODS else policy.get('strong_post_cas'),
-    )
+    if request_method_name(inputs) not in CAS_METHODS:
+        # A promoted case takes the correction of the strong routing policy.
+        policy = adaptive_routing_policy()['molecular_method_policy']
+        _configure_molecular_method_request(
+            inputs, 'casscf', strong_post_cas=policy.get('strong_post_cas'),
+        )
+        solver = inputs.get('solver', {})
+        routing = solver_policy(solver.get('name'))
+        if routing and routing.adaptive_defaults:
+            solver['options'] = routing.routed_options(solver.get('options') or {}, {})
     inputs['active_space'] = {
         **active_space, 'enabled': True, 'approved': approved,
         'selection_method': active_space.get('selection_method') or 'manual',
     }
-    solver = inputs.get('solver', {})
-    routing = solver_policy(solver.get('name'))
-    if routing and routing.adaptive_defaults:
-        solver['options'] = routing.routed_options(solver.get('options') or {}, {})
     rendered = routed_request(inputs, request)
     request.clear()
     request.update(rendered)

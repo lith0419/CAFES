@@ -296,7 +296,7 @@ class StudyReviewActionTests(unittest.TestCase):
         self.assertTrue(result['plan']['cases'][0]['request']['active_space']['approved'])
         self.assertEqual(
             result['plan']['cases'][0]['request']['solver'],
-            {'name': 'block2_dmrg', 'options': {'preset': 'balanced', 'save_mps': True}},
+            {'name': 'block2_dmrg'},
         )
         stored = result['study_state']['adaptive']['recovery_plan']['cases'][0]
         self.assertTrue(stored['request']['active_space']['approved'])

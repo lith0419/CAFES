@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import asdict
 from typing import Any, Dict, Optional
 
+from ..backend.parsing import task_spec_from_partial
 from ..pyscf_i18n import t
 
 
@@ -75,4 +77,21 @@ def build_active_space_approval(
     }
 
 
-__all__ = ['build_active_space_approval']
+def same_approved_selection(request: Dict[str, Any], approved: Dict[str, Any]) -> bool:
+    """Check that an approval still covers this molecule, method and orbital choice."""
+    def selection(task):
+        spec = task_spec_from_partial(copy.deepcopy(task))
+        active_space = asdict(spec.active_space)
+        granted = active_space.pop('approved')
+        for field in ('target_method', 'target_solver', 'target_solver_options'):
+            active_space.pop(field)
+        return granted, (asdict(spec.system), spec.method.name, active_space)
+
+    try:
+        granted, reviewed = selection(approved)
+        return granted and selection(request)[1] == reviewed
+    except (TypeError, ValueError):
+        return False  # An invalid draft carries no approval. Its own validation reports the reason.
+
+
+__all__ = ['build_active_space_approval', 'same_approved_selection']

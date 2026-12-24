@@ -470,6 +470,8 @@ def _review_saved_study(
         and previous_review['plan'].get('mode') != 'adaptive'
     ):
         plan = previous_review['plan']
+    from ..gates.review_actions import _PLAN_KEY_BY_KIND
+
     if prepared['mode'] == 'adaptive':
         adaptive = state.get('adaptive') or {}
         plan_kind = plan_kind or adaptive.get('cost_review_plan_kind')
@@ -477,8 +479,6 @@ def _review_saved_study(
             plan = prepared['initial_scan_plan']
             plan_kind = 'initial'
         elif plan_kind:
-            from ..gates.review_actions import _PLAN_KEY_BY_KIND
-
             plan = adaptive.get(_PLAN_KEY_BY_KIND.get(plan_kind, 'refined_plan'))
     if recovery and prepared.get('plan'):
         # Expansion and promotion must start from the same current parameters
@@ -497,28 +497,31 @@ def _review_saved_study(
         approval_token=approval_token,
     )
     adaptive_state = result['study_state'].get('adaptive') or {}
-    # Before the first refined execution, HF rows are only diagnostic results.
-    # Approving CAS cases must not leave the ordinary correlated cases behind
-    # and merge a two-case refinement into an apparently completed HF scan.
-    if (action_id == 'approve_active_space'
-            and result['workflow'].get('active_plan_kind') == 'refined'
-            and adaptive_state.get('refined_plan')
-            and not adaptive_state.get('refined_report')
-            and not (directory / 'study-state.json').exists()):
+    # A stage that has not run yet starts as a whole. Approving its CAS cases
+    # must not leave the cases without an active space behind.
+    kind = result['workflow'].get('active_plan_kind')
+    unstarted = (
+        kind == 'direct_casscf_review' and not adaptive_state.get('direct_active_space_review_report')
+    ) or (
+        kind == 'refined' and not adaptive_state.get('refined_report')
+        and not (directory / 'study-state.json').exists()
+    )
+    plan_key = _PLAN_KEY_BY_KIND.get(kind)
+    if action_id == 'approve_active_space' and unstarted and adaptive_state.get(plan_key):
         from ..gates.evaluators import active_space_approval_items
         from ..gates.presentation import build_report_workflow
 
-        full_plan = copy.deepcopy(adaptive_state['refined_plan'])
-        full_plan.update(study_id=study_id, _review_kind='refined')
+        full_plan = copy.deepcopy(adaptive_state[plan_key])
+        full_plan.update(study_id=study_id, _review_kind=kind)
         full_plan['lifecycle'] = copy.deepcopy(result['lifecycle'])
         if ((result['plan'].get('resource_policy') or {}).get('approved')
                 and (full_plan.get('cost_estimate') or {}).get('approval_required')):
             from ..gates.review_actions import _mark_cost_approved
             # The active-space gate displayed the full stage's cost. Preserve
             # that explicit approval when restoring its complete case list.
-            _mark_cost_approved(full_plan, 'refined')
+            _mark_cost_approved(full_plan, kind)
         result['plan'] = full_plan
-        remaining = active_space_approval_items(result['study_state'], 'refined')
+        remaining = active_space_approval_items(result['study_state'], kind)
         if remaining:
             workflow = build_report_workflow(result['study_state'])
             result.update(can_run=False, status='review_required', workflow=workflow,
@@ -526,11 +529,11 @@ def _review_saved_study(
         elif result['can_run']:
             result['workflow'].update(scope='full',
                                       pending_case_ids=[case['case_id'] for case in full_plan['cases']])
-            result['message'] = 'Active spaces approved; the complete refined plan is ready to run.'
+            result['message'] = 'Active spaces approved; the complete plan is ready to run.'
             result['workflow']['message'] = result['message']
         adaptive_state['workflow'] = copy.deepcopy(result['workflow'])
-        adaptive_state['refined_plan'] = copy.deepcopy(full_plan)
-        adaptive_state['refined_plan'].pop('_review_kind', None)
+        adaptive_state[plan_key] = copy.deepcopy(full_plan)
+        adaptive_state[plan_key].pop('_review_kind', None)
     if action_id in _RETRY_ACTIONS:
         from .retries import _prepare_retry
         from ..retry import RetryAction, retry_edits

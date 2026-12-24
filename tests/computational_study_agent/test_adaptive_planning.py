@@ -409,8 +409,9 @@ class AdaptivePlanningTests(StudyAgentTestCase):
                 review = build_casscf_active_space_review_plan(spec)['active_space_review_plan']
                 request = review['cases'][0]['request']
                 self.assertEqual(review['cost_estimate']['cases'][0]['nroots'], 2)
-                self.assertEqual(request['solver']['options']['nroots'], 2)
-                self.assertFalse(request['post_cas']['sc_nevpt2']['enabled'])
+                # Approval covers only the active space. The solver stays as written.
+                self.assertEqual(request['solver'], spec['base_task']['solver'])
+                self.assertNotIn('post_cas', request)
 
     def test_direct_casscf_scan_probes_each_case_before_active_space_review(self):
         probe = build_casscf_active_space_probe_plan({

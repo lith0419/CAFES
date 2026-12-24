@@ -1116,6 +1116,17 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
                     'missing_avas_targets',
                     'AVAS active-space selection requires active_space.avas_targets (AO labels or atom:/fragment: selectors).',
                 ))
+            # Without the matrix PySCF would use the frontier orbitals instead.
+            if (task_spec.method.name in CAS_METHODS and task_spec.active_space.approved
+                    and task_spec.active_space.initial_mo_coeff is None
+                    and not solver_options.get('orbital_restart_manifest')
+                    and not solver_options.get('restart_manifest')):
+                errors.append(_make_error(
+                    'validation',
+                    'missing_avas_orbitals',
+                    'An approved AVAS active space requires its orbitals in active_space.initial_mo_coeff. '
+                    'Run the active-space probe to generate them.',
+                ))
             threshold = task_spec.active_space.avas_threshold
             if threshold <= 0.0 or threshold > 1.0:
                 errors.append(_make_error(

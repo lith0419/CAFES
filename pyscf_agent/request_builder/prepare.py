@@ -18,7 +18,7 @@ from ..registry import default_registry
 from ..contracts import BASIS_SET_PATTERN, MolecularDynamicsSpec, materialize_block2_state_average_weights
 from ..backend.active_space_probe import build_molecular_active_space_probe_request
 from ..backend.request_parser import method_choices, parse_user_request, request_revisions
-from .approvals import build_active_space_approval
+from .approvals import build_active_space_approval, same_approved_selection
 from .constants import HttpPost, PreparedRequest, SUPPORTED_REQUEST_FIELDS, LLM_RESPONSE_JSON_SCHEMA
 from ..input_validation import integer, reject_unknown_fields
 from .llm import _call_llm, get_llm_cache_scope, llm_request_builder_is_configured
@@ -620,6 +620,9 @@ def build_prepared_request(
             required_questions['basis'] = question
     probe_request = None
     if not required_questions:
+        # Only the user approves an active space. A draft can keep that approval, not grant one.
+        if isinstance(structured_request.get('active_space'), dict):
+            structured_request['active_space']['approved'] = same_approved_selection(structured_request, task_spec_seed)
         structured_request, probe_request = _prepare_active_space_requests(
             structured_request,
             default_resolution['context_text'],

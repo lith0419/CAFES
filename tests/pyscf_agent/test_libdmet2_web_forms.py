@@ -128,6 +128,18 @@ class LibDMET2WebFormTests(unittest.TestCase):
         self.assertNotIn('</script><script>bad()', rendered)
         self.assertIn('\\u003c/script>', rendered)
 
+    def test_avas_approval_requires_its_orbitals_inline_or_as_a_file(self):
+        self.run_js(r'''
+const draft=control('approval-atom');
+const space={selection_method:'avas',ncas:2,nelecas:2,orbital_indices:[],avas_targets:['H 1s']};
+for (const [orbitals,accepted] of [[[[1,0],[0,1]],true],[{path:'/tmp/mo.npy'},true],[null,false],[{},false]]) {
+  draft.value=JSON.stringify({...space,initial_mo_coeff:orbitals});
+  const parsed=parseActiveSpaceApprovalDraft();
+  assert.equal(parsed!==null,accepted);
+  if (accepted) { assert.equal(parsed.selection_method,'avas'); assert.deepEqual(parsed.initial_mo_coeff,orbitals); }
+}
+''')
+
     def test_model_provider_and_hidden_options_survive_and_do_not_leak(self):
         model = {'task_type': 'model_hamiltonian', 'model_hamiltonian': {'spec': {'sites': []}},
                  'embedding': {'provider': 'libdmet2', 'enabled': False},
