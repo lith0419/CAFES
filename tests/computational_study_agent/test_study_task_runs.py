@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -79,7 +80,8 @@ class StudyTaskRunTests(unittest.TestCase):
             self.assertTrue((self.study_dir / result_path).is_file())
             self.assertEqual(run['job_id'], 'batch-test:case-0001')
             self.assertEqual(run['submitted_request'], json.loads(self.executor.submissions[index][0].request))
-            self.assertTrue(Path(run['receipt_path']).is_file())
+            self.assertFalse(Path(run['receipt_path']).is_absolute())
+            self.assertTrue((self.study_dir / run['receipt_path']).is_file())
             self.assertNotIn('task_report', run)
         self.assertNotIn('runs', second.cases[0])
         self.assertTrue(all('task_reference' not in case for case in second.cases))
@@ -110,6 +112,31 @@ class StudyTaskRunTests(unittest.TestCase):
             self.assertEqual(result['plan']['study_id'], self.plan.study_id)
             self.assertEqual([case['case_id'] for case in result['plan']['cases']], ['case-0001'])
             self.assertNotIn('_adaptive_parent_study_id', result['plan'])
+
+    def test_copied_study_reads_its_own_artifacts_and_receipts(self):
+        original = self.initial().to_dict()
+        self.assertEqual(self.persisted()['execution']['checkpoint'], 'study-state.json')
+        for legacy in (False, True):
+            copied = shutil.copytree(self.study_dir, self.root / str(legacy) / self.plan.study_id)
+            if legacy:
+                # Older reports and checkpoints reference the original absolute directory.
+                (copied / 'study-report.json').write_text(json.dumps(original))
+                state = self.persisted('study-state.json')
+                for case in state['cases'].values():
+                    path = str(self.study_dir / case['execution']['receipt_path'])
+                    case['runs'][0]['receipt_path'] = case['execution']['receipt_path'] = path
+                (copied / 'study-state.json').write_text(json.dumps(state))
+            table = copied / 'comparison-table.tsv'
+            table.write_bytes(b'local copy')
+            report = self.service.open_study(self.plan.study_id, work_dir=str(copied.parent))['report']
+            self.assertEqual(Path(report['work_dir']), copied)
+            artifact = next(a for a in report['artifacts'] if a['kind'] == 'comparison-table')
+            self.assertEqual(self.service.read_artifact(report, artifact['path']).content, b'local copy')
+            status = self.service.inspect_execution(self.plan.study_id, work_dir=str(copied.parent))
+            self.assertEqual(status['receipt_count'], 1)
+            result = self.service.collect_study(self.plan.study_id, work_dir=str(copied.parent))
+            self.assertEqual(result.status, 'succeeded')
+            self.assertEqual(self.executor.submit_count, 1)
 
     def test_changed_review_request_is_saved_and_collect_recovers_by_study_id(self):
         self.initial()
@@ -318,7 +345,7 @@ class StudyTaskRunTests(unittest.TestCase):
         self.assertEqual(report['study_id'], self.plan.study_id)
         self.assertEqual(report['adaptive']['recovery_report']['study_id'], self.plan.study_id)
         self.assertEqual(report['adaptive']['decision_log'], first['adaptive']['decision_log'])
-        self.assertEqual(json.loads(path.read_text())['cases'], report['cases'])
+        self.assertEqual(self.service.load_report(self.plan.study_id, work_dir=str(self.root))['cases'], report['cases'])
         # This legacy layout has both reports but no resumable adaptive request.
         reopened = self.service.open_study(self.plan.study_id, work_dir=str(self.root))
         self.assertEqual(reopened['mode'], 'static')

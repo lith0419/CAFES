@@ -230,7 +230,7 @@ def _study_context(study_dir, plan, supplied_report, *, review_kind, collect_onl
     adaptive_path = store.adaptive_report_path
     report_path = store.report_path(supplied_report)
     persisted = report_path.is_file()
-    previous = read_json(report_path) if persisted else copy.deepcopy(supplied_report or {})
+    previous = store.load_report(plan.study_id) if persisted else copy.deepcopy(supplied_report or {})
     if previous and (previous.get('study_id') != plan.study_id or previous.get('system_type') != plan.system_type):
         raise ValueError('Saved report belongs to a different Study or system type')
     previous_cases = case_index(previous.get('cases') or [], 'Study report')
@@ -239,10 +239,7 @@ def _study_context(study_dir, plan, supplied_report, *, review_kind, collect_onl
         for case in previous_cases.values()
     ):
         raise ValueError('Historical results require saved execution evidence; the supplied report is read-only')
-    plan_path = store.plan_path
-    saved = read_json(plan_path) if plan_path.is_file() else None
-    if saved and saved.get('study_id') != plan.study_id:
-        raise ValueError('Saved plan belongs to a different Study')
+    saved = store.load_plan(plan.study_id) if store.plan_path.is_file() else None
     known = case_index(saved['cases'] if saved else list(previous_cases.values()), 'Stored Study plan')
     if saved and not retry and not review_kind:
         plan.cases = [_bind_stored_request(case, known.get(case.case_id)) for case in plan.cases]
@@ -306,7 +303,7 @@ def _study_context(study_dir, plan, supplied_report, *, review_kind, collect_onl
             else case
             for case in full_plan.cases
         ]
-    return previous, report_path, full_plan, initial_cases, known
+    return previous, full_plan, initial_cases, known
 
 
 def _complete_task_view(plan, state, updated_cases, previous, study_dir):
@@ -1130,7 +1127,6 @@ class _StudyExecution:
     executor: TaskExecutor
     directory: Path
     state: Dict[str, Any]
-    report_path: Path
     previous_report: Dict[str, Any]
     attempts: Dict[str, Any]
     grid_overrides: Dict[str, Any]
@@ -1269,7 +1265,7 @@ def _restore_execution(plan, executor, work_dir, *, retry_guard, rerun_case_ids,
             case.request = compact_request(case.request, study_work_dir / 'arrays')
     if collect_only and not state_path.is_file():
         raise ValueError('No existing study checkpoint to collect')
-    previous_report, report_path, full_plan, initial_cases, stored_cases = _study_context(
+    previous_report, full_plan, initial_cases, stored_cases = _study_context(
         study_work_dir, plan, study_report, review_kind=review_kind, collect_only=collect_only,
         retry=retry_guard is not None,
     )
@@ -1298,7 +1294,7 @@ def _restore_execution(plan, executor, work_dir, *, retry_guard, rerun_case_ids,
         ensure_plan_cost_estimate(full_plan)
     return _StudyExecution(
         plan=plan, full_plan=full_plan, executor=executor, directory=study_work_dir, state=study_state,
-        report_path=report_path, previous_report=previous_report, attempts=attempts, grid_overrides=overrides,
+        previous_report=previous_report, attempts=attempts, grid_overrides=overrides,
         selected_ids=selected_case_ids, selected_statuses=selected_statuses, collect_only=collect_only,
         resume=resume, had_pending=had_pending, max_case_attempts=max_case_attempts,
         # Importing historical child results also imports their active requests.
@@ -1349,7 +1345,7 @@ def _begin_execution(run, dispatch_ids, review_kind):
         _save_state(run.state_path, run.state)
         run.previous_report['status'] = 'completed_with_issues'
         run.previous_report['summary'] = AWAITING_RESULTS_SUMMARY
-        _write_json_atomic(run.report_path, run.previous_report, kind=run.report_path.stem)
+        StudyStore(run.directory).save_report(run.previous_report)
     artifacts: List[Dict[str, Any]] = []
     plan_path = StudyStore(run.directory).plan_path
     plan_payload = run.full_plan.to_dict()
@@ -1653,10 +1649,8 @@ def _publish_report(run, report):
             kind=document['kind'],
             description=document['description'],
         ))
-    artifacts.append(_write_json_atomic(
-        run.report_path,
+    artifacts.append(StudyStore(run.directory).save_report(
         report.to_dict(),
-        kind=run.report_path.stem,
         description='Merged computational-study report',
     ))
     return report

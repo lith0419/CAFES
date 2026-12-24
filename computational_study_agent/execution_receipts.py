@@ -17,6 +17,7 @@ from pyscf_agent.schema_contracts import (
 )
 
 from .case_runs import current_run
+from .study_state import load_checkpoint
 from computational_study_agent.datasets.hamiltonian.postprocessing import (
     HAMILTONIAN_DATASET_GENERATION_FILENAME,
     HAMILTONIAN_DATASET_GENERATION_SCHEMA,
@@ -292,6 +293,8 @@ def discover_receipts(root: Path) -> List[Path]:
         for path in sorted(target.rglob(EXECUTION_RECEIPT_FILENAME))
         if path != direct
     )
+    for path in paths:
+        path.resolve().relative_to(target)
     return paths
 
 
@@ -429,6 +432,7 @@ def checkpointed_collection(path, receipt, state):
 
 def inspect_execution_tree(root: Path, executor: Any) -> Dict[str, Any]:
     target = Path(root).expanduser().resolve()
+    owners = {}
     receipt_summaries = []
     totals = {
         'expected': 0,
@@ -444,7 +448,10 @@ def inspect_execution_tree(root: Path, executor: Any) -> Dict[str, Any]:
         owner = path.parent
         while owner != target and not (owner / 'study-state.json').is_file():
             owner = owner.parent
-        state = _read_json_object(owner / 'study-state.json')
+        if owner not in owners:
+            state_path = owner / 'study-state.json'
+            owners[owner] = load_checkpoint(state_path, owner.name, include_reports=False) if state_path.is_file() else {}
+        state = owners[owner]
         associations = {
             case_id: checkpoint['execution']
             for case_id, checkpoint in (state.get('cases') or {}).items()
@@ -452,7 +459,7 @@ def inspect_execution_tree(root: Path, executor: Any) -> Dict[str, Any]:
         }
         if associations:
             active = {case_id: execution for case_id, execution in associations.items()
-                      if execution.get('receipt_path') and Path(execution['receipt_path']).resolve() == path}
+                      if execution.get('receipt_path') == str(path)}
             if not active:
                 continue
             receipt = copy.deepcopy(receipt)

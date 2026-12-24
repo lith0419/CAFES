@@ -6,6 +6,7 @@ import mimetypes
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 from ..postprocessing import PostprocessContext
+from ..study_state import local_path
 from .types import StudyArtifactError, ArtifactContent
 
 
@@ -58,13 +59,7 @@ def read_artifact(
 
     try:
         root = Path(work_dir).expanduser().resolve()
-        requested = Path(artifact_path).expanduser()
-        path = (
-            requested.resolve()
-            if requested.is_absolute()
-            else (root / requested).resolve()
-        )
-        path.relative_to(root)
+        path = local_path(root, str(Path(artifact_path).expanduser()))
     except Exception as exc:
         raise StudyArtifactError(
             'outside_work_dir',

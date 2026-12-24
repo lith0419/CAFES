@@ -14,6 +14,7 @@ from computational_study_agent.grid.refinement import (assess_grid, build_point,
                               normalize_policy, validate_plan_contract, metric_sample)
 from computational_study_agent.schema import StudyCase, StudyPlan, StudySpec, StudyReport
 from computational_study_agent.study_state import read_json
+from computational_study_agent.study_store import StudyStore
 
 STATE_FILE = 'grid-refinement-state.json'
 STATE_SCHEMA = 'pyscf-agent.grid-refinement-state.v1'
@@ -150,8 +151,8 @@ def live_grid_progress(plan, directory):
     checkpoint_path = directory / 'study-state.json'
     checkpoint = (load_checkpoint(checkpoint_path, plan.study_id)
                   if checkpoint_path.exists() else {'cases': {}})
-    report_path = directory / 'study-report.json'
-    previous = read_json(report_path) if report_path.exists() else {}
+    store = StudyStore(directory)
+    previous = store.load_report(plan.study_id) if store.report_path().exists() else {}
     cases, rows = _complete_task_view(plan, checkpoint, [], previous, directory)
     report = StudyReport(
         study_id=plan.study_id, name=plan.name, objective=plan.objective,
@@ -228,11 +229,11 @@ def run_grid_study(plan, *, runner, grid_round_target=None, **kwargs):
         except CostApprovalRequired:
             state['status'] = 'cost_approval_required'
             _write(state_path, state, 'grid-refinement-state')
-            report_path = directory / 'study-report.json'
-            if report_path.exists():
-                saved_report = StudyReport.from_dict(read_json(report_path))
+            store = StudyStore(directory)
+            if store.report_path().exists():
+                saved_report = StudyReport.from_dict(store.load_report(plan.study_id))
                 attach_grid_report(saved_report, plan, state)
-                _write(report_path, saved_report.to_dict(), 'study-report')
+                store.save_report(saved_report.to_dict())
             raise
         # Explicit resume=False applies to the initial invocation only, never to
         # the completed points on subsequent sampling rounds.
@@ -375,5 +376,5 @@ def run_grid_study(plan, *, runner, grid_round_target=None, **kwargs):
         result = run_postprocessing(report, specs=plot_specs, output_dir=str(directory / 'postprocessing'))
         report.artifacts.extend(result.get('artifacts') or [])
         report.summary += '; postprocessing=' + result['status']
-    _write(directory / 'study-report.json', report.to_dict(), 'study-report')
+    StudyStore(directory).save_report(report.to_dict())
     return report

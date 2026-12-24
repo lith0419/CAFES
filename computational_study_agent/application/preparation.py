@@ -24,8 +24,8 @@ from ..adaptive.executor import save_adaptive_preparation
 from ..schema import StudyPlan, StudySpec, study_options
 from ..provider_preflight import runs_locally, unavailable_provider_issues
 from ..validation import ValidationIssue
+from ..study_store import StudyStore
 from .types import StudyApplicationValidationError, StudyPlanResult
-from pyscf_agent.artifacts import default_artifact_repository
 
 
 ACTIVE_SPACE_REVIEW_ISSUE_CODES = {
@@ -179,12 +179,7 @@ def prepare_study(
         self._raise_for_issues('provider_availability', unavailable_provider_issues(result.plan.cases))
     directory = self._save_prepared_plan(result.plan, work_dir=work_dir)
     if extra.get('report'):
-        default_artifact_repository().write_json(
-            directory / 'study-report.json',
-            extra['report'],
-            kind='study-report',
-            atomic=True,
-        )
+        StudyStore(directory).save_report(extra['report'])
     return {
         **extra,
         'study_id': result.plan.study_id,

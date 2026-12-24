@@ -16,6 +16,7 @@ from ..grid.execution import unconverged_cases
 from ..locking import study_lock
 from ..schema import StudyPlan, StudyReport
 from ..study_state import read_json
+from ..study_store import StudyStore
 from .background import inspect_invocation
 
 TERMINAL = {'satisfied', 'budget_exhausted', 'max_rounds_reached', 'min_spacing_reached'}
@@ -41,9 +42,9 @@ def group_step(service, group):
             observations[study_id] = invocation
             group.update(status='needs_attention', observations=observations)
             return group
-        report_path = directory / 'study-report.json'
-        if report_path.exists():
-            report = StudyReport.from_dict(read_json(report_path))
+        store = StudyStore(directory)
+        if store.report_path().exists():
+            report = StudyReport.from_dict(store.load_report(study_id))
             grid = report.grid_refinement or {}
             status = grid.get('status')
             if status == 'awaiting_convergence':

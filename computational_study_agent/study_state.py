@@ -64,11 +64,40 @@ def read_json(path: Path) -> Dict[str, Any]:
     return payload
 
 
-def _local_path(directory: Path, relative: str) -> Path:
+def local_path(directory: Path, relative: str) -> Path:
     """Check the destination, including any symlinks, before touching a file."""
+    if '..' in Path(relative).parts:
+        raise ValueError('Invalid relative Study path')
     target = (directory / relative).resolve()
     target.relative_to(directory)
     return target
+
+
+def _receipt_paths(record: Dict[str, Any], directory: Path, study_id: str, *, saving: bool) -> None:
+    """Keep receipt associations portable without changing scheduler handles."""
+    for field in (None, 'execution', 'previous_execution'):
+        entry = record.get(field) if field else record
+        if not isinstance(entry, dict) or not entry.get('receipt_path'):
+            continue
+        path = Path(entry['receipt_path'])
+        if path.name != 'execution-receipt.json' or '..' in path.parts:
+            raise ValueError('Invalid Study receipt path')
+        if path.is_absolute():
+            if path.is_relative_to(directory):
+                path = path.relative_to(directory)
+            elif study_id in path.parts:
+                # Resolve a legacy absolute receipt under the opened copy only.
+                path = path.relative_to(next(parent for parent in path.parents if parent.name == study_id))
+            else:
+                # Imported pre-0.3.1 child runs can belong to a sibling Study.
+                # Collection checks that checkpoint's parent and task identity.
+                path.relative_to(directory.parent)
+                continue
+        value = str(path) if saving else str(local_path(directory, str(path)))
+        if field:
+            record[field] = {**entry, 'receipt_path': value}
+        else:
+            entry['receipt_path'] = value
 
 
 def _report_reference(reference: Dict[str, Any], directory: Path, study_id: str) -> Dict[str, Any]:
@@ -100,16 +129,17 @@ class _StoredReport(dict[str, Any]):
         return (
             getattr(self, 'directory', None) == directory
             and self.digest == json_fingerprint(self)
-            and _local_path(directory, self.reference['path']).is_file()
+            and local_path(directory, self.reference['path']).is_file()
         )
 
 
 def _hydrate_record(record: Dict[str, Any], directory: Path, study_id: str, *, include_reports: bool) -> None:
+    _receipt_paths(record, directory, study_id, saving=False)
     reference = record.get('task_report_ref')
     if isinstance(reference, dict):
         reference = _report_reference(reference, directory, study_id)
         if include_reports and record.get('task_report') is None:
-            report = _StoredReport(read_json(_local_path(directory, reference['path'])))
+            report = _StoredReport(read_json(local_path(directory, reference['path'])))
             report.attach(directory, reference)
             record['task_report'] = report
             record.pop('task_report_ref')
@@ -136,6 +166,7 @@ def checkpoint_payload(path: Path, state: Dict[str, Any]) -> Dict[str, Any]:
 
     def compact_record(case_id: str, record: Dict[str, Any]) -> Dict[str, Any]:
         entry = dict(record)
+        _receipt_paths(entry, directory, state['study_id'], saving=True)
         report = entry.pop('task_report', None)
         if 'runs' in entry:
             # Older runs usually already have immutable refs. Only the current
@@ -154,12 +185,12 @@ def checkpoint_payload(path: Path, state: Dict[str, Any]) -> Dict[str, Any]:
             report = None
         if isinstance(report, dict):
             if not isinstance(report, _StoredReport) or not report.unchanged(directory):
-                folder = _local_path(directory, 'case-reports')
+                folder = local_path(directory, 'case-reports')
                 report = _StoredReport(compact_task_payload(report, folder))
                 report.setdefault('schema', TASK_REPORT_SCHEMA)
                 # Never replace the result still referenced by the previous index.
                 revision = json_fingerprint([case_id, entry.get('attempt_count'), report])
-                target = _local_path(folder, revision + '.json')
+                target = local_path(folder, revision + '.json')
                 reference = repository.register_existing(
                     target, kind='task-report', mime_type='application/json; charset=utf-8',
                 )
@@ -189,7 +220,7 @@ def load_checkpoint(path: Path, study_id: str, *, include_reports: bool = True) 
     """Validate and normalize persisted execution data at the loading boundary."""
     directory = path.parent.resolve()
     try:
-        payload = read_json(_local_path(directory, path.name))
+        payload = read_json(local_path(directory, path.name))
     except ValueError as exc:
         raise ValueError('Unreadable study checkpoint: {0}'.format(path)) from exc
     if payload.get('schema') != 'pyscf-agent.study-state.v1':

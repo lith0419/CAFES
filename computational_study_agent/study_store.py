@@ -9,7 +9,7 @@ from typing import Any, Literal, TypedDict
 from pyscf_agent.artifacts import default_artifact_repository
 from pyscf_agent.schema_contracts import ADAPTIVE_STUDY_REPORT_SCHEMA
 
-from .study_state import read_json
+from .study_state import local_path, read_json
 
 
 Document = dict[str, Any]
@@ -119,7 +119,41 @@ class StudyStore:
             return report
         if report.get('study_id') != study_id:
             raise ValueError('Saved report belongs to a different Study')
-        return report
+        return self._report_paths(report, saving=False)
+
+    def _report_paths(self, report: Document, *, saving: bool) -> Document:
+        """Project Study-owned files only. Leave remote job and provider evidence intact."""
+        directory = self.directory.resolve()
+        origin = directory if saving else Path(report.get('work_dir') or directory)
+
+        def reference(item: Document, field: str) -> Document:
+            raw = item.get(field)
+            if not isinstance(raw, str) or not raw:
+                return item
+            path = Path(raw)
+            if path.is_absolute():
+                if not path.is_relative_to(origin):
+                    return item  # External artifacts remain subject to the reader's containment checks.
+                path = path.relative_to(origin)
+            value = str(path) if saving else str(local_path(directory, str(path)))
+            return {**item, field: value}
+
+        view = {**report, 'work_dir': '.' if saving else str(directory)}
+        if report.get('artifacts'):
+            view['artifacts'] = [reference(item, 'path') for item in report['artifacts']]
+        if report.get('execution'):
+            view['execution'] = reference(report['execution'], 'checkpoint')
+        if report.get('cases'):
+            cases = []
+            for case in report['cases']:
+                row = dict(case)
+                if row.get('execution'):
+                    row['execution'] = reference(row['execution'], 'receipt_path')
+                if row.get('task_reference'):
+                    row['task_reference'] = reference(row['task_reference'], 'checkpoint')
+                cases.append(row)
+            view['cases'] = cases
+        return view
 
     def save_request(self, request: Document, *, description: str = '') -> None:
         default_artifact_repository().write_json(
@@ -129,6 +163,6 @@ class StudyStore:
     def save_report(self, report: Document, *, description: str = '') -> Document:
         path = self.report_path(report)
         artifact: Document = default_artifact_repository().write_json(
-            path, report, kind=path.stem, description=description, atomic=True,
+            path, self._report_paths(report, saving=True), kind=path.stem, description=description, atomic=True,
         )
         return artifact
