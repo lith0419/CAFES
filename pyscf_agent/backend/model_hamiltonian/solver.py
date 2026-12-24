@@ -423,21 +423,14 @@ def _run_model_post_hf_solver(
             run_block2_dmrg,
         )
 
-        needs_strong_correlation = 'strong_correlation_diagnostics' in outputs
-        needs_2rdm = needs_strong_correlation or any(
-            output in outputs
-            for output in ('double_occupancy', 'spin_correlation', 'charge_correlation')
-        )
-        options = block2_options_for_outputs(solver_options, outputs)
-        options['symmetry'] = 'sz'
-        options['compute_1rdm'] = True
-        options['compute_2rdm'] = needs_2rdm
+        from ...providers.block2.config import model_block2_options
+
+        options = model_block2_options(block2_options_for_outputs(solver_options, outputs), outputs)
         hamiltonian = build_model_electronic_hamiltonian(h1e, eri, metadata)
         dmrg_result = run_block2_dmrg(
             hamiltonian,
             options,
             scratch_directory=scratch_directory,
-            compute_2rdm=needs_2rdm,
         )
         arrays = dmrg_result.pop('_transient_dmrg_arrays', {})
         reference_mf, _mol = _model_hamiltonian_reference(h1e, eri, metadata, restricted=restricted, runtime=runtime)
@@ -484,6 +477,8 @@ def _run_model_post_hf_solver(
         dm2bb = arrays.get('rdm2_beta_beta')
         if rdm1a is not None and rdm1b is not None:
             result['density'] = _compute_site_density_from_spin_rdms(rdm1a, rdm1b)
+        elif rdm1 is not None:
+            result['density'] = rdm1.diagonal().real.tolist()
         if dm2ab is not None:
             result['double_occupancy'] = _compute_double_occupancy_from_spin_rdms(dm2ab)
         if all(value is not None for value in (rdm1a, rdm1b, dm2aa, dm2ab, dm2bb)):

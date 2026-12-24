@@ -383,6 +383,20 @@ def check_continued_orbital_guess(mf: Any, mo_coeff: Any, ncas: int, nelecas: An
     return check
 
 
+def _block2_cas_sector(dmrg_result: Dict[str, Any], mol: Any) -> Dict[str, Any]:
+    """Use the measured sector, retaining the molecule-level electron count and spin fields."""
+    sector = dmrg_result['state_sector']
+    return {
+        'spin_adapted': sector['symmetry'] == 'su2',
+        'state_sector': {
+            'scope': sector['scope'],
+            'symmetry': sector['symmetry'],
+            'electron_count': int(mol.nelectron),
+            'spin_2s': sector['spin'],
+        },
+    }
+
+
 def run_cas_method(
     mf: Any,
     mol: Any,
@@ -409,6 +423,9 @@ def run_cas_method(
     if normalized_solver not in ('fci', 'block2_dmrg'):
         raise ValueError(unsupported_active_space_solver_message(solver_name))
     if normalized_solver == 'block2_dmrg':
+        from ...providers.block2.config import validate_block2_cas_options
+
+        validate_block2_cas_options(method_name, solver_options or {})
         if unrestricted:
             raise ValueError('block2 DMRG-CASCI/CASSCF currently requires a restricted or ROHF spin-adapted reference.')
         if sc_nevpt2 is not None and bool(getattr(sc_nevpt2, 'enabled', False)):
@@ -832,7 +849,7 @@ def run_cas_method(
                 'converged': combined_converged,
                 'solver': 'block2_dmrg',
                 'reference': effective_reference,
-                'spin_adapted': True,
+                **_block2_cas_sector(dmrg_result, mol),
                 'ncas': int(active_space.ncas),
                 'nelecas': _safe_to_list(getattr(mc, 'nelecas', nelecas)),
                 'active_orbital_indices': _active_orbital_indices_payload(active_space),
@@ -850,11 +867,6 @@ def run_cas_method(
                 'orbital_optimization_mode': (
                     'state_averaged' if requested_nroots > 1 else 'state_specific'
                 ),
-                'state_sector': {
-                    'electron_count': int(mol.nelectron),
-                    'spin_2s': int(getattr(mol, 'spin', 0)),
-                    'scope': 'fixed_particle_total_spin_and_configured_symmetry_sector',
-                },
                 'entanglement_active_space_recommendation': copy.deepcopy(
                     dmrg_result.get('entanglement_active_space_recommendation')
                 ),
@@ -905,7 +917,7 @@ def run_cas_method(
             'converged': bool(dmrg_result.get('converged')),
             'solver': 'block2_dmrg',
             'reference': effective_reference,
-            'spin_adapted': True,
+            **_block2_cas_sector(dmrg_result, mol),
             'ncas': int(active_space.ncas),
             'nelecas': _safe_to_list(nelecas),
             'active_orbital_indices': _active_orbital_indices_payload(active_space),
@@ -926,11 +938,6 @@ def run_cas_method(
             'requested_root_count': requested_nroots,
             'computed_root_count': len(state_energies),
             'targeted_roots_complete': len(state_energies) >= requested_nroots,
-            'state_sector': {
-                'electron_count': int(mol.nelectron),
-                'spin_2s': int(getattr(mol, 'spin', 0)),
-                'scope': 'fixed_particle_total_spin_and_configured_symmetry_sector',
-            },
             'entanglement_active_space_recommendation': copy.deepcopy(
                 dmrg_result.get('entanglement_active_space_recommendation')
             ),

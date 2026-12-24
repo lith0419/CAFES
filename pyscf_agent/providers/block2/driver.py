@@ -74,8 +74,10 @@ def _convergence_summary(energies: Any, discarded_weights: Any, config: Block2DM
     energy_change = None
     root_energy_changes = []
     if len(energy_series) >= 2:
-        root_energy_changes = np.abs(energy_array[-1] - energy_array[-2]).astype(float).tolist()
-        energy_change = max(root_energy_changes)
+        changes = np.abs(energy_array[-1] - energy_array[-2])
+        root_energy_changes = [float(value) if np.isfinite(value) else None for value in changes]
+        if np.all(np.isfinite(changes)):
+            energy_change = float(changes.max())
     final_discarded_weight = float(discarded[-1]) if len(discarded) else None
     energy_converged = energy_change is not None and energy_change <= config.energy_tolerance
     discarded_weight_converged = (
@@ -218,6 +220,8 @@ def _run_adaptive_schedule(
             iprint=config.iprint,
         )
         dimensions, discarded, energies = _stage_history(driver)
+        if not np.all(np.isfinite(stage_energy)) or not np.all(np.isfinite(energies[-1:])):
+            raise ValueError('block2 returned a nonfinite energy for a targeted root.')
         dimensions_history.append(dimensions)
         discarded_history.append(discarded)
         energy_history.append(energies)
@@ -527,7 +531,51 @@ def _read_density(driver, ket, hamiltonian, symmetry, *, order, root):
                 f'Invalid block2 {order}-RDM for root {root}, {symmetry} block {index}. '
                 f'Expected a finite density with trace {expected}, got {trace}.'
             )
-    return raw
+    names = (f'rdm{order}',) if symmetry == 'su2' else (
+        ('rdm1_alpha', 'rdm1_beta') if order == 1
+        else ('rdm2_alpha_alpha', 'rdm2_alpha_beta', 'rdm2_beta_beta')
+    )
+    arrays = {
+        name: np.asarray(block) if order == 1 else np.asarray(block).transpose(0, 3, 1, 2)
+        for name, block in zip(names, blocks)
+    }
+    if symmetry == 'sz' and order == 1:
+        arrays['rdm1'] = arrays['rdm1_alpha'] + arrays['rdm1_beta']
+    return arrays
+
+
+def _density_arrays(driver, kets, hamiltonian, symmetry, config):
+    """Keep the ground-state keys and stack every requested root in the same convention."""
+    import numpy as np
+
+    arrays = {}
+    evaluated = {}
+    for order, enabled, scope in (
+        (1, config.compute_1rdm, config.rdm1_root_scope),
+        (2, config.compute_2rdm, config.rdm2_root_scope),
+    ):
+        states = kets if scope == 'all_states' else kets[:1]
+        roots = [
+            _read_density(driver, _measurement_ket(driver, ket), hamiltonian, symmetry, order=order, root=i)
+            for i, ket in enumerate(states)
+        ] if enabled else []
+        evaluated[f'rdm{order}_evaluation_roots'] = list(range(len(roots)))
+        evaluated[f'rdm{order}_evaluation_scope'] = _measured_scope(roots)
+        if roots:
+            arrays.update(roots[0])
+            if scope == 'all_states':
+                for name in roots[0]:
+                    arrays['root_' + name] = np.stack([state[name] for state in roots])
+    measured = sorted(set(evaluated['rdm1_evaluation_roots']) | set(evaluated['rdm2_evaluation_roots']))
+    evaluated['rdm_evaluation_roots'] = measured
+    evaluated['rdm_evaluation_scope'] = _measured_scope(measured)
+    return arrays, evaluated
+
+
+def _measured_scope(roots):
+    if not roots:
+        return 'not_requested'
+    return 'all_states' if len(roots) > 1 else 'ground_state'
 
 
 def _prepare_npdm_entanglement_state(
@@ -770,9 +818,7 @@ def run_block2_dmrg(
             'electron/spin sector.'.format(requested_config.nroots, root_capacity)
         )
     config = apply_bond_dimension_plan(requested_config, bond_dimension_plan)
-    symmetry = config.symmetry
-    if symmetry == 'auto':
-        symmetry = 'su2'
+    symmetry = config.effective_symmetry
     # Keep the submitted shared mount namespace in persisted checkpoints.
     # A symlink's physical target can differ between compute nodes.
     scratch = Path(scratch_directory or (Path.cwd() / 'block2-scratch')).expanduser().absolute()
@@ -855,44 +901,9 @@ def run_block2_dmrg(
             else [ket]
         )
         analysis_ket = root_kets[0]
-        def read_roots(order, enabled, scope):
-            if not enabled:
-                return [None]
-            states = root_kets if scope == 'all_states' else root_kets[:1]
-            return [
-                _read_density(driver, _measurement_ket(driver, state), hamiltonian, symmetry, order=order, root=i)
-                for i, state in enumerate(states)
-            ]
-
-        root_rdm1_raw = read_roots(1, config.compute_1rdm, config.rdm1_root_scope)
-        root_rdm2_raw = read_roots(2, config.compute_2rdm, config.rdm2_root_scope)
-        rdm1_raw = root_rdm1_raw[0]
-        rdm2_raw = root_rdm2_raw[0]
-        if symmetry == 'su2':
-            analyzed_rdm1 = [None if value is None else np.asarray(value) for value in root_rdm1_raw]
-            analyzed_rdm2 = [
-                None if value is None else np.asarray(value).transpose(0, 3, 1, 2)
-                for value in root_rdm2_raw
-            ]
-            rdm1 = analyzed_rdm1[0]
-            rdm2 = analyzed_rdm2[0]
-            root_rdm1 = analyzed_rdm1 if config.rdm1_root_scope == 'all_states' else None
-            root_rdm2 = analyzed_rdm2 if config.rdm2_root_scope == 'all_states' else None
-            spin_rdms = None
-        else:
-            root_rdm1 = None
-            root_rdm2 = None
-            spin_rdm1 = None if rdm1_raw is None else [np.asarray(value) for value in rdm1_raw]
-            spin_rdm2 = None if rdm2_raw is None else [np.asarray(value).transpose(0, 3, 1, 2) for value in rdm2_raw]
-            rdm1 = None if spin_rdm1 is None else spin_rdm1[0] + spin_rdm1[1]
-            rdm2 = None
-            spin_rdms = {
-                'rdm1_alpha': spin_rdm1[0] if spin_rdm1 is not None else None,
-                'rdm1_beta': spin_rdm1[1] if spin_rdm1 is not None else None,
-                'rdm2_alpha_alpha': spin_rdm2[0] if spin_rdm2 is not None else None,
-                'rdm2_alpha_beta': spin_rdm2[1] if spin_rdm2 is not None else None,
-                'rdm2_beta_beta': spin_rdm2[2] if spin_rdm2 is not None else None,
-            }
+        densities, measured = _density_arrays(driver, root_kets, hamiltonian, symmetry, config)
+        rdm1 = densities.get('rdm1')
+        rdm2 = densities.get('rdm2')
         timings['rdm_seconds'] = perf_counter() - stage_started_at
         natural_occupations = None
         if rdm1 is not None:
@@ -937,16 +948,7 @@ def run_block2_dmrg(
             'discarded_weights': np.asarray(discarded_weights),
             'sweep_energies': np.asarray(sweep_energies),
         }
-        if rdm1 is not None:
-            arrays['rdm1'] = np.asarray(rdm1)
-        if rdm2 is not None:
-            arrays['rdm2'] = np.asarray(rdm2)
-        if root_rdm1 is not None and all(value is not None for value in root_rdm1):
-            arrays['root_rdm1'] = np.asarray(root_rdm1)
-        if root_rdm2 is not None and all(value is not None for value in root_rdm2):
-            arrays['root_rdm2'] = np.asarray(root_rdm2)
-        if spin_rdms is not None:
-            arrays.update({key: value for key, value in spin_rdms.items() if value is not None})
+        arrays.update(densities)
         arrays.update(entanglement_arrays)
         result = {
             'schema': 'pyscf-agent.block2-dmrg-result.v1',
@@ -967,24 +969,7 @@ def run_block2_dmrg(
             'state_average_weights': (
                 list(config.state_average_weights) if config.nroots > 1 else None
             ),
-            'rdm_evaluation_scope': config.rdm_root_scope,
-            'rdm1_evaluation_scope': config.rdm1_root_scope,
-            'rdm2_evaluation_scope': config.rdm2_root_scope,
-            'rdm_evaluation_roots': (
-                list(range(config.nroots))
-                if config.rdm_root_scope == 'all_states'
-                else [0]
-            ),
-            'rdm1_evaluation_roots': (
-                list(range(config.nroots))
-                if config.rdm1_root_scope == 'all_states'
-                else [0]
-            ),
-            'rdm2_evaluation_roots': (
-                list(range(config.nroots))
-                if config.rdm2_root_scope == 'all_states'
-                else [0]
-            ),
+            **measured,
             'reported_diagnostics_scope': 'ground_state',
             'reported_diagnostics_roots': [0],
             'converged': convergence['converged'],

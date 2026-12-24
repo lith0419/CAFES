@@ -9,7 +9,9 @@ from .availability import block2_availability
 from .config import (
     block2_options_for_orbital_processing,
     block2_options_for_outputs,
+    model_block2_options,
     normalized_block2_provider_options,
+    validate_block2_cas_options,
 )
 
 
@@ -32,7 +34,10 @@ def _provider_options(task_spec: TaskSpec, configuration: Dict[str, Any]) -> Dic
         requested_options = block2_options_for_orbital_processing(
             requested_options, task_spec.orbital_processing,
         )
-    return _override_options(requested_options, configuration)
+    options = _override_options(requested_options, configuration)
+    if task_spec.task_type == 'model_hamiltonian':
+        return model_block2_options(options, task_spec.analysis.outputs)
+    return options
 
 
 _EXCITED_DEFAULTS = {'excited_state_mode': 'state_averaged'}
@@ -47,7 +52,10 @@ def block2_task_options(task_spec: TaskSpec) -> Dict[str, Any]:
         # The provider must accept the initial schedule before feature modules run.
         normalized_block2_provider_options(options)
         options = _override_options(options, {**_EXCITED_DEFAULTS, **excited})
-    return _override_options(options, config.get('solver.block2.mps_continuation', {}))
+    options = _override_options(options, config.get('solver.block2.mps_continuation', {}))
+    if task_spec.task_type == 'molecular':
+        validate_block2_cas_options(task_spec.method.name, options)
+    return options
 
 
 def update_block2_options(options: dict, modules: dict, updates: dict) -> None:

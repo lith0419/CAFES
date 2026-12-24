@@ -14,7 +14,7 @@ from pyscf_agent.backend.module_runtime import get_default_runtime_dispatcher
 from pyscf_agent.backend.model_hamiltonian.solver import run_model_hamiltonian_solver
 from pyscf_agent.contracts import task_spec_from_dict, task_spec_to_dict
 from pyscf_agent.backend.result_artifacts import write_result_artifacts
-from pyscf_agent.backend.validation import _validate_strong_correlation_spec
+from pyscf_agent.backend.validation import _validate_model_solver_spec, _validate_strong_correlation_spec
 from pyscf_agent.registry import default_registry
 from pyscf_agent.result_quality import evaluate_quality_checks
 from pyscf_agent.providers.block2 import (
@@ -229,6 +229,13 @@ class Block2ProviderContractTests(unittest.TestCase):
         configuration = prepared['solver_provider']['configuration']
         self.assertEqual(configuration['nroots'], 4)
         self.assertEqual(configuration['state_average_weights'], [0.25] * 4)
+        self.assertEqual(configuration['symmetry'], 'sz')
+        task_spec.solver.options['symmetry'] = 'su2'
+        for output, error in (('energy', 'model_nroots_exceeds_spin_sector'),
+                              ('spin_correlation', 'invalid_block2_options')):
+            task_spec.analysis.outputs = [output]
+            issues = _validate_model_solver_spec(task_spec, hubbard_dimer_spec())
+            self.assertIn(error, {issue['code'] for issue in issues})
 
     def test_requested_gap_enables_two_targeted_roots(self):
         self.assertEqual(block2_options_for_outputs({}, ['energy', 'gap'])['nroots'], 2)
@@ -245,6 +252,20 @@ class Block2ProviderContractTests(unittest.TestCase):
         self.assertEqual(target_sector_dimension(2, 1, 1, 'sz'), 4)
         self.assertEqual(target_sector_dimension(2, 1, 1, 'su2'), 3)
         self.assertEqual(target_sector_dimension(4, 2, 2, 'su2'), 20)
+
+    def test_nonfinite_excited_root_fails_convergence_and_publication(self):
+        from pyscf_agent.providers.block2.driver import _convergence_summary
+        from pyscf_agent.providers.block2.result_contract import finalize_block2_result_contract
+
+        config = normalize_block2_options({'nroots': 2})
+        model = ElectronicHamiltonian(2, (1, 1), 0, 0.0, np.eye(2), np.zeros((2,) * 4))
+        energies = [-1.0, float('nan')]
+        summary = _convergence_summary([[-1.0, 0.0], energies], [0, 0], config)
+        self.assertFalse(summary['converged'])
+        result = {'energy': -1.0, 'state_energies': energies,
+                  'convergence': {'final_energy_change': 0.0, 'final_discarded_weight': 0.0}}
+        finalize_block2_result_contract(result, model, config, 'su2')
+        self.assertFalse(evaluate_quality_checks(result['quality_checks'])['publication_eligible'])
 
     @staticmethod
     def _half_filled_plan(size, **options):
@@ -873,6 +894,7 @@ class Block2ProviderContractTests(unittest.TestCase):
             ({'nroots': 'not-an-integer'}, 'invalid_block2_dmrg_nroots'),
             ({'nroots': 2, 'state_average_weights': [1.0]}, 'invalid_block2_state_average_weights'),
             ({'nroots': 21}, 'block2_nroots_exceeds_spin_sector'),
+            ({'symmetry': 'sz'}, 'invalid_block2_options'),
             ({'restart_manifest': '/tmp/prior-mps.json'}, None),
         ):
             with self.subTest(casscf=options):
@@ -888,6 +910,8 @@ class Block2ProviderContractTests(unittest.TestCase):
                 else:
                     self.assertFalse(codes)
         cases = (
+            ({'solver': {'name': 'block2_dmrg', 'options': {'orbital_restart_manifest': 'prior.json'}}},
+             'invalid_block2_options'),
             ({'method': {'name': 'casci', 'restricted': False}}, 'block2_dmrg_unrestricted_not_supported'),
             ({'post_cas': {'sc_nevpt2': {'enabled': True}}}, 'block2_dmrg_nevpt2_not_supported'),
             ({'system': {'spin': 2}, 'active_space': dict(base['active_space'], nelecas=[2, 2])},
@@ -1148,16 +1172,19 @@ class Block2ProviderNumericalTests(unittest.TestCase):
         fci_payload = dict(base)
         fci_payload['solver'] = {'name': 'fci', 'options': {}}
         fci_result = _run_pyscf_task(task_spec_from_dict(fci_payload))
-        dmrg_payload = dict(base)
-        dmrg_payload['solver'] = {'name': 'block2_dmrg', 'options': _small_dmrg_options()}
-        with tempfile.TemporaryDirectory() as scratch:
-            dmrg_result = _run_pyscf_task(
-                task_spec_from_dict(dmrg_payload),
-                execution_directory=Path(scratch),
-            )
-        self.assertTrue(dmrg_result['converged'])
-        self.assertEqual(dmrg_result['cas_result']['solver'], 'block2_dmrg')
-        self.assertAlmostEqual(dmrg_result['energy'], fci_result['energy'], places=10)
+        for symmetry in ('auto', 'sz'):
+            options = dict(_small_dmrg_options(), symmetry=symmetry)
+            task = task_spec_from_dict(dict(base, solver={'name': 'block2_dmrg', 'options': options}))
+            with self.subTest(symmetry=symmetry), tempfile.TemporaryDirectory() as scratch:
+                result = _run_pyscf_task(task, execution_directory=Path(scratch))
+                self.assertTrue(result['converged'])
+                self.assertAlmostEqual(result['energy'], fci_result['energy'], places=10)
+                cas = result['cas_result']
+                self.assertEqual(cas['solver'], 'block2_dmrg')
+                self.assertEqual(result['cas_spin_adapted'], symmetry != 'sz')
+                self.assertEqual(cas['spin_adapted'], result['cas_spin_adapted'])
+                self.assertEqual(cas['state_sector']['scope'], cas['dmrg_result']['state_sector']['scope'])
+                self.assertEqual(cas['dmrg_result']['rdm2_evaluation_roots'], [])
 
     def test_molecular_dmrg_casscf_matches_fci_casscf(self):
         base = {
@@ -1461,6 +1488,20 @@ class Block2ProviderNumericalTests(unittest.TestCase):
             result['active_space']['audit']['orbital_ordering']['requested_method'],
             'fiedler',
         )
+
+    def test_model_excited_sector_and_density_measurements(self):
+        for symmetry, second, field in (('su2', 4.0, 'root_rdm2'), ('sz', 0.0, 'root_rdm2_alpha_beta')):
+            options = dict(_small_dmrg_options(), symmetry=symmetry, nroots=2,
+                           rdm_root_scope='all_states', compute_2rdm=True)
+            with self.subTest(symmetry=symmetry), tempfile.TemporaryDirectory() as scratch:
+                result = run_model_hamiltonian_solver(
+                    hubbard_dimer_spec(), solver_name='block2_dmrg', outputs=['energy', 'density', 'gap'],
+                    solver_options=options, scratch_directory=scratch,
+                )
+                self.assertAlmostEqual(result['state_energies'][1], second, places=7)
+                np.testing.assert_allclose(result['density']['values'], [1.0, 1.0], atol=1e-7)
+                self.assertEqual(result['dmrg_result']['rdm2_evaluation_roots'], [0, 1])
+                self.assertEqual(result['_transient_dmrg_arrays'][field].shape, (2, 2, 2, 2, 2))
 
     def test_dmrg_excited_entanglement_and_symmetry_outputs(self):
         options = _small_dmrg_options()

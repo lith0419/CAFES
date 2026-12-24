@@ -621,7 +621,8 @@ def _validate_block2_outputs(task_spec: TaskSpec, errors: List[Dict[str, Any]]) 
     options = task_spec.solver.options
     try:
         options = block2_task_options(task_spec)
-        normalize_block2_options(options)
+        config = normalize_block2_options(options)
+        options['symmetry'] = config.effective_symmetry
     except (TypeError, ValueError, OverflowError) as exc:
         errors.append(_make_error('validation', 'invalid_block2_options', str(exc)))
     return options
@@ -702,7 +703,8 @@ def _validate_model_solver_spec(task_spec: TaskSpec, model_spec: Dict[str, Any])
             except ValueError:
                 return errors  # already reported with the model
             if 0 <= nalpha <= norb and 0 <= nbeta <= norb:
-                root_capacity = math.comb(norb, nalpha) * math.comb(norb, nbeta)
+                symmetry = options.get('symmetry', 'sz') if solver_name == 'block2_dmrg' else 'sz'
+                root_capacity = target_sector_dimension(norb, nalpha, nbeta, symmetry)
                 if nroots > root_capacity:
                     errors.append(_make_error(
                         'validation',
@@ -856,9 +858,8 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
                         ncas, (electrons + twice_spin) // 2, (electrons - twice_spin) // 2, 'su2',
                     )
             elif 0 <= nbeta <= nalpha <= ncas:
-                root_capacity = target_sector_dimension(
-                    ncas, nalpha, nbeta, 'su2' if active_space_solver == 'block2_dmrg' else 'sz',
-                )
+                symmetry = solver_options.get('symmetry') if active_space_solver == 'block2_dmrg' else 'sz'
+                root_capacity = target_sector_dimension(ncas, nalpha, nbeta, symmetry)
             if root_capacity is not None and requested_nroots > root_capacity:
                 errors.append(_make_error(
                     'validation',

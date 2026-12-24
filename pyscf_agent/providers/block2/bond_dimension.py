@@ -106,12 +106,11 @@ def exact_bond_dimension_plan(
     determinant_space_dimension = (
         math.comb(n_orbitals, nalpha) * math.comb(n_orbitals, nbeta)
     )
-    effective_symmetry = 'su2' if config.symmetry == 'auto' else config.symmetry
     root_sector_dimension = target_sector_dimension(
         n_orbitals,
         nalpha,
         nbeta,
-        effective_symmetry,
+        config.effective_symmetry,
     )
     exact_cap = min(determinant_space_dimension, per_state_exact_cap * nroots)
     requested_dimensions = [int(value) for value in config.bond_dimensions]

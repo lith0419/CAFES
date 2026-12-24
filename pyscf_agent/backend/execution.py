@@ -552,7 +552,7 @@ def _run_pyscf_task(
     if task_spec.method.name in ('casci', 'casscf'):
         result['initial_reference'] = result['reference']
         result['cas_reference'] = _cas_reference_label(task_spec)
-        result['cas_spin_adapted'] = bool(task_spec.method.restricted)
+        result['cas_spin_adapted'] = bool(cas_result.get('spin_adapted', task_spec.method.restricted))
     result['reference_energy'] = float(reference_energy)
     result['reference_converged'] = bool(mf.converged)
     reference_controls_task = _reference_convergence_controls_task(task_spec)

@@ -104,6 +104,11 @@ class Block2DMRGConfig:
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
+    @property
+    def effective_symmetry(self) -> str:
+        """Model tasks resolve their SZ default before entering the driver."""
+        return 'su2' if self.symmetry == 'auto' else self.symmetry
+
     def adaptive_stages(self, cap: Optional[int] = None) -> Iterator[Tuple[int, int]]:
         """Yield the reachable (bond dimension, sweeps) after the initial schedule."""
         if not self.adaptive_schedule:
@@ -200,9 +205,7 @@ def normalize_block2_options(options: Any = None, *, compute_2rdm: bool = False)
     stack_memory_bytes = int(payload.get('stack_memory_bytes', int(float(payload.get('stack_memory_gb', 1.0)) * 1024 ** 3)))
     if stack_memory_bytes <= 0:
         raise ValueError('block2 stack memory must be positive.')
-    symmetry = str(payload.get('symmetry') or 'auto').strip().lower()
-    if symmetry not in ('auto', 'su2', 'sz'):
-        raise ValueError('block2 symmetry must be auto, su2, or sz.')
+    symmetry = _symmetry(payload)
     mpo_algorithm = str(payload.get('mpo_algorithm') or 'conventional').strip().lower()
     if mpo_algorithm not in ('fast_bipartite', 'conventional'):
         raise ValueError('block2 mpo_algorithm must be fast_bipartite or conventional.')
@@ -556,8 +559,43 @@ def block2_options_for_outputs(options: Any, outputs: Any) -> Dict[str, Any]:
     if requested.intersection({'excited_states', 'gap'}):
         if payload.get('nroots') is None:
             payload['nroots'] = 2
-        # State energies are root-resolved; RDM-based diagnostics remain
-        # explicitly ground-state quantities.
-        payload.setdefault('rdm1_root_scope', 'ground_state')
-        payload.setdefault('rdm2_root_scope', 'ground_state')
     return payload
+
+
+def _symmetry(options: Mapping[str, Any]) -> str:
+    symmetry = str(options.get('symmetry') or 'auto').strip().lower()
+    if symmetry not in ('auto', 'su2', 'sz'):
+        raise ValueError('block2 symmetry must be auto, su2, or sz.')
+    return symmetry
+
+
+def model_uses_su2(options: Mapping[str, Any]) -> bool:
+    """Finite models default to SZ so spin-resolved observables are available."""
+    return _symmetry(options) == 'su2'
+
+
+def model_block2_options(options: Mapping[str, Any], outputs: Any) -> Dict[str, Any]:
+    """Apply the model's required measurements during preparation and direct execution."""
+    resolved = dict(options)
+    resolved['symmetry'] = 'su2' if model_uses_su2(options) else 'sz'
+    validate_block2_cas_options('model_hamiltonian', resolved)
+    spin_outputs = set(outputs).intersection({
+        'double_occupancy', 'spin_correlation', 'charge_correlation', 'strong_correlation_diagnostics',
+    })
+    if spin_outputs:
+        if resolved['symmetry'] == 'su2':
+            raise ValueError(
+                f"Model block2 requires symmetry=sz for {', '.join(sorted(spin_outputs))}. "
+                "Remove these outputs to keep symmetry=su2."
+            )
+        resolved['compute_2rdm'] = True
+    if spin_outputs or 'density' in outputs:
+        resolved['compute_1rdm'] = True
+    return resolved
+
+
+def validate_block2_cas_options(method: str, options: Mapping[str, Any]) -> None:
+    if method == 'casscf' and _symmetry(options) == 'sz':
+        raise ValueError('block2 CASSCF requires spin-free densities. Use symmetry=su2 or auto.')
+    if method != 'casscf' and options.get('orbital_restart_manifest'):
+        raise ValueError('An orbital-only block2 restart requires molecular CASSCF.')

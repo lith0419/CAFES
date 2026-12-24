@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import math
 from typing import Any, Dict, Iterable, List
 
 from ...backend.electronic_hamiltonian import ElectronicHamiltonian
@@ -75,6 +76,15 @@ def _block2_quality_checks(
             'operator': 'finite',
             'required': True,
             'source': 'energy',
+        },
+        {
+            'id': 'block2_state_energies_finite',
+            'category': 'constraint',
+            'observed': all(math.isfinite(energy) for energy in state_energies),
+            'operator': 'equal',
+            'expected': True,
+            'required': True,
+            'source': 'state_energies',
         },
         {
             'id': 'block2_targeted_roots_complete',
@@ -167,8 +177,8 @@ def finalize_block2_result_contract(
         ),
         'result_scope': {
             'states': 'targeted_low_energy_roots',
-            'rdm1': 'ground_state' if getattr(config, 'compute_1rdm', True) else 'not_requested',
-            'rdm2': 'ground_state' if getattr(config, 'compute_2rdm', False) else 'not_requested',
+            'rdm1': result.get('rdm1_evaluation_scope', 'ground_state' if config.compute_1rdm else 'not_requested'),
+            'rdm2': result.get('rdm2_evaluation_scope', 'ground_state' if config.compute_2rdm else 'not_requested'),
             'diagnostics': 'ground_state',
             'complete_spectrum': False,
         },
