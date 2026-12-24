@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from dataclasses import asdict
 from pyscf_agent.backend.parsing import task_spec_from_partial
 from pyscf_agent.backend.system_input import resolve_system_input
+from pyscf_agent.registry.defaults.task_input import CAS_SOLVER_SHORTHAND
 from pyscf_agent.registry.platform import unsupported_active_space_solver_message
 from pyscf_agent.registry.solvers import automatic_cas_solver, solver_policy
 
@@ -17,6 +18,7 @@ from .cas_continuation import chain_casscf_orbital_continuation
 from .cas_continuity import compare_active_spaces
 from .path_diagnostics import ORBITAL_REVIEW_KINDS
 from .active_space_contracts import (
+    CAS_METHODS,
     active_space_contract_from_case_report,
     active_space_solver_contract_from_request,
     apply_strong_post_cas_correction,
@@ -38,13 +40,12 @@ from .initial_scan import (
     validate_adaptive_source,
 )
 from .study_active_space import resolve_study_active_space_contracts
-from ..planner import assign_molecular_outputs, build_study_plan
+from ..planner import _molecular_solver, assign_molecular_outputs, build_study_plan
 from ..costing import bind_continuation_budget, ensure_plan_cost_estimate, molecular_dimensions, policy_for_new_stage
 from ..normalization import canonical_task_input, normalize_system_type, project_task_input
 from ..schema import StudyCase, StudyPlan, study_options
 from ..study_state import checkpoint_artifact
 
-CAS_METHODS = ('casci', 'casscf')
 DIRECT_ACTIVE_SPACE_PROBE_SCHEMA = 'pyscf-agent.direct-active-space-probe.v1'
 
 
@@ -157,14 +158,10 @@ def _molecular_recovery_method(
     moderate_method = str(policy.get('moderate') or 'ccsd').strip().lower()
     if current in MOLECULAR_SINGLE_REFERENCE_METHODS and moderate_method and moderate_method != current:
         return moderate_method
-    if approved_active_space and strong_method and strong_method != current:
-        return strong_method
-    if active_space_candidate and strong_method and strong_method != current:
+    if (approved_active_space or active_space_candidate) and strong_method and strong_method != current:
         return strong_method
     if current != 'fci' and _molecular_fci_recovery_allowed(case, options):
         return 'fci'
-    if approved_active_space and current != strong_method:
-        return strong_method
     return None
 
 
@@ -194,13 +191,18 @@ def _configure_molecular_method_request(
 ) -> Dict[str, Any]:
     """Apply method/reference compatibility rules to an adaptive molecular request."""
     method_name = str(method or '').strip().lower()
+    source = request_method_name(request)
+    # Resolve the target before replacing either the method or its orbital selection.
+    solver, options = validate_adaptive_solver(request, outputs)
+    if not (method_name == source == 'fci'):
+        request.pop('solver', None)
+    for alias in CAS_SOLVER_SHORTHAND:
+        request.pop(alias, None)
     fields = request.setdefault('method', {})
     fields['name'] = method_name
     if method_name != 'dft':
         fields['xc'] = None
     if method_name in CAS_METHODS:
-        # Resolve the solver before a new orbital selection replaces active_space.
-        solver, options = validate_adaptive_solver(request)
         if solver:
             request['solver'] = {'name': solver, 'options': options}
         # Adaptive diagnostics may use UHF/UMP2, but the executable CAS route is
@@ -208,10 +210,10 @@ def _configure_molecular_method_request(
         fields['restricted'] = True
         apply_strong_post_cas_correction(request, strong_post_cas, outputs)
     else:
-        # A CAS eigensolver belongs to the CAS task only.  Keeping it on an
-        # adaptively selected MP2/CC request misstates what actually ran and
-        # can leak solver-specific options into unrelated execution paths.
-        request.pop('solver', None)
+        request['active_space'] = {'enabled': False}
+        if solver:
+            # Preserve a possible recovery target separately from the current solver.
+            request['active_space'].update(target_solver=solver, target_solver_options=options)
         request.setdefault('post_cas', {}).setdefault('sc_nevpt2', {})['enabled'] = False
     return request
 
@@ -236,19 +238,26 @@ def _molecular_reference_transition(source_request: Dict[str, Any], target_reque
     }
 
 
-def _molecular_recovery_request(
+def _routed_molecular_request(
     case: StudyCase,
     method: str,
     decision: Dict[str, Any],
     observables: List[str],
-    active_space_candidate: Optional[Dict[str, Any]] = None,
-    adaptive_options: Optional[Dict[str, Any]] = None,
+    active_space_candidate: Optional[Dict[str, Any]],
+    adaptive_options: Dict[str, Any],
+    *,
+    partial: bool = True,
 ) -> Dict[str, Any]:
+    """Use one route for refinement, review and recovery of a molecular case."""
     request = case.inputs
+    analysis = request.get('analysis') or {}
+    outputs = analysis.get('outputs') if method == request_method_name(request) else []
+    if isinstance(outputs, str):
+        outputs = [outputs]
     _configure_molecular_method_request(
         request, method, strong_post_cas=_strong_post_cas(adaptive_options), outputs=observables,
     )
-    request['analysis'] = {'outputs': list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES)}
+    request['analysis'] = {'outputs': _dedupe([*DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES, *(outputs or [])])}
     if method in CAS_METHODS:
         active_space = copy.deepcopy(active_space_candidate) if active_space_candidate else _active_space_candidate_from_case_or_decision(case, decision)
         if active_space:
@@ -256,15 +265,9 @@ def _molecular_recovery_request(
             active_space['selection_method'] = 'manual'
             active_space['approved'] = bool(active_space.get('approved'))
             request['active_space'] = active_space
-        method, _solver = _configure_active_space_solver_request(
-            request,
-            method,
-            decision,
-            adaptive_options or _normalize_options(None),
-        )
-    else:
-        request['active_space'] = {'enabled': False}
-    assign_molecular_outputs([request], observables, partial=True)
+        _configure_active_space_solver_request(request, decision, adaptive_options)
+    if partial:
+        assign_molecular_outputs([request], observables, partial=True)
     return request
 
 
@@ -402,13 +405,10 @@ def _active_space_solver_for_decision(
 
 def _configure_active_space_solver_request(
     request: Dict[str, Any],
-    method: str,
     selected_decision: Dict[str, Any],
     adaptive_options: Dict[str, Any],
-) -> tuple[str, str]:
-    if method not in CAS_METHODS:
-        return method, method
-    requested_solver, requested_options = validate_adaptive_solver(request)
+) -> None:
+    requested_solver, requested_options = active_space_solver_contract_from_request(request)
     solver = requested_solver or _active_space_solver_for_decision(
         selected_decision,
         adaptive_options,
@@ -417,8 +417,7 @@ def _configure_active_space_solver_request(
     if not policy:
         raise ValueError(unsupported_active_space_solver_message(solver))
     if policy.adaptive_method:
-        method = policy.adaptive_method
-        _configure_molecular_method_request(request, method)
+        request['method']['name'] = policy.adaptive_method
     request['solver'] = {
         'name': policy.name,
         'options': policy.routed_options(requested_options, adaptive_options),
@@ -436,18 +435,8 @@ def _configure_active_space_solver_request(
             orbital_processing['orbital_ordering'] = 'canonical'
             orbital_processing['orbital_order'] = []
     if policy.adaptive_outputs:
-        current_analysis = request.get('analysis')
-        current_outputs = (
-            list(current_analysis.get('outputs') or [])
-            if isinstance(current_analysis, dict)
-            else []
-        )
-        request['analysis'] = {
-            'outputs': _dedupe(
-                current_outputs + list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES) + list(policy.adaptive_outputs)
-            ),
-        }
-    return method, policy.name
+        analysis = request['analysis']
+        analysis['outputs'] = _dedupe([*analysis['outputs'], *policy.adaptive_outputs])
 
 
 def _casscf_review_active_space(selected_decision: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -527,10 +516,7 @@ def _build_molecular_refined_plan_from_decisions(
             or selected_decision.get('recommended_solver')
             or adaptive_options['molecular_method_policy']['weak']
         ).lower()
-        _configure_molecular_method_request(
-            request, method, strong_post_cas=_strong_post_cas(adaptive_options), outputs=original_outputs,
-        )
-        request['analysis'] = {'outputs': list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES)}
+        review_active_space = None
         if method in CAS_METHODS:
             review_active_space = _casscf_review_active_space(selected_decision)
             if not review_active_space:
@@ -547,16 +533,10 @@ def _build_molecular_refined_plan_from_decisions(
                         method.upper(),
                     )
                 )
-            request['active_space'] = review_active_space
-            method, active_space_solver = _configure_active_space_solver_request(
-                request,
-                method,
-                selected_decision,
-                adaptive_options,
-            )
-        else:
-            request['active_space'] = {'enabled': False}
-            active_space_solver = method
+        request = _routed_molecular_request(
+            case, method, selected_decision, original_outputs, review_active_space, adaptive_options, partial=False,
+        )
+        method = request_method_name(request)
         requests.append(request)
         decision_log.append({
             'case_id': case.case_id,
@@ -572,7 +552,7 @@ def _build_molecular_refined_plan_from_decisions(
             'solver_stress_level': selected_decision.get('solver_stress_level'),
             'routing_level': selected_decision.get('routing_level'),
             'score': selected_decision.get('score'),
-            'recommended_solver': active_space_solver,
+            'recommended_solver': _molecular_solver(request),
             'recommended_method': method,
             'reference_transition': _molecular_reference_transition(case.inputs, request),
             'active_space_contract': copy.deepcopy(selected_decision.get('active_space_contract')),
@@ -713,13 +693,14 @@ def build_casscf_active_space_review_plan(
         candidate = _active_space_candidate_from_case_or_decision(case, {})
         if not candidate:
             return None
-        request = _molecular_recovery_request(
+        request = _routed_molecular_request(
             case,
             requested_method,
             {},
             observables,
             candidate,
             adaptive_options,
+            partial=False,
         )
         active_space = request.get('active_space')
         if not isinstance(active_space, dict):
@@ -732,7 +713,8 @@ def build_casscf_active_space_review_plan(
             'case_id': case.case_id,
             'label': case.label,
             'variables': copy.deepcopy(case.variables),
-            'recommended_method': requested_method,
+            'recommended_method': request_method_name(request),
+            'recommended_solver': request['solver']['name'],
             'active_space_contract': copy.deepcopy(active_space),
             'tags': [
                 'direct_casscf_request',
@@ -745,9 +727,6 @@ def build_casscf_active_space_review_plan(
             ).format(requested_method.upper()),
             'next_step': 'Approve or edit the proposed ActiveSpaceAudit, then run this CASSCF/CASCI calculation.',
         }
-        solver, _solver_options = active_space_solver_contract_from_request(case.inputs)
-        if solver:
-            review_decision['recommended_solver'] = solver
         review_decisions.append(review_decision)
 
     if not target_case_count or len(review_cases) != target_case_count:
@@ -888,29 +867,22 @@ def build_casscf_active_space_review_from_probe(
             source = 'per-case molecular active-space probe'
         if not candidate:
             continue
-        request = target_case.inputs
-        method = request_method_name(request) or 'casscf'
-        _configure_molecular_method_request(
-            request, method, strong_post_cas=_strong_post_cas(adaptive_options), outputs=observables,
-        )
+        method = request_method_name(target_case.inputs) or 'casscf'
         candidate['enabled'] = True
         candidate['selection_method'] = 'manual'
         candidate['approved'] = False
-        request['active_space'] = candidate
-        request['analysis'] = {'outputs': list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES)}
-        method, _active_space_solver = _configure_active_space_solver_request(
-            request,
-            method,
-            {'active_space_contract': candidate},
-            adaptive_options,
+        request = _routed_molecular_request(
+            target_case, method, {'active_space_contract': candidate},
+            observables, candidate, adaptive_options, partial=False,
         )
-        solver, _solver_options = active_space_solver_contract_from_request(request)
+        method = request_method_name(request)
         review_cases.append(_routed_case(target_case, request))
         review_decision = {
             'case_id': target_case.case_id,
             'label': target_case.label,
             'variables': copy.deepcopy(target_case.variables),
             'recommended_method': method,
+            'recommended_solver': request['solver']['name'],
             'active_space_contract': copy.deepcopy(candidate),
             'tags': [
                 'direct_casscf_request',
@@ -924,8 +896,6 @@ def build_casscf_active_space_review_from_probe(
             ).format(source.capitalize(), candidate.get('nelecas'), candidate.get('ncas')),
             'next_step': 'Approve or edit the proposed ActiveSpaceAudit, then run the requested CASSCF/CASCI calculation.',
         }
-        if solver:
-            review_decision['recommended_solver'] = solver
         review_decisions.append(review_decision)
 
     if not target_case_count or len(review_cases) != target_case_count:
@@ -1022,12 +992,12 @@ def build_recovery_plan_for_unresolved_refined_cases(
                 continue
             recovery_method = _molecular_recovery_method(current_method, case, decision, adaptive_options)
             _, solver_options = active_space_solver_contract_from_request(case.inputs)
-            if solver_options.get('total_spin') is not None and recovery_method not in CAS_METHODS:
+            if current_method in CAS_METHODS and solver_options.get('total_spin') is not None and recovery_method not in CAS_METHODS:
                 recovery_method = current_method
             if not recovery_method:
                 recovery_method = str(current_method or request_method_name(case.inputs) or 'hf').strip().lower()
             active_space_candidate = _recovery_active_space_candidate(case, decision, adaptive_options)
-            request = _runtime_recovery_request(_molecular_recovery_request(
+            request = _runtime_recovery_request(_routed_molecular_request(
                 case,
                 recovery_method,
                 decision,
@@ -1035,8 +1005,8 @@ def build_recovery_plan_for_unresolved_refined_cases(
                 active_space_candidate,
                 adaptive_options,
             ))
-            configured_solver, _configured_solver_options = active_space_solver_contract_from_request(request)
-            solver = configured_solver or recovery_method
+            recovery_method = request_method_name(request)
+            solver = _molecular_solver(request)
             recovery_action = 'increase_max_cycle' if str(recovery_method).lower() == str(current_method or '').lower() else 'switch_method'
             if recovery_method in ('casci', 'casscf') and active_space_candidate:
                 reason = 'Refined molecular method {0}; proposing {1} with ActiveSpaceAudit for user approval and max_cycle={2}.'.format(
@@ -2176,7 +2146,7 @@ def build_path_refinement_plan(
             if not active_space:
                 active_space_probe_case_ids.add(normalized_case_id)
                 continue
-            request = _runtime_recovery_request(_molecular_recovery_request(
+            request = _runtime_recovery_request(_routed_molecular_request(
                 case,
                 'casscf',
                 decision,

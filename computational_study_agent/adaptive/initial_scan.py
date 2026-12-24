@@ -6,6 +6,7 @@ import copy
 import json
 from typing import Any, Dict, List, Optional
 
+from pyscf_agent.registry.defaults.task_input import CAS_SOLVER_SHORTHAND
 from pyscf_agent.registry.platform import default_registry, unsupported_active_space_solver_message
 from pyscf_agent.registry.solvers import solver_policy
 from pyscf_agent.contracts import normalize_orbital_processing
@@ -25,9 +26,10 @@ from pyscf_agent.backend.system_input import resolve_system_input
 from ..capabilities import default_study_capabilities
 from ..costing import policy_for_new_stage
 from ..planner import _as_study_spec, _molecular_cases, build_study_plan
-from ..normalization import canonical_task_input, normalize_system_type
+from ..normalization import canonical_task_input, normalize_system_type, project_task_input
 from ..gates.presentation import build_initial_plan_workflow
 from ..schema import StudyCase, StudySpec, study_options
+from ..transformations import iter_request_updates
 from .policies import adaptive_routing_policy
 
 
@@ -185,75 +187,33 @@ def _set_model_solver(study_spec: Dict[str, Any], solver: str) -> None:
     base_model_spec = study_spec.get('base_model_spec')
     if isinstance(base_model_spec, dict):
         base_model_spec['solver'] = solver
-    case_design = study_spec.get('case_design')
-    if isinstance(case_design, dict) and case_design:
-        template = case_design.setdefault('template', {})
-        if isinstance(template, dict):
-            request_updates = template.setdefault('request_updates', {})
-            if isinstance(request_updates, dict):
-                request_updates['solver'] = solver
-        cases = case_design.get('cases')
-        if isinstance(cases, list):
-            for item in cases:
-                if not isinstance(item, dict):
-                    continue
-                request_updates = item.setdefault('request_updates', {})
-                if isinstance(request_updates, dict):
-                    request_updates['solver'] = solver
-        overrides = case_design.get('overrides')
-        if isinstance(overrides, list):
-            for item in overrides:
-                if not isinstance(item, dict):
-                    continue
-                request_updates = item.setdefault('request_updates', {})
-                if isinstance(request_updates, dict):
-                    request_updates['solver'] = solver
+    for _, updates in iter_request_updates(study_spec.get('case_design', {})):
+        updates['solver'] = solver
 
 
-def _molecular_initial_scan_request_updates(
-    method: str,
-    *,
-    strategy: str = DEFAULT_INITIAL_SCAN_STRATEGY,
-    target_solver: Optional[str] = None,
-    target_solver_options: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    probe = build_molecular_active_space_probe_request(
-        {'task_type': 'molecular'},
-        strategy=strategy,
-        probe_method=method,
-        target_solver=target_solver,
-        target_solver_options=target_solver_options,
-    )['request']
-    probe.pop('task_type', None)
-    return canonical_task_input(probe)
+_PROBE_MANAGED_FIELDS = (
+    'method', 'solver', 'xc', 'restricted', 'active_space', 'post_cas', 'analysis',
+    *CAS_SOLVER_SHORTHAND,
+)
 
 
-def _merge_dict_update(target: Dict[str, Any], update: Dict[str, Any]) -> None:
-    for key, value in update.items():
-        if isinstance(value, dict) and isinstance(target.get(key), dict):
-            _merge_dict_update(target[key], value)
-        else:
-            target[key] = copy.deepcopy(value)
-
-
-_PROBE_MANAGED_FIELDS = ('method', 'solver', 'xc', 'restricted', 'active_space', 'post_cas', 'analysis')
-
-
-def validate_adaptive_source(payload: Dict[str, Any], cases: List[StudyCase]) -> None:
-    """Check the original requests before the diagnostic probe replaces their methods."""
+def validate_adaptive_source(
+    payload: Dict[str, Any], cases: List[StudyCase],
+) -> tuple[Optional[str], Dict[str, Any]]:
+    """Check each point's spin and return the shared target before probing."""
     conflicts = set(_PROBE_MANAGED_FIELDS).intersection(payload.get('sweep') or {})
-    fields = _PROBE_MANAGED_FIELDS + ('active_space_solver', 'active_space_solver_options')
     baseline = cases[0].inputs if cases else {}
+    target = (None, {})
     for case in cases:
         effective = case.inputs
-        validate_adaptive_solver(effective)
+        target = validate_adaptive_solver(effective, payload.get('observables'))
         # Explicit cases may carry axis labels without a template. Those labels
         # would otherwise survive even when the associated setting is replaced.
-        conflicts.update(set(case.variables).intersection(fields + ('total_spin', 'spin_penalty_shift')))
+        conflicts.update(set(case.variables).intersection(_PROBE_MANAGED_FIELDS + ('total_spin', 'spin_penalty_shift')))
         if ('spin' in case.variables and integer(case.variables['spin'], 'variables.spin')
                 != resolve_system_input(effective).spin):
             raise ValueError('The spin coordinate must match the molecular request at each point.')
-        for key in fields:
+        for key in _PROBE_MANAGED_FIELDS:
             if effective.get(key) != baseline.get(key):
                 conflicts.add(key)
     if conflicts:
@@ -262,6 +222,7 @@ def validate_adaptive_source(payload: Dict[str, Any], cases: List[StudyCase]) ->
                 ', '.join(sorted(conflicts))
             )
         )
+    return target
 
 
 def _set_molecular_initial_scan_method(
@@ -272,40 +233,33 @@ def _set_molecular_initial_scan_method(
     target_solver: Optional[str] = None,
     target_solver_options: Optional[Dict[str, Any]] = None,
 ) -> None:
-    updates = _molecular_initial_scan_request_updates(
-        method,
-        strategy=strategy,
-        target_solver=target_solver,
-        target_solver_options=target_solver_options,
-    )
-
-    def apply_probe(layer):
-        if isinstance(layer, dict):
-            inputs = canonical_task_input(layer)
-            # A new probe owns its orbital selection and review state.
-            inputs.pop('active_space', None)
-            _merge_dict_update(inputs, updates)
-            inputs.pop('solver', None)
-            rendered = routed_request(inputs, layer)
-            layer.clear()
-            layer.update(rendered)
-
-    apply_probe(study_spec.setdefault('base_task', {}))
-    sweep = study_spec.get('sweep')
-    if isinstance(sweep, dict):
+    def probe_layer(layer, *, base=False):
+        inputs = canonical_task_input(layer)
+        # Only probe metadata may refer to the requested CAS solver. Keep
+        # its execution modules, approval and orbital selection out of HF/MP2.
         for key in _PROBE_MANAGED_FIELDS:
-            sweep.pop(key, None)
-    case_design = study_spec.get('case_design')
-    if isinstance(case_design, dict) and case_design:
-        template = case_design.setdefault('template', {})
-        if isinstance(template, dict):
-            apply_probe(template.setdefault('request_updates', {}))
-        for key in ('cases', 'overrides'):
-            entries = case_design.get(key)
-            if isinstance(entries, list):
-                for item in entries:
-                    if isinstance(item, dict):
-                        apply_probe(item.setdefault('request_updates', {}))
+            inputs.pop(key, None)
+        if not base and 'workflow' not in inputs:
+            # Geometry-only patches inherit the single probe on the base layer.
+            return project_task_input(inputs, layer)
+        probe = build_molecular_active_space_probe_request(
+            inputs, strategy=strategy, probe_method=method,
+            target_solver=target_solver, target_solver_options=target_solver_options,
+        )['request']
+        if 'task_type' not in inputs:
+            probe.pop('task_type')
+        return routed_request(canonical_task_input(probe), layer)
+
+    base = study_spec.setdefault('base_task', {})
+    if study_spec.get('workflow'):
+        base['workflow'] = study_spec['workflow']
+    study_spec['base_task'] = probe_layer(base, base=True)
+    if study_spec.get('workflow'):
+        study_spec['workflow'] = copy.deepcopy(study_spec['base_task']['workflow'])
+    for _, updates in iter_request_updates(study_spec.get('case_design', {})):
+        rendered = probe_layer(updates)
+        updates.clear()
+        updates.update(rendered)
 
 
 def _ensure_initial_scan_observables(study_spec: Dict[str, Any], system_type: str) -> None:
@@ -353,16 +307,16 @@ def build_initial_scan_study_spec(
     if system_type == 'model_hamiltonian':
         _set_model_solver(payload, stage_solver)
     else:
-        validate_adaptive_source(
+        requested, solver_options = validate_adaptive_source(
             payload, _molecular_cases(StudySpec.from_dict(payload), default_study_capabilities()),
         )
-        target = solver_policy(adaptive_options.get('active_space_solver'))
+        target = solver_policy(requested or adaptive_options.get('active_space_solver'))
         _set_molecular_initial_scan_method(
             payload,
             stage_solver,
             strategy=adaptive_options['initial_scan_strategy'],
             target_solver=target.name if target else None,
-            target_solver_options=adaptive_options.get(target.adaptive_options_field) if target else None,
+            target_solver_options=solver_options or (adaptive_options.get(target.adaptive_options_field) if target else None),
         )
     _ensure_initial_scan_observables(payload, system_type)
     comparison = payload.setdefault('comparison', {})

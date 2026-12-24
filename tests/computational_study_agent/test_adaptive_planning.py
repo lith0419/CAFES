@@ -93,6 +93,22 @@ class AdaptivePlanningTests(StudyAgentTestCase):
         self.assertEqual([c['request']['system']['spin'] for c in probe['initial_scan_plan']['cases']], [0, 2])
         task['solver'] = {'name': 'fci', 'options': {'total_spin': 0}}
         self.assertEqual(len(build_adaptive_initial_scan_plan(spec, {})['initial_scan_plan']['cases']), 1)
+        task.pop('solver')
+        settings = {'preset': 'screening'}
+        for fields in (
+            {'solver': {'name': 'block2', 'options': settings}},
+            {'active_space_solver': 'dmrg', 'active_space_solver_options': settings},
+            {'active_space': {'target_solver': 'block2_dmrg', 'target_solver_options': settings}},
+        ):
+            with self.subTest(fields=fields):
+                source = {**spec, 'base_task': {**task, **fields}}
+                probe = build_adaptive_initial_scan_plan(source)['initial_scan_plan']['cases'][0]['request']
+                self.assertFalse({'solver', 'active_space_solver', 'active_space_solver_options'} & probe.keys())
+                self.assertEqual(probe['active_space']['target_solver'], 'block2_dmrg')
+                self.assertEqual(probe['active_space']['target_solver_options'], settings)
+        task.update(solver='fci', active_space_solver='block2')
+        with self.assertRaisesRegex(ValueError, 'Conflicting active-space solvers'):
+            build_adaptive_initial_scan_plan(spec)
 
     def test_explicit_geometries_reuse_their_own_probe_decisions(self):
         atoms = ['H 0 0 0; H 0 0 0.74', 'H 0 0 0; H 0 0 1.5']
@@ -383,6 +399,14 @@ class AdaptivePlanningTests(StudyAgentTestCase):
                 self.assertEqual(request['active_space']['ncas'], 2)
                 self.assertFalse(request['active_space']['approved'])
                 self.assertNotIn('active_space_approved', request)
+
+                spec['observables'].append('excited_states')
+                spec['base_task']['solver'] = {'name': 'fci', 'options': {'state_average_weights': [0.5, 0.5]}}
+                review = build_casscf_active_space_review_plan(spec)['active_space_review_plan']
+                request = review['cases'][0]['request']
+                self.assertEqual(review['cost_estimate']['cases'][0]['nroots'], 2)
+                self.assertEqual(request['solver']['options']['nroots'], 2)
+                self.assertFalse(request['post_cas']['sc_nevpt2']['enabled'])
 
     def test_direct_casscf_scan_probes_each_case_before_active_space_review(self):
         probe = build_casscf_active_space_probe_plan({
@@ -1101,6 +1125,14 @@ class AdaptivePlanningTests(StudyAgentTestCase):
             outputs = case['request']['analysis']['outputs']
             self.assertNotIn('reference_energy', outputs)
             self.assertEqual('excited_states' in outputs, bool(index))
+
+        spec['base_task'].update(method='fci', solver={'name': 'fci', 'options': {'nroots': 3}},
+                                 active_space={'target_solver': 'block2'})
+        spec['sweep']['r'] = [0.74]
+        decision = {'case_id': 'case-0001', 'variables': {'r': 0.74}, 'recommended_method': 'fci'}
+        plan = build_refined_plan_from_decisions(spec, [decision])['refined_plan']
+        self.assertEqual(plan['cases'][0]['request']['solver'], spec['base_task']['solver'])
+        self.assertEqual(plan['cost_estimate']['cases'][0]['nroots'], 3)
 
     def test_single_reference_refinement_drops_cas_solver_from_target_request(self):
         refined = build_refined_plan_from_decisions({

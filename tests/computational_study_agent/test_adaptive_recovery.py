@@ -294,7 +294,7 @@ class AdaptiveRecoveryTests(StudyAgentTestCase):
 
     def test_molecular_recovery_routes_unconverged_ccsd_t_through_ccsd(self):
         recovery = self._molecular_recovery(
-            {'atom': 'N 0 0 0; N 0 0 2.4', 'basis': 'cc-pvdz'}, 'ccsd_t', 2.4,
+            {'atom': 'N 0 0 0; N 0 0 2.4', 'basis': 'cc-pvdz', 'active_space_solver': 'block2'}, 'ccsd_t', 2.4,
             {
                 'diagnostic_level': 'weak', 'physics_level': 'weak',
                 'active_space_contract': {
@@ -308,6 +308,8 @@ class AdaptiveRecoveryTests(StudyAgentTestCase):
         decision = recovery['recovery_decisions'][0]
         self.assertEqual(request['method'], 'ccsd')
         self.assertFalse(request['active_space']['enabled'])
+        self.assertEqual(request['active_space']['target_solver'], 'block2_dmrg')
+        self.assertEqual(decision['recovery_solver'], 'ccsd')
         self.assertEqual(decision['recovery_method'], 'ccsd')
         self.assertEqual(decision['diagnostic_level'], 'weak')
         self.assertEqual(decision['physics_level'], 'weak')

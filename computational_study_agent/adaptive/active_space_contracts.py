@@ -33,22 +33,42 @@ def normalize_active_space_solver_name(value: Any) -> Optional[str]:
     return policy.name if policy else None
 
 
-def validate_adaptive_solver(request: Dict[str, Any]) -> tuple[Optional[str], Dict[str, Any]]:
+def _requested_roots(
+    request: Dict[str, Any], options: Dict[str, Any], outputs: Optional[Iterable[str]],
+) -> int:
+    """Use the same default as execution, including outputs assigned by the Study."""
+    requested = (request.get('analysis') or {}).get('outputs') or ()
+    if isinstance(requested, str):
+        requested = [requested]
+    minimum = minimum_output_roots('molecular', [*requested, *(outputs or ())])
+    count = integer(options.get('nroots', minimum), 'solver.options.nroots')
+    if count < 1:
+        raise ValueError('solver.options.nroots must be a positive integer.')
+    return count
+
+
+def validate_adaptive_solver(
+    request: Dict[str, Any], outputs: Optional[Iterable[str]] = None,
+) -> tuple[Optional[str], Dict[str, Any]]:
     """Validate the combined options against the intended provider before probing."""
-    name, options = active_space_solver_contract_from_request(request, adaptive=True)
+    # Full-space FCI can execute its own solver while carrying a separate CAS target.
+    standalone = request_method_name(request) == 'fci'
+    name, options = active_space_solver_contract_from_request(request, adaptive=not standalone)
     if name is None:
         return name, options
     policy = solver_policy(name)
     if not policy:
         raise ValueError(unsupported_active_space_solver_message(name))
+    nroots = _requested_roots(request, options, outputs)
+    if options.get('state_average_weights') is not None and nroots > 1:
+        # Probe metadata and subsequent review contain diagnostic outputs only.
+        # Keep the count that validated the weights across that transition.
+        options['nroots'] = nroots
     if policy.uses_block2:
         normalized_block2_provider_options(options, include_defaults=False)
     elif options:
         spin = request.get('system', {}).get('spin', 0)
         normalize_total_spin_options(options, integer(spin, 'spin'))
-        nroots = integer(options.get('nroots', 1), 'solver.options.nroots')
-        if nroots < 1:
-            raise ValueError('solver.options.nroots must be a positive integer.')
         if options.get('state_average_weights') is not None:
             weights = finite_float_list(options['state_average_weights'], 'solver.options.state_average_weights')
             if nroots < 2 or len(weights) != nroots or min(weights) < 0 or abs(sum(weights) - 1.0) > 1e-8:
@@ -231,11 +251,7 @@ def apply_strong_post_cas_correction(
         name = str(correction).strip().lower()
         if name not in STRONG_POST_CAS_CORRECTIONS:
             raise ValueError('strong_post_cas must be one of: {0}'.format(', '.join(STRONG_POST_CAS_CORRECTIONS)))
-        if outputs is None:
-            outputs = (request.get('analysis') or {}).get('outputs') or ()
-        roots = max(integer(options.get('nroots') or 1, 'solver.options.nroots'),
-                    minimum_output_roots('molecular', outputs))
-        state_averaged = request_method_name(request) == 'casscf' and roots > 1
+        state_averaged = request_method_name(request) == 'casscf' and _requested_roots(request, options, outputs) > 1
         sc_nevpt2['enabled'] = name == 'sc_nevpt2' and (not state_averaged or sc_nevpt2.get('enabled') is True)
     return request
 
