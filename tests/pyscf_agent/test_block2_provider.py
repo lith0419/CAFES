@@ -1180,6 +1180,9 @@ class Block2ProviderNumericalTests(unittest.TestCase):
         fci_result = _run_pyscf_task(task_spec_from_dict(fci_payload))
         for symmetry in ('auto', 'sz'):
             options = dict(_small_dmrg_options(), symmetry=symmetry)
+            # The default active-space review needs the ground-state 2-RDM.
+            if symmetry == 'sz':
+                options.update(entanglement_active_space_review=False, compute_2rdm=False)
             task = task_spec_from_dict(dict(base, solver={'name': 'block2_dmrg', 'options': options}))
             with self.subTest(symmetry=symmetry), tempfile.TemporaryDirectory() as scratch:
                 result = _run_pyscf_task(task, execution_directory=Path(scratch))
@@ -1190,7 +1193,7 @@ class Block2ProviderNumericalTests(unittest.TestCase):
                 self.assertEqual(result['cas_spin_adapted'], symmetry != 'sz')
                 self.assertEqual(cas['spin_adapted'], result['cas_spin_adapted'])
                 self.assertEqual(cas['state_sector']['scope'], cas['dmrg_result']['state_sector']['scope'])
-                self.assertEqual(cas['dmrg_result']['rdm2_evaluation_roots'], [])
+                self.assertEqual(cas['dmrg_result']['rdm2_evaluation_roots'], [] if symmetry == 'sz' else [0])
 
     def test_molecular_dmrg_casscf_matches_fci_casscf(self):
         base = {
