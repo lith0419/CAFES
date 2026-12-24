@@ -1007,6 +1007,21 @@ class ModelConsistencyTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 change(json.loads(json.dumps(chain)), value)
 
+    def test_model_values_that_no_solver_reads_are_rejected(self):
+        spec = hubbard_dimer_spec()
+        bare = {**spec, 'sites': [{'id': 0}, {'id': 1}]}
+        for field, broken in (
+            ('hubbard_u', {**bare, 'hubbard_u': 4}),
+            ('UU', {**spec, 'sites': [{'id': 0, 'UU': 4}, {'id': 1, 'UU': 4}]}),
+            ('hopping', {**spec, 'bonds': [{'source': 0, 'target': 1, 'hopping': -1}]}),
+            ('globals.U', {**bare, 'globals': {'U': 4}}),
+            ('nsites', {**spec, 'nsites': 3}),
+        ):
+            with self.subTest(field=field):
+                self.assertIn(field, ' '.join(validate_model_hamiltonian_spec(normalize_model_spec(broken), 'fci')))
+        annotated = {**spec, 'nsites': 2, 'notes': 'dimer', 'globals': {'U': 4, 't': -1, 'V': 0}}
+        self.assertEqual(validate_model_hamiltonian_spec(normalize_model_spec(annotated), 'fci'), [])
+
     def test_impossible_electron_counts_are_rejected(self):
         for nelec in ([1.9, 1], [3, 0], [True, 1]):
             with self.subTest(nelec=nelec):

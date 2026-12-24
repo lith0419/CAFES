@@ -1616,10 +1616,12 @@ def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
                 source_artifact=copy.deepcopy(density_artifact),
             )
 
+    orbitals_unconverged = False
     if is_convergence_issue and not reference_unconverged and solver_name == 'block2_dmrg':
         dmrg_result = _dmrg_result(results)
         # A larger DMRG sweep budget cannot fix an outer orbital iteration failure.
-        if not _only_orbitals_unconverged(dmrg_result):
+        orbitals_unconverged = _only_orbitals_unconverged(dmrg_result)
+        if not orbitals_unconverged:
             from ..providers.block2.module import apply_block2_retry
             should_retry = apply_block2_retry(task_spec, dmrg_result, state['retry_count'])
 
@@ -1640,7 +1642,7 @@ def repair_or_retry(state: Dict[str, Any]) -> Dict[str, Any]:
     if reference_unconverged:
         uses_max_cycle = task_spec.task_type != 'model_hamiltonian' or solver_name in ('mp2', 'ccsd', 'ccsd_t')
     else:
-        uses_max_cycle = solver_name in ('hf', 'dft', 'ccsd', 'ccsd_t', 'fci')
+        uses_max_cycle = orbitals_unconverged or solver_name in ('hf', 'dft', 'ccsd', 'ccsd_t', 'fci')
     if is_convergence_issue and uses_max_cycle:
         original_max_cycle = task_spec.runtime.max_cycle
         # FCI may already have used a larger limit than the requested one.

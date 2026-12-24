@@ -32,7 +32,8 @@ phase-boundary claims.
 - Weak regions route toward CCSD(T); moderate regions route toward CCSD; strong
   regions or failed single-reference refinements create CASSCF/CASCI candidates.
   Routed CAS candidates carry SC-NEVPT2 by default
-  (`molecular_method_policy.strong_post_cas`), except block2 DMRG routes.
+  (`molecular_method_policy.strong_post_cas`), except block2 DMRG routes and
+  CASSCF averaged over several states.
   Consecutive routed PySCF CASSCF points with the same active space continue
   orbitals from the preceding point, so a scan segment follows one CASSCF
   solution; see [[PySCF Roadmap Multireference Active Space]].

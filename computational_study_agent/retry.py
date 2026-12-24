@@ -18,7 +18,10 @@ from .study_state import read_json, load_checkpoint
 RETRY_ACTION_SCHEMA = 'pyscf-agent.retry-action.v1'
 # A retry can change the numerical method/settings, never the Hamiltonian,
 # geometry, scan design, identity, or shared resource policy.
-REQUEST_FIELDS = {'runtime', 'solver', 'method', 'xc', 'active_space', 'post_cas'}
+REQUEST_FIELDS = {
+    'runtime', 'solver', 'method', 'xc', 'active_space', 'post_cas',
+    'active_space_solver', 'active_space_solver_options',
+}
 
 
 @dataclass(frozen=True)
@@ -150,7 +153,7 @@ def _apply_overrides(case, overrides, changes):
         # Partial edits to replacement contracts need their existing siblings.
         if len(parts) > 1 and root == 'active_space':
             patch[root] = active_space
-        elif len(parts) > 1 and root in ('solver', 'post_cas'):
+        elif len(parts) > 1 and root in ('solver', 'post_cas', 'active_space_solver_options'):
             patch[root] = copy.deepcopy(inputs.get(root))
         node = patch
         current = inputs

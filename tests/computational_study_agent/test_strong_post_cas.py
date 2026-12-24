@@ -63,6 +63,22 @@ class StrongPostCasPolicyTests(unittest.TestCase):
                 {'molecular_method_policy': {'strong_post_cas': 'caspt2'}},
             )
 
+    def test_several_casscf_states_run_without_the_automatic_correction(self):
+        for label, updates, explicit, enabled in (
+            ('observable', {'observables': ['energy', 'excited_states']}, False, False),
+            ('nroots', {'solver': {'name': 'fci', 'options': {'nroots': 2}}}, False, False),
+            ('explicit correction', {'observables': ['energy', 'excited_states']}, True, True),
+        ):
+            with self.subTest(label):
+                spec = stretched_h2_spec()
+                spec['observables'] = updates.get('observables', spec['observables'])
+                if 'solver' in updates:
+                    spec['base_task']['solver'] = updates['solver']
+                if explicit:
+                    spec['base_task']['post_cas'] = {'sc_nevpt2': {'enabled': True}}
+                refined = build_refined_plan_from_decisions(spec, [strong_decision()], {})
+                self.assertIs(sc_nevpt2_enabled(refined['refined_plan']['cases'][0]['request']), enabled)
+
     def test_block2_dmrg_route_never_requests_sc_nevpt2(self):
         request = {'method': 'casscf', 'solver': {'name': 'block2_dmrg', 'options': {}},
                    'post_cas': {'sc_nevpt2': {'enabled': True}}}

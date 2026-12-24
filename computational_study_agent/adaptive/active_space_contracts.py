@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import copy
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 from pyscf_agent.backend.correlation.cas_execution import normalize_total_spin_options
 from pyscf_agent.input_validation import finite_float_list, integer
 from pyscf_agent.providers.block2.config import normalized_block2_provider_options
-from pyscf_agent.registry.platform import unsupported_active_space_solver_message
+from pyscf_agent.registry.platform import minimum_output_roots, unsupported_active_space_solver_message
 from pyscf_agent.registry.solvers import solver_policy
 
 from ..normalization import (
@@ -194,7 +194,9 @@ def active_space_contract_from_case_report(
 STRONG_POST_CAS_CORRECTIONS = ('sc_nevpt2', 'none')
 
 
-def apply_strong_post_cas_correction(request: Dict[str, Any], correction: Optional[str]) -> Dict[str, Any]:
+def apply_strong_post_cas_correction(
+    request: Dict[str, Any], correction: Optional[str], outputs: Optional[Iterable[str]] = None,
+) -> Dict[str, Any]:
     """Set the dynamic-correlation correction carried by a routed CAS request.
 
     CASSCF alone lacks the dynamic correlation that the coupled-cluster routes
@@ -204,6 +206,11 @@ def apply_strong_post_cas_correction(request: Dict[str, Any], correction: Option
     ``None`` leaves an explicit request setting untouched.  The block2 DMRG
     active-space provider has no SC-NEVPT2 path, so that route always runs
     without the correction instead of failing validation.
+
+    State-averaged CASSCF cannot carry the correction either. ``outputs`` lists
+    the results that the routed case will report, which can require several
+    roots. Only a correction that the policy would add is left out. One that the
+    request itself enabled stays, so that validation reports the conflict.
     """
 
     post_cas = request.get('post_cas')
@@ -214,7 +221,7 @@ def apply_strong_post_cas_correction(request: Dict[str, Any], correction: Option
     if not isinstance(sc_nevpt2, dict):
         sc_nevpt2 = {}
         post_cas['sc_nevpt2'] = sc_nevpt2
-    solver, _ = active_space_solver_contract_from_request(request)
+    solver, options = active_space_solver_contract_from_request(request)
     policy = solver_policy(solver or 'fci')
     if policy and not policy.supports_sc_nevpt2:
         sc_nevpt2['enabled'] = False
@@ -224,7 +231,12 @@ def apply_strong_post_cas_correction(request: Dict[str, Any], correction: Option
         name = str(correction).strip().lower()
         if name not in STRONG_POST_CAS_CORRECTIONS:
             raise ValueError('strong_post_cas must be one of: {0}'.format(', '.join(STRONG_POST_CAS_CORRECTIONS)))
-        sc_nevpt2['enabled'] = name == 'sc_nevpt2'
+        if outputs is None:
+            outputs = (request.get('analysis') or {}).get('outputs') or ()
+        roots = max(integer(options.get('nroots') or 1, 'solver.options.nroots'),
+                    minimum_output_roots('molecular', outputs))
+        state_averaged = request_method_name(request) == 'casscf' and roots > 1
+        sc_nevpt2['enabled'] = name == 'sc_nevpt2' and (not state_averaged or sc_nevpt2.get('enabled') is True)
     return request
 
 

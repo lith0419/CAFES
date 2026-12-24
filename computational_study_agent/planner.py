@@ -15,6 +15,7 @@ from pyscf_agent.backend.model_hamiltonian.lattice_resize import SIZE_AXES, resi
 from pyscf_agent.backend.model_hamiltonian.operations import set_model_parameter
 from pyscf_agent.registry import default_registry as default_platform_capability_registry
 from pyscf_agent.registry.platform import task_input_fields
+from pyscf_agent.registry.solvers import solver_policy
 from pyscf_agent.workflow_modules import compile_study_workflow
 from pyscf_agent.workflow_gates import compile_study_gates
 
@@ -430,6 +431,9 @@ def _record_input_names(resolutions, case_id, inputs, layers, variables):
                 continue
             if isinstance(source, str) and '$' in source:
                 source = resolve_templates(source, variables)
+            policy = solver_policy(source) if isinstance(source, str) and path != 'method.name' else None
+            if policy and policy.name != resolved:
+                break  # A later layer chose another solver through a different field.
             if isinstance(source, str) and source != resolved:
                 resolutions.setdefault((path, source, resolved), []).append(case_id)
             break

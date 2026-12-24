@@ -174,6 +174,19 @@ BOND_FIELD_TYPES = {
 }
 RECIPROCAL_FIELD_TYPES = {'kmesh': integer_list, 'shift': finite_float_list}
 OCCUPATION_FIELD_TYPES = {'electrons_per_cell': finite_float, 'spin_degeneracy': integer}
+# Free text and records that no solver reads. Every other unknown field is an error.
+ANNOTATION_FIELDS = frozenset({'name', 'label', 'description', 'notes', 'metadata'})
+SITE_FIELDS = ANNOTATION_FIELDS | SITE_FIELD_TYPES.keys() | {
+    'sublattice', 'cell_index', 'basis_index', 'phononOmega', 'electronPhononG',
+}
+BOND_FIELDS = ANNOTATION_FIELDS | BOND_FIELD_TYPES.keys() | {'kind', 'offset'}
+MODEL_FIELDS = ANNOTATION_FIELDS | {
+    'schema', 'model', 'representation', 'solver', 'dimension', 'boundary', 'energy_unit', 'nelec',
+    'spin_multiplicity', 'sites', 'nsites', 'bonds', 'lattice_vectors', 'occupation', 'reciprocal_space',
+    # Builder records: the values that solvers use are stored on the sites and bonds.
+    'preset', 'bond_modulation', 'geometry', 'geometry_coupled_hopping', 'geometry_coupled_interaction',
+    'globals', 'phonons', 'cell', 'primitive_cell', 'graph',
+}
 # For these fields null means the same as leaving the field out.
 NULLABLE_FIELDS = frozenset({'x', 'y', 'periodic', 'add_hermitian_conjugate', 'cell_offset', 'sigma'})
 
@@ -280,6 +293,47 @@ def _boundary_error(spec: Dict[str, Any], representation: str) -> Optional[str]:
         return ('boundary=open contradicts the bonds marked periodic (ids {0}). Remove these bonds, '
                 'or declare boundary=periodic'.format(', '.join(marked[:5]) + (', ...' if len(marked) > 5 else '')))
     return None
+
+
+def _unknown_fields(spec: Dict[str, Any]) -> List[str]:
+    """Report values that no solver would read, instead of running without them."""
+    def section(parent, name):
+        value = parent.get(name)
+        return value if isinstance(value, dict) else {}
+
+    def rows(parent, name):
+        value = parent.get(name)
+        return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+    reciprocal = section(spec, 'reciprocal_space')
+    path = section(reciprocal, 'path')
+    errors = []
+    for name, entries, allowed in (
+        ('model', [spec], MODEL_FIELDS),
+        ('site', rows(spec, 'sites'), SITE_FIELDS),
+        ('bond', rows(spec, 'bonds'), BOND_FIELDS),
+        ('occupation', [section(spec, 'occupation')], OCCUPATION_FIELD_TYPES.keys() | {'mode'}),
+        ('reciprocal_space', [reciprocal], RECIPROCAL_FIELD_TYPES.keys() | {'scheme', 'path', 'dos'}),
+        ('reciprocal_space.path', [path], {'mode', 'points_per_segment', 'points'}),
+        ('reciprocal_space.path.points', rows(path, 'points'), {'k', 'label'}),
+        ('reciprocal_space.dos', [section(reciprocal, 'dos')], {'points', 'sigma'}),
+    ):
+        unknown = {str(field) for entry in entries for field in entry} - allowed
+        if unknown:
+            message = 'Unknown {0} field(s): {1}. Accepted fields: {2}.'.format(
+                name, ', '.join(sorted(unknown)), ', '.join(sorted(allowed)))
+            if name == 'model':
+                message += ' Set U and epsilon on each site, and t and V on each bond.'
+            errors.append(message)
+    recorded = section(spec, 'globals')
+    for name, fields in (('site', ('U', 'epsilon')), ('bond', ('t', 'V'))):
+        for field in fields:
+            if recorded.get(field) in (None, 0) or all(
+                    field in item or 'effective_' + field in item for item in rows(spec, name + 's')):
+                continue
+            errors.append('globals.{0} only records a value and is not used by the solvers. '
+                          'Set {0} on each {1}.'.format(field, name))
+    return errors
 
 
 def _with_defaults(parent: Dict[str, Any], name: str, defaults: Dict[str, Any]) -> None:
@@ -514,6 +568,7 @@ def validate_model_hamiltonian_spec(
         return ['Model Hamiltonian spec must be an object']
     spec = copy.deepcopy(spec)
     errors.extend(type_model_fields(spec))
+    errors.extend(_unknown_fields(spec))
     representation = normalize_model_representation(spec.get('representation'))
     solver_name = normalize_solver_name(
         solver_name or spec.get('solver') or default_model_solver(representation)
@@ -575,6 +630,8 @@ def validate_model_hamiltonian_spec(
             continue
         site_id = _as_int(site.get('id'), 'site[{0}].id'.format(index), errors, default=index)
         site_ids.append(site_id)
+    if spec.get('nsites') is not None and _as_int(spec['nsites'], 'nsites', errors) != len(sites):
+        errors.append('nsites does not match the {0} listed sites'.format(len(sites)))
     if len(site_ids) != len(set(site_ids)):
         errors.append('Site ids must be unique')
     site_id_set = set(site_ids)

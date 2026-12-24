@@ -190,6 +190,7 @@ def _configure_molecular_method_request(
     method: str,
     *,
     strong_post_cas: Optional[str] = None,
+    outputs: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Apply method/reference compatibility rules to an adaptive molecular request."""
     method_name = str(method or '').strip().lower()
@@ -205,7 +206,7 @@ def _configure_molecular_method_request(
         # Adaptive diagnostics may use UHF/UMP2, but the executable CAS route is
         # spin adapted so open-shell cases use ROHF and can support SC-NEVPT2.
         fields['restricted'] = True
-        apply_strong_post_cas_correction(request, strong_post_cas)
+        apply_strong_post_cas_correction(request, strong_post_cas, outputs)
     else:
         # A CAS eigensolver belongs to the CAS task only.  Keeping it on an
         # adaptively selected MP2/CC request misstates what actually ran and
@@ -244,7 +245,9 @@ def _molecular_recovery_request(
     adaptive_options: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     request = case.inputs
-    _configure_molecular_method_request(request, method, strong_post_cas=_strong_post_cas(adaptive_options))
+    _configure_molecular_method_request(
+        request, method, strong_post_cas=_strong_post_cas(adaptive_options), outputs=observables,
+    )
     request['analysis'] = {'outputs': list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES)}
     if method in CAS_METHODS:
         active_space = copy.deepcopy(active_space_candidate) if active_space_candidate else _active_space_candidate_from_case_or_decision(case, decision)
@@ -524,7 +527,9 @@ def _build_molecular_refined_plan_from_decisions(
             or selected_decision.get('recommended_solver')
             or adaptive_options['molecular_method_policy']['weak']
         ).lower()
-        _configure_molecular_method_request(request, method, strong_post_cas=_strong_post_cas(adaptive_options))
+        _configure_molecular_method_request(
+            request, method, strong_post_cas=_strong_post_cas(adaptive_options), outputs=original_outputs,
+        )
         request['analysis'] = {'outputs': list(DEFAULT_MOLECULAR_INITIAL_SCAN_OBSERVABLES)}
         if method in CAS_METHODS:
             review_active_space = _casscf_review_active_space(selected_decision)
@@ -885,7 +890,9 @@ def build_casscf_active_space_review_from_probe(
             continue
         request = target_case.inputs
         method = request_method_name(request) or 'casscf'
-        _configure_molecular_method_request(request, method, strong_post_cas=_strong_post_cas(adaptive_options))
+        _configure_molecular_method_request(
+            request, method, strong_post_cas=_strong_post_cas(adaptive_options), outputs=observables,
+        )
         candidate['enabled'] = True
         candidate['selection_method'] = 'manual'
         candidate['approved'] = False

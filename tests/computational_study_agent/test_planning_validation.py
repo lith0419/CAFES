@@ -911,6 +911,37 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
         self.assertEqual([issue.code for issue in issues], ['invalid_task_input'])
         self.assertIn('active_space_solver_options', issues[0].message)
 
+    def test_a_later_layer_changes_the_cas_solver_in_every_spelling(self):
+        from computational_study_agent.retry import RetryAction, compile_retry, retry_edits
+
+        base = {'atom': 'N 0 0 0; N 0 0 1.4', 'basis': 'sto-3g', 'method': 'casscf',
+                'active_space': {'ncas': 6, 'nelecas': 6, 'approved': True}}
+        options = {'nroots': 2}
+        study = {'name': 'cas-solver', 'objective': 'compare CAS solvers', 'system_type': 'molecular',
+                 'observables': ['energy']}
+        for task in (
+            {**base, 'solver': {'name': 'fci', 'options': options}},
+            {**base, 'active_space_solver': 'fci', 'active_space_solver_options': options},
+            {**base, 'active_space': {**base['active_space'], 'target_solver': 'fci', 'target_solver_options': options}},
+        ):
+            with self.subTest(task=task):
+                scan = build_study_plan({**study, 'base_task': task, 'sweep': {'solver': ['fci', 'block2']}})
+                self.assertFalse(validate_study_plan(scan))
+                self.assertEqual([case.prepared_task['task_spec']['solver']['name'] for case in scan.cases],
+                                 ['fci', 'block2_dmrg'])
+                self.assertEqual([(item['field'], item['supplied']) for item in scan.input_resolutions],
+                                 [('solver.name', 'block2')])
+                plan = build_study_plan({**study, 'base_task': task})
+                overrides = {'solver.options.nroots': 3}
+                for _replay in range(2):
+                    retry = compile_retry(plan, RetryAction.from_dict({
+                        'study_id': 'study', 'case_ids': ['case-0001'], 'case_overrides': {'case-0001': overrides},
+                    }))[0]
+                    self.assertFalse(validate_study_plan(retry))
+                    self.assertEqual(retry.cases[0].prepared_task['task_spec']['solver']['options'], {'nroots': 3})
+                    self.assertTrue(retry.cases[0].inputs['active_space']['approved'])
+                    overrides = retry_edits(plan.cases[0].request, retry.cases[0].request)
+
     def test_sc_nevpt2_preflight_rejects_unrestricted_cas(self):
         issues = validate_study_workflow({
             'name': 'h2-unrestricted-nevpt2',

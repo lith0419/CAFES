@@ -80,6 +80,9 @@ the execution-facing `sites` and `bonds` lists.
 - Model structure and solver choice should be separated.
 - Holstein-Hubbard is not exposed by the current Builder and remains rejected by
   backend validation until an executable phonon solver is registered.
+- `U` and `epsilon` belong on each site, `t` and `V` on each bond. Validation
+  rejects unknown fields instead of running without them. Use `notes` or
+  `metadata` for free annotations.
 - Energy units must be explicit; use `a.u.` for atomic units.
 - Energy-like model parameters should display the selected `energy_unit`
   wherever users inspect values, including builder labels, preview text,

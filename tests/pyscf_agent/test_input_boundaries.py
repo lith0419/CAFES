@@ -221,6 +221,20 @@ class EvidenceRecoveryBoundaryTests(unittest.TestCase):
         event = next(item for item in recovered['logs'] if item['event'] == 'workflow.retry_scheduled')
         self.assertEqual(event['details']['previous_task_spec']['runtime']['max_cycle'], 50)
 
+    def test_unconverged_dmrg_casscf_orbitals_get_more_orbital_iterations(self):
+        spec = TaskSpec()
+        spec.method.name, spec.solver.name = 'casscf', 'block2_dmrg'
+        dmrg = {'casscf': {'orbital_converged': False, 'dmrg_converged': True},
+                'recovery_recommendation': {'automatic_retry_safe': True}}
+        state = default_state('{}')
+        state.update(task_spec=task_spec_to_dict(spec), execution_status='unconverged', max_retries=1,
+                     structured_results={'reference_converged': True,
+                                         'cas_result': {'solver': 'block2_dmrg', 'dmrg_result': dmrg}})
+        recovered = repair_or_retry(state)
+        self.assertEqual(recovered['retry_count'], 1)
+        self.assertEqual(recovered['task_spec']['runtime']['max_cycle'], 100)
+        self.assertEqual(recovered['task_spec']['solver'], state['task_spec']['solver'])
+
     def test_optional_array_failure_preserves_energy_and_failure_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             state = default_state('{}', work_dir=directory)

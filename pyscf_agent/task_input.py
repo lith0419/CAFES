@@ -161,6 +161,38 @@ def canonical_task_input(request, *, check_conflicts=False, task_type=None, lega
     return result
 
 
+# The same CAS solver settings can be written in any of these places.
+CAS_SOLVER_FIELDS = (
+    ('solver', 'name', 'options'),
+    (None, 'active_space_solver', 'active_space_solver_options'),
+    ('active_space', 'target_solver', 'target_solver_options'),
+)
+
+
+def _override_cas_solver(result, patch):
+    """Let a later layer change the CAS solver wherever an earlier layer wrote it.
+
+    Update the earlier fields instead of removing them, so a saved request keeps
+    its layout. A layer that contradicts itself is still reported as a conflict.
+    """
+    def entries(inputs):
+        for section, name, options in CAS_SOLVER_FIELDS:
+            entry = inputs if section is None else inputs.get(section)
+            if isinstance(entry, dict):
+                yield entry, name, options
+
+    solver, changed = None, {}
+    for entry, name, options in entries(patch):
+        solver = solver or entry.get(name)
+        if isinstance(entry.get(options), dict):
+            changed.update(entry[options])
+    for entry, name, options in entries(result):
+        if solver and entry.get(name):
+            entry[name] = solver
+        if isinstance(entry.get(options), dict):
+            entry[options].update((key, copy.deepcopy(changed[key])) for key in changed.keys() & entry[options].keys())
+
+
 def merge_task_inputs(*layers, check_conflicts=False, task_type=None):
     """Apply only canonical patches. A new active space needs its own approval."""
     result = {}
@@ -168,6 +200,7 @@ def merge_task_inputs(*layers, check_conflicts=False, task_type=None):
         patch = canonical_task_input(
             layer, check_conflicts=check_conflicts, task_type=result.get('task_type') or task_type,
         )
+        _override_cas_solver(result, patch)
         for key, value in patch.items():
             prior = result.get(key)
             if isinstance(prior, dict) and isinstance(value, dict):
