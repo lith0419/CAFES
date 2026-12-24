@@ -6,12 +6,14 @@ import copy
 import uuid
 
 from pyscf_agent.artifacts import default_artifact_repository
+from pyscf_agent.serialization import json_fingerprint
 from ..case_runs import is_pending
 from ..costing import approve_plan_cost, check_retry_budget, ensure_plan_cost_estimate, require_plan_cost_approval
 from ..retry import (
     RetryAction,
     compile_saved_retry,
     preview_contexts,
+    retry_revision,
     validate_execution_guard,
 )
 from ..schema import StudyPlan
@@ -50,10 +52,27 @@ def refresh_pending_retry(directory, pending):
         pending.update(retry_action=record, status=record['status'], can_run=record['status'] == 'prepared')
 
 
+def _legacy_revision(directory):
+    """Preserve the older client precondition only when that client requests it."""
+    path = directory / 'study-state.json'
+    return json_fingerprint({
+        'plan': read_json(directory / 'study-plan.json'),
+        'state': load_checkpoint(path, directory.name) if path.exists() else None,
+    })
+
+
+def retry_context(self, study_id, *, work_dir=None):
+    directory = self._study_directory(study_id, work_dir)
+    with invocation_lock(directory):
+        return {'study_id': study_id, 'base_study_fingerprint': _legacy_revision(directory)}
+
+
 def prepare_retry(self, payload, *, work_dir=None):
     action = RetryAction.from_dict(payload)
     directory = self._study_directory(action.study_id, work_dir)
     with invocation_lock(directory):
+        if action.base_study_fingerprint is not None and action.base_study_fingerprint != _legacy_revision(directory):
+            raise ValueError('Study changed since retry context. Refresh the Study.')
         return _prepare_retry(self, action, directory)
 
 
@@ -89,6 +108,7 @@ def _prepare_retry(self, action, directory, *, persist=True):
         'status': 'prepared',
         'action': action.to_dict(),
         'execution_case_ids': [c.case_id for c in subset.cases],
+        'result_revision': retry_revision(state, sorted(scope)),
         'total_case_count': len(plan.cases),
         'dependent_case_ids': dependents,
         'changes': changes,
@@ -176,7 +196,7 @@ def retry_invocation_request(record, plan, locale):
         'plan': payload,
         'retry_guard': {
             k: copy.deepcopy(record[k])
-            for k in ('action', 'execution_case_ids')
+            for k in ('action', 'execution_case_ids', 'result_revision')
         },
         'kwargs': {
             'locale': locale,

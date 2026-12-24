@@ -957,6 +957,27 @@ class StudyPlanningAndValidationTests(StudyAgentTestCase):
                     self.assertEqual(retry.cases[0].prepared_task['task_spec']['solver']['options'], {'nroots': 3})
                     self.assertTrue(retry.cases[0].inputs['active_space']['approved'])
                     overrides = retry_edits(plan.cases[0].request, retry.cases[0].request)
+                action = RetryAction('study', ['case-0001'], {'case-0001': {
+                    'active_space.target_solver_options.nroots': 3,
+                }})
+                edited = compile_retry(plan, action)[0].cases[0].inputs
+                self.assertEqual(edited['active_space'], plan.cases[0].inputs['active_space'])
+                self.assertEqual(edited['solver']['options']['nroots'], 3)
+
+        for pair in (
+            {'solver': 'fci', 'active_space_solver': 'block2'},
+            {'solver.options.nroots': 2, 'active_space.target_solver_options.nroots': 3},
+            {'solver.options.bond_dimensions': [10], 'active_space_solver_options.bond_dimensions': [20]},
+        ):
+            for patch in (pair, dict(reversed(pair.items()))):
+                action = RetryAction.from_dict({'study_id': 'study', 'case_ids': ['case-0001'],
+                                                'case_overrides': {'case-0001': patch}})
+                with self.subTest(patch=patch), self.assertRaisesRegex(ValueError, 'Conflicting active-space solver'):
+                    compile_retry(plan, action)
+        case = patched.cases[0]
+        case.request['solver']['options']['energy_tolerance'] = 1e-7
+        retried = compile_retry(patched, RetryAction('study', [case.case_id], {}))[0]
+        self.assertEqual(retried.cases[0].inputs['solver']['options']['energy_tolerance'], 1e-7)
 
     def test_sc_nevpt2_preflight_rejects_unrestricted_cas(self):
         issues = validate_study_workflow({

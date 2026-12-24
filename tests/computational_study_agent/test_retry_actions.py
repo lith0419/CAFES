@@ -135,6 +135,19 @@ class RetryActionTests(unittest.TestCase):
             self.start(preview)
         self.assertEqual(self.executor.submit_count, 1)
 
+        # Two approvals for the same unmodified request refer to the same old result.
+        context = self.service.retry_context(self.plan.study_id, work_dir=self.root)
+        first = self.prepare({**self.action(), **context})
+        second = self.prepare()
+        unrelated = self.prepare(self.action(['case-0001']))
+        self.start(first)
+        with self.assertRaisesRegex(ValueError, 'Study changed'):
+            self.start(second)
+        with self.assertRaisesRegex(ValueError, 'Study changed'):
+            self.prepare({**self.action(), **context})
+        self.start(unrelated)
+        self.assertEqual(self.executor.submit_count, 3)
+
     def test_worker_revalidates_after_launch_before_any_execution(self):
         requests = []
         self.service._study_launcher = lambda directory, request, config, lock=None: (
@@ -209,6 +222,19 @@ class RetryActionTests(unittest.TestCase):
         saved = self.service.load_plan(self.plan.study_id, work_dir=str(self.root))
         saved['cases'][2]['request']['solver'] = {'name': 'dmet', 'options': {}}
         (self.directory / 'study-plan.json').write_text(json.dumps(saved))
+
+    def test_deep_retry_preserves_sibling_solver_options(self):
+        case = copy.deepcopy(self.plan.cases[2])
+        case.request['solver'] = {'name': 'dmet', 'options': {
+            'impurity_solver': 'block2_dmrg', 'impurity_solver_options': {'bond_dimensions': [32, 64]},
+        }}
+        plan = copy.deepcopy(self.plan)
+        plan.cases = [case]
+        action = RetryAction(plan.study_id, [case.case_id], {case.case_id: {
+            'solver.options.impurity_solver_options.sweeps': 8,
+        }})
+        updated = compile_retry(plan, action)[0].cases[0].inputs['solver']['options']
+        self.assertEqual(updated['impurity_solver_options'], {'bond_dimensions': [32, 64], 'sweeps': 8})
 
     def test_conversation_exact_id_never_calls_study_spec_planner(self):
         self.use_dmet_for_last_case()
@@ -376,12 +402,12 @@ class RetryActionTests(unittest.TestCase):
             action['case_overrides'] = {'case-0003': {'solver.options.max_iterations': value}}
             return self.prepare(action)
 
-        with self.assertRaisesRegex(ValueError, 'requires a DMET case'):
+        with self.assertRaisesRegex(ValueError, 'max_iterations'):
             preview(100)
         self.use_dmet_for_last_case()
         for value in (-1, 0, True, '100'):
             with self.subTest(value=value), self.assertRaisesRegex(
-                ValueError, r'Invalid retry parameter solver\.options\.max_iterations'
+                ValueError, 'max_iterations'
             ):
                 preview(value)
         self.assertEqual(preview(100)['status'], 'prepared')

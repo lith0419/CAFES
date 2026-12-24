@@ -491,6 +491,8 @@ def handle_saved_study_request(request_body: bytes, *, action: str) -> JsonRespo
         elif action == 'dmet-continuation-start':
             result = service.start_dmet_continuation(study_id, payload.get('action_id'), work_dir=work_dir,
                 approve_cost=payload.get('approve_cost') is True)
+        elif action == 'retry-context':
+            result = service.retry_context(study_id, work_dir=work_dir)
         elif action == 'retry-prepare':
             retry_action = payload.get('retry_action')
             if not isinstance(retry_action, dict) or retry_action.get('study_id') != study_id:
@@ -546,6 +548,8 @@ def handle_study_review_action_request(request_body: bytes) -> JsonResponse:
     try:
         service = get_study_application_service(payload.get('execution_target'))
         review_kwargs = dict(case_ids=case_ids, plan_kind=plan_kind)
+        if 'approval_token' in payload:
+            review_kwargs['approval_token'] = payload['approval_token']
         if payload.get('study_id'):
             result = service.review_study(payload['study_id'], action_id,
                                           work_dir=payload.get('work_dir'), **review_kwargs)

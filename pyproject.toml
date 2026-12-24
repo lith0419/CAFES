@@ -128,6 +128,7 @@ files = [
   "computational_study_agent/case_summary.py",
   "computational_study_agent/grid/retries.py",
   "computational_study_agent/lattice_size_convergence.py",
+  "computational_study_agent/retry.py",
   "computational_study_agent/schema.py",
   "computational_study_agent/study_state.py",
   "computational_study_agent/study_store.py",

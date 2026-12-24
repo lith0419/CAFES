@@ -2,26 +2,31 @@
 
 from __future__ import annotations
 
+from pyscf_agent.cas_solver import CAS_METHODS, request_method_name
 from pyscf_agent.contracts import RuntimeSpec
+from pyscf_agent.registry.defaults.task_input import CAS_SOLVER_SHORTHAND
+from pyscf_agent.registry.platform import default_registry
 from pyscf_agent.serialization import same_json
 
 import copy
 import json
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import Any, Collection, Dict, List, Sequence
 
 from .case_dependencies import live_dependencies
 from .case_runs import run_binding
 from .normalization import canonical_task_input, merge_task_inputs, project_task_input
-from .schema import StudyPlan
-from .study_state import read_json, load_checkpoint
+from .schema import StudyCase, StudyPlan
+from .study_state import read_json, load_checkpoint, result_revision
 
+Document = dict[str, Any]
 RETRY_ACTION_SCHEMA = 'pyscf-agent.retry-action.v1'
 # A retry can change the numerical method/settings, never the Hamiltonian,
 # geometry, scan design, identity, or shared resource policy.
 REQUEST_FIELDS = {
     'runtime', 'solver', 'method', 'xc', 'active_space', 'post_cas',
-    'active_space_solver', 'active_space_solver_options',
+    *CAS_SOLVER_SHORTHAND,
 }
 
 
@@ -33,13 +38,14 @@ class RetryAction:
     reason: str = ''
     include_dependents: bool = False
     schema: str = RETRY_ACTION_SCHEMA
+    base_study_fingerprint: str | None = None
 
     @classmethod
-    def from_dict(cls, payload):
+    def from_dict(cls, payload: Document) -> RetryAction:
         if not isinstance(payload, dict):
             raise ValueError('RetryAction must be an object')
-        # Previews saved before 0.3.1 also recorded a digest of the Study.
-        payload = {key: value for key, value in payload.items() if key != 'base_study_fingerprint'}
+        if 'base_study_fingerprint' in payload and not isinstance(payload['base_study_fingerprint'], str):
+            raise ValueError('Invalid base_study_fingerprint. Refresh the Study.')
         unknown = set(payload) - set(cls.__dataclass_fields__)
         if unknown:
             raise ValueError(
@@ -94,17 +100,17 @@ class RetryAction:
                     raise ValueError('Overlapping retry override paths: ' + path)
         return action
 
-    def to_dict(self):
-        return asdict(self)
+    def to_dict(self) -> Document:
+        return {key: value for key, value in asdict(self).items() if value is not None}
 
 
-def retry_edits(before, after):
+def retry_edits(before: Document, after: Document) -> Document:
     """Compare effective fields so changing the spelling alone is not a retry."""
     before, after = canonical_task_input(before), canonical_task_input(after)
     removed = before.keys() - after.keys()
     if removed:
         raise ValueError('Retry cannot remove fields: ' + ', '.join(sorted(removed)))
-    edits = {}
+    edits: Document = {}
     for key, value in after.items():
         previous = before.get(key)
         # Store the full selection so replay also drops obsolete orbitals.
@@ -118,50 +124,51 @@ def retry_edits(before, after):
     return edits
 
 
-def _apply_overrides(case, overrides, changes):
+def _retry_patch(overrides: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
+    """Expand all edits before alias resolution. No field can shadow a sibling by order."""
+    patch: Document = {}
+    # A dotted edit changes just that leaf. CAS layers inherit options in
+    # merge_task_inputs, after checking aliases for conflicts.
+    if (any(path.startswith('solver.') for path in overrides)
+            and request_method_name(inputs) not in CAS_METHODS):
+        patch['solver'] = copy.deepcopy(inputs.get('solver') or {})
+    for path, value in overrides.items():
+        *parents, field = path.split('.')
+        node = patch
+        for part in parents:
+            node = node.setdefault(part, {})
+            if not isinstance(node, dict):
+                raise ValueError('Cannot apply retry override: ' + path)
+        node[field] = copy.deepcopy(value)
+    return patch
+
+
+def _apply_overrides(case: StudyCase, overrides: Document, changes: list[Document] | None) -> None:
     if not overrides:
         return
     inputs = case.inputs
-    # Dotted active-space edits belong to one definition, irrespective of
-    # their order. Treat them exactly like a nested override in a new case.
-    active_space = {}
-    for path, value in overrides.items():
-        parts = ('method.xc' if path == 'xc' else path).split('.')
-        root = parts[0]
-        patch = {}
-        # Partial edits to replacement contracts need their existing siblings.
-        if len(parts) > 1 and root == 'active_space':
-            patch[root] = active_space
-        elif len(parts) > 1 and root in ('solver', 'post_cas', 'active_space_solver_options'):
-            patch[root] = copy.deepcopy(inputs.get(root))
-        node = patch
-        current = inputs
-        for part in parts[:-1]:
-            if node.get(part) is None:
-                node[part] = {}
-            if not isinstance(node[part], dict):
-                raise ValueError('Cannot apply retry override: ' + path)
-            node = node[part]
-            current = current.get(part) if isinstance(current, dict) else None
-        field = parts[-1]
-        default = getattr(RuntimeSpec(), field, None) if root == 'runtime' and len(parts) == 2 else None
-        before = current.get(field, default) if isinstance(current, dict) else default
-        node[field] = value
-        if root == 'active_space' and len(parts) > 1:
+    patch = _retry_patch(overrides, inputs)
+    updated = merge_task_inputs(inputs, patch, check_conflicts=True)
+    case.request = project_task_input(updated, case.request, patch)
+    if changes is None:
+        return
+    # Report effective values even if the edit used another spelling.
+    for root, after in updated.items():
+        before = inputs.get(root)
+        if same_json(before, after):
             continue
-        inputs = merge_task_inputs(inputs, patch)
-        case.request = project_task_input(inputs, case.request, patch)
-        after = inputs[root] if len(parts) == 1 else value
-        if changes is not None and (before != after or type(before) is not type(after)):
-            changes.append({
-                'case_id': case.case_id, 'path': path, 'before': copy.deepcopy(before),
-                'after': copy.deepcopy(after),
-            })
-    if active_space:
-        _apply_overrides(case, {'active_space': active_space}, changes)
+        if root in ('runtime', 'method') and root not in overrides:
+            for field, value in after.items():
+                default = getattr(RuntimeSpec(), field, None) if root == 'runtime' else None
+                old = (before or {}).get(field, default)
+                if not same_json(old, value):
+                    path = 'xc' if field == 'xc' and 'xc' in overrides else root + '.' + field
+                    changes.append(dict(case_id=case.case_id, path=path, before=old, after=value))
+        else:
+            changes.append(dict(case_id=case.case_id, path=root, before=before, after=after))
 
 
-def dependent_scope(cases, selected):
+def dependent_scope(cases: Sequence[StudyCase], selected: Collection[str]) -> set[str]:
     """Include every deferred consumer whose inputs can change when a donor reruns."""
     scope = set(selected)
     while True:
@@ -171,7 +178,7 @@ def dependent_scope(cases, selected):
         scope = expanded
 
 
-def compile_retry(plan, action):
+def compile_retry(plan: StudyPlan, action: RetryAction) -> tuple[StudyPlan, list[Document], list[str]]:
     """Derive a subset from the authoritative plan, never from a caller's plan."""
     selected = set(action.case_ids)
     known = {case.case_id for case in plan.cases}
@@ -183,7 +190,7 @@ def compile_retry(plan, action):
     scope = descendants if action.include_dependents else selected
     subset = copy.deepcopy(plan)
     subset.cases = [c for c in subset.cases if c.case_id in scope]
-    changes = []
+    changes: list[Document] = []
     for case in subset.cases:
         before = case.request
         _apply_overrides(case, action.case_overrides.get(case.case_id, {}), changes)
@@ -200,31 +207,19 @@ def compile_retry(plan, action):
             source = normalize_density_source(options['reference_density_source'])
             if not source.get('path') and (source['source_case_id'] not in known or source['source_case_id'] == case.case_id):
                 raise ValueError('DMET density source must name a different case in this Study')
-        for key in (
-            'max_iterations',
-            'energy_tolerance',
-            'density_tolerance',
-            'impurity_scf_diis',
-        ):
-            if key not in options:
-                continue
-            value = options[key]
-            if name != 'dmet':
-                raise ValueError('solver.options.' + key + ' requires a DMET case')
-            if key == 'impurity_scf_diis':
-                valid = isinstance(value, bool)
-            elif key == 'max_iterations':
-                valid = (
-                    isinstance(value, int) and not isinstance(value, bool) and value > 0
-                )
-            else:
-                valid = (
-                    isinstance(value, (int, float))
-                    and not isinstance(value, bool)
-                    and value > 0
-                )
-            if not valid:
-                raise ValueError('Invalid retry parameter solver.options.' + key)
+        # Retry JSON edits must use the registered scalar type. Provider
+        # validation owns option names, numerical ranges and compatibility.
+        if plan.system_type == 'model_hamiltonian' and options:
+            entry = default_registry().capability(name, namespace='model_hamiltonian.solver')
+            fields = entry.metadata.get('solver_options', {}) if entry else {}
+            old = canonical_task_input(before).get('solver', {}).get('options', {})
+            for key, value in options.items():
+                if key in old and same_json(old[key], value):
+                    continue
+                kind = fields.get(key, {}).get('type') if isinstance(fields, dict) else None
+                types = {'integer': (int,), 'number': (int, float), 'boolean': (bool,)}
+                if kind in types and type(value) not in types[kind]:
+                    raise ValueError('Invalid retry parameter solver.options.' + key)
     # Retrying a point must never resume grid expansion.
     subset.grid_refinement = {}
     subset.cost_estimate = {}
@@ -237,7 +232,9 @@ def compile_retry(plan, action):
     )
 
 
-def current_retry_plan(plan, state, directory, *, submitted=False):
+def current_retry_plan(
+    plan: StudyPlan, state: Document, directory: Path, *, submitted: bool = False,
+) -> tuple[StudyPlan, dict[str, StudyCase]]:
     """Keep donors live for retry, or recover their exact submitted paths for analysis."""
     from .executor import bound_case_request
     from .grid.execution import execution_case, grid_overrides
@@ -259,7 +256,7 @@ def current_retry_plan(plan, state, directory, *, submitted=False):
     return current, definitions
 
 
-def _check_density_donor(case, resolved, state):
+def _check_density_donor(case: StudyCase, resolved: StudyCase, state: Document) -> None:
     """Check the actual donor Run without requiring local access to its arrays."""
     initial = case.request.get('initial_state') or {}
     if initial.get('mode') != 'projected_1rdm' or (initial.get('source_artifact') or {}).get('path'):
@@ -279,7 +276,7 @@ def _check_density_donor(case, resolved, state):
         from pyscf_agent.contracts import task_spec_from_dict
         from .task_input import molecular_execution_request
 
-        def reference_task(request):
+        def reference_task(request: Document) -> Any:
             # Reference defaults (including RHF vs UHF) are set by validation.
             # Do not read the donor array here. It may live on the execution host.
             result = CalculationApplicationService().validate_task_spec(molecular_execution_request(request))
@@ -293,14 +290,16 @@ def _check_density_donor(case, resolved, state):
             raise ValueError(f'{case.case_id} cannot use density from {source_id}: {exc}') from exc
 
 
-def compile_saved_retry(plan, action, state, directory):
+def compile_saved_retry(
+    plan: StudyPlan, action: RetryAction, state: Document, directory: Path,
+) -> tuple[StudyPlan, list[Document], list[str], dict[str, Document]]:
     """Derive both the preview and worker input from the same saved revision."""
     from .case_dependencies import resolve_case_initial_state
 
     current, definitions = current_retry_plan(plan, state, directory)
     subset, changes, dependents = compile_retry(current, action)
     scope = {case.case_id for case in subset.cases}
-    attempts = {}
+    attempts: dict[str, Document] = {}
     for index, case in enumerate(subset.cases):
         base = definitions[case.case_id]
         attempts[case.case_id] = {
@@ -318,7 +317,7 @@ def compile_saved_retry(plan, action, state, directory):
     return subset, changes, dependents, attempts
 
 
-def preview_contexts(plan, state):
+def preview_contexts(plan: StudyPlan, state: Document) -> list[Document]:
     from .executor import _case_execution_context
 
     ids = {c.case_id for c in plan.cases}
@@ -343,12 +342,21 @@ def preview_contexts(plan, state):
     ]
 
 
-def validate_execution_guard(directory, plan, guard, case_ids):
+def retry_revision(state: dict[str, Any], case_ids: list[str]) -> str:
+    """Only the results shown for this retry scope authorize the next run."""
+    return result_revision({key: state['cases'].get(key, {}) for key in case_ids})
+
+
+def validate_execution_guard(
+    directory: Path, plan: StudyPlan, guard: Document, case_ids: Collection[str] | None,
+) -> dict[str, Document]:
     """Called under the executor lock before any plan/checkpoint mutation."""
     action = RetryAction.from_dict(guard['action'])
+    state = load_checkpoint(directory / 'study-state.json', action.study_id)
+    if guard.get('result_revision') != retry_revision(state, guard['execution_case_ids']):
+        raise ValueError('Study changed since retry preview. Refresh the selected results and preview again.')
     expected, _, _, attempts = compile_saved_retry(
-        StudyPlan.from_dict(read_json(directory / 'study-plan.json')), action,
-        load_checkpoint(directory / 'study-state.json', action.study_id), directory,
+        StudyPlan.from_dict(read_json(directory / 'study-plan.json')), action, state, directory,
     )
     actual = [c.case_id for c in plan.cases]
     if (
