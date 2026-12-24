@@ -180,10 +180,9 @@ def inspect_receipt(
     receipt: Dict[str, Any],
     executor: Any,
 ) -> Dict[str, Any]:
-    if not same_executor(receipt.get('executor'), executor):
-        raise ValueError('Execution receipt belongs to a different executor')
     # A durable collection is terminal. Historical jobs may already have been
     # purged by the scheduler; status polling must not reopen those receipts.
+    # Reading one is local, so a case retried on another executor stays readable.
     if receipt.get('status') == 'collected':
         updated = copy.deepcopy(receipt)
         jobs = jobs_from_receipt(receipt)
@@ -202,6 +201,8 @@ def inspect_receipt(
             'cases': cases, 'unreadable': [],
         }
         return updated
+    if not same_executor(receipt.get('executor'), executor):
+        raise ValueError('Execution receipt belongs to a different executor')
     jobs = jobs_from_receipt(receipt)
     if not jobs or set(jobs) != set(receipt.get('task_ids') or jobs):
         updated = copy.deepcopy(receipt)

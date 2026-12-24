@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from computational_study_agent.application import StudyApplicationService
 from computational_study_agent.application import cancellation
 from computational_study_agent.application.background import inspect_invocation
+from computational_study_agent.execution_receipts import EXECUTION_RECEIPT_SCHEMA
 from computational_study_agent.web_api import handle_saved_study_request
 
 
@@ -80,6 +81,15 @@ class StudyCancellationTests(unittest.TestCase):
         self.executor.status.return_value=SimpleNamespace(terminal=True,to_dict=lambda:{'state':'completed','terminal':True})
         self.assertTrue(self.stop()['cancelled']);self.assertTrue(self.stop()['cancelled'])
         self.executor.cancel.assert_not_called()
+    def test_collected_result_of_another_executor_does_not_block_stopping(self):
+        handle = dict(self.handle, job_id='two', run_id='two', executor_id='slurm')
+        (self.directory / 'execution-receipt.json').write_text(json.dumps({
+            'schema': EXECUTION_RECEIPT_SCHEMA, 'study_id': 'study-1', 'status': 'collected',
+            'task_ids': ['two'], 'batches': [], 'jobs': {'two': handle},
+        }))
+        self.assertTrue(self.stop()['cancelled'])
+        self.executor.cancel.assert_called_once()
+
     def test_coordinator_terminated_before_cancelling_workers(self):
         order=[]
         self.executor.cancel.side_effect=lambda h: (order.append('worker') or SimpleNamespace(terminal=True,to_dict=lambda:{'state':'cancelled'}))

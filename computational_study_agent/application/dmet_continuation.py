@@ -22,6 +22,7 @@ from ..locking import study_lock
 from ..retry import RetryAction, current_retry_plan
 from ..schema import StudyPlan
 from ..study_state import load_checkpoint, read_json
+from ..study_store import StudyStore
 from .background import invocation_lock, launch_study
 from .retries import (
     _prepare_retry, _write as write_retry, retry_invocation_request, run_retry_invocation,
@@ -132,7 +133,7 @@ def prepare_dmet_continuation(
         )
     directory = self._study_directory(study_id, work_dir)
     with invocation_lock(directory):
-        plan = StudyPlan.from_dict(read_json(directory / 'study-plan.json'))
+        plan = StudyPlan.from_dict(StudyStore(directory).load_plan(study_id))
         state = _state(directory)
         if any(
             is_pending(c) for c in state['cases'].values()

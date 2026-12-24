@@ -18,7 +18,8 @@ from .case_dependencies import live_dependencies
 from .case_runs import run_binding
 from .normalization import canonical_task_input, merge_task_inputs, project_task_input
 from .schema import StudyCase, StudyPlan
-from .study_state import read_json, load_checkpoint, result_revision
+from .study_state import load_checkpoint, result_revision
+from .study_store import StudyStore
 from .task_input import effective_solver_options
 
 Document = dict[str, Any]
@@ -396,7 +397,7 @@ def validate_execution_guard(
     if guard.get('result_revision') != retry_revision(state, guard['execution_case_ids']):
         raise ValueError('Study changed since retry preview. Refresh the selected results and preview again.')
     expected, _, _, attempts = compile_saved_retry(
-        StudyPlan.from_dict(read_json(directory / 'study-plan.json')), action, state, directory,
+        StudyPlan.from_dict(StudyStore(directory).load_plan(action.study_id)), action, state, directory,
     )
     actual = [c.case_id for c in plan.cases]
     if (

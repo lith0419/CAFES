@@ -77,9 +77,7 @@ def prepare_retry(self, payload, *, work_dir=None):
 
 
 def _prepare_retry(self, action, directory, *, persist=True):
-    plan = StudyPlan.from_dict(read_json(directory / 'study-plan.json'))
-    if plan.study_id != action.study_id:
-        raise ValueError('Retry belongs to a different Study')
+    plan = StudyPlan.from_dict(StudyStore(directory).load_plan(action.study_id))
     state = load_checkpoint(directory / 'study-state.json', action.study_id)
     if any(is_pending(c) for c in state['cases'].values()):
         raise ValueError('Collect pending runs before preparing a retry')

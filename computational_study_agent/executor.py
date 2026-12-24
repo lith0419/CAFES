@@ -862,7 +862,7 @@ def _verify_collected_association(study_dir, study_id, case_id, checkpoint, exec
     receipt = load_receipt(receipt_file)
     if not receipt or receipt.get('study_id') != study_id:
         raise ValueError('Execution receipt missing or belongs to a different study')
-    if not same_executor(receipt.get('executor'), executor):
+    if receipt.get('status') != 'collected' and not same_executor(receipt.get('executor'), executor):
         raise ValueError('Collection target differs from the submitted execution')
     handle = jobs_from_receipt(receipt).get(case_id)
     _check_receipt_job(checkpoint, handle)

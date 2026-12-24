@@ -173,6 +173,10 @@ class _StoredReport(dict[str, Any]):
 
 def _hydrate_record(record: Dict[str, Any], directory: Path, study_id: str, *, include_reports: bool) -> None:
     local_array_inputs(record, directory)
+    # The compatibility view repeats the inputs of the current run.
+    attempt = (record.get('execution') or {}).get('attempt')
+    if isinstance(attempt, dict):
+        local_array_inputs(attempt, directory)
     _receipt_paths(record, directory, study_id, saving=False)
     reference = record.get('task_report_ref')
     if isinstance(reference, dict):

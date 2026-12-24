@@ -140,6 +140,53 @@ class StudyTaskRunTests(unittest.TestCase):
             self.assertEqual(result.comparison_table[0]['run_dir'], 'cases/case-0001')
             self.assertEqual(self.executor.submit_count, 1)
 
+    def test_moved_study_keeps_saved_overrides_and_arrays_across_retries(self):
+        from tests.computational_study_agent.test_study_background import H2_STUDY, inline_launcher
+
+        orbitals = [[float(i == j) for j in range(80)] for i in range(80)]
+        task = dict(H2_STUDY['base_task'], method='casscf', active_space={
+            'ncas': 2, 'nelecas': 2, 'initial_mo_coeff': orbitals, 'approved': True,
+        })
+        service = StudyApplicationService(
+            task_executor=self.executor, execution_config={'execution_target': 'remote'},
+        )
+        service._study_launcher = inline_launcher(service)
+        root = self.root / 'before'
+        study_id = service.prepare_study(dict(H2_STUDY, base_task=task, sweep={}), work_dir=root)['study_id']
+        service.start_study(study_id, work_dir=root)
+        for moved, change in ((False, {'runtime.max_cycle': 84}), (True, {'runtime.conv_tol': 1e-9})):
+            if moved:
+                shutil.move(self.root / 'before', self.root / 'after')
+                root = self.root / 'after'
+            preview = service.prepare_retry({
+                'study_id': study_id, 'case_ids': ['case-0001'], 'case_overrides': {'case-0001': change},
+            }, work_dir=root)
+            service.start_retry(study_id, preview['action_id'], work_dir=root)
+        self.assertEqual(self.executor.submit_count, 3)
+        submitted = json.loads(self.executor.submissions[-1][0].request)
+        self.assertEqual((submitted['runtime']['max_cycle'], submitted['runtime']['conv_tol']), (84, 1e-9))
+        self.assertTrue(Path(submitted['active_space']['initial_mo_coeff']['path']).is_relative_to(root))
+
+    def test_case_retried_on_another_executor_keeps_the_study_readable(self):
+        self.initial()
+        first = self.service
+        other = ResultExecutor(fail_first=False)
+        other.executor_id = 'other-cluster'
+        self.service = StudyApplicationService(task_executor=other)
+        self.retry()
+        for service in (first, self.service):
+            status = service.inspect_execution(self.plan.study_id, work_dir=str(self.root))
+            self.assertEqual(status['receipt_count'], 2)
+            self.assertEqual(service.collect_study(self.plan.study_id, work_dir=str(self.root)).status, 'succeeded')
+        # Only the executor that owns a pending job can report on it.
+        other.wait_count = 0
+        with self.assertRaises(StudyExecutionInterrupted):
+            self.retry()
+        with self.assertRaisesRegex(ValueError, 'different executor'):
+            first.inspect_execution(self.plan.study_id, work_dir=str(self.root))
+        report = self.service.collect_study(self.plan.study_id, work_dir=str(self.root))
+        self.assertEqual([case['attempt_count'] for case in report.cases], [3, 1])
+
     def test_changed_review_request_is_saved_and_collect_recovers_by_study_id(self):
         self.initial()
         subset = self.subset()

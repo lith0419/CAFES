@@ -98,7 +98,8 @@ def _worker_handles(directory, errors):
                 receipt = load_receipt(path)
                 if not receipt or not isinstance(receipt.get('jobs', {}), dict):
                     raise ValueError('Missing or invalid execution receipt')
-                jobs = jobs_from_receipt(receipt).values()
+                # A collected receipt has no worker left, whichever executor ran it.
+                jobs = [] if receipt.get('status') == 'collected' else jobs_from_receipt(receipt).values()
             for handle in jobs:
                 handles[(handle.work_dir, handle.run_id)] = handle
         except (OSError, KeyError, TypeError, ValueError) as exc:
