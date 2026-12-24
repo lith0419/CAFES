@@ -154,6 +154,10 @@ def build_active_space_families(
                 required_provider_ids=('provider.pyscf',),
                 metadata={
                     'aliases': list(FCI_ALIASES),
+                    'solver_options': [
+                        'total_spin', 'spin_penalty_shift', 'orbital_restart_manifest',
+                        'orbital_restart_provenance', 'restart_geometry_policy', 'restart_min_active_overlap',
+                    ],
                     'post_cas': ['sc_nevpt2'],
                     'adaptive_routing': {'default_for': 'standard'},
                     'compatible_methods': ['casci', 'casscf'],

@@ -4,7 +4,9 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from .input_validation import reject_unknown_fields
 from .registry.defaults.task_input import CAS_SOLVER_FIELDS
+from .registry.platform import default_registry
 from .registry.solvers import solver_policy
 from .serialization import same_json
 
@@ -52,6 +54,17 @@ def active_space_solver_contract_from_request(
     """A diagnostic stage may carry a target independent of its own solver."""
     name, options = _read_solver(request, include_executor=adaptive or request_method_name(request) in CAS_METHODS)
     return name or ('fci' if options else None), options
+
+
+def validate_fci_options(method: str, options: dict[str, Any]) -> None:
+    """Full-space FCI and an FCI active-space solver have different option sets."""
+    registry = default_registry()
+    capability = registry.capability(method, namespace='molecular.method')
+    allowed = set(capability.metadata['state_targets']['options'])
+    if method in CAS_METHODS:
+        solver = registry.capability('fci', namespace='molecular.active_space_solver')
+        allowed.update(solver.metadata['solver_options'])
+    reject_unknown_fields(options, allowed, f'{method} FCI solver.options')
 
 
 def normalize_cas_solver(layer: dict[str, Any]) -> None:

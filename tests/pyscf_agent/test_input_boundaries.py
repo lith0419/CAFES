@@ -37,6 +37,7 @@ class ScientificInputBoundaryTests(unittest.TestCase):
             {'unit': 'Angstrom', 'system': {'unit': 'Bohr'}},
             {'unit': 'Bohr', 'system': {'unit': 'nm'}},
             {'solver': 'CCSDT'}, {'solver': {'name': 'UnknownSolver'}},
+            {'method': 'fci', 'solver': {'name': 'fci', 'options': {'nroot': 2}}},
             {'active_space': {'target_solver': 'UnknownSolver'}},
             {'active_space': {'target_method': 'CCSDT'}},
         ):

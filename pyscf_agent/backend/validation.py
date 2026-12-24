@@ -4,6 +4,7 @@ import copy
 import math
 from typing import Any, Dict, List, Optional
 
+from ..cas_solver import CAS_METHODS, validate_fci_options
 from ..input_validation import finite_float, integer_list
 from ..registry import default_registry
 from ..registry.platform import (
@@ -742,6 +743,16 @@ def _validate_strong_correlation_spec(task_spec: TaskSpec) -> List[Dict[str, Any
     solver_options = task_spec.solver.options if isinstance(task_spec.solver.options, dict) else {}
     if active_space_solver == 'block2_dmrg':
         solver_options = _validate_block2_outputs(task_spec, errors)
+    elif (active_space_solver == 'fci' and task_spec.task_type == 'molecular'
+          and task_spec.method.name in ('fci', *CAS_METHODS) and solver_options):
+        try:
+            validate_fci_options(task_spec.method.name, solver_options)
+        except ValueError as exc:
+            errors.append(_make_error('validation', 'invalid_fci_options', str(exc)))
+        if solver_options.get('orbital_restart_manifest') and (
+                task_spec.method.name != 'casscf' or task_spec.method.restricted is False):
+            errors.append(_make_error('validation', 'invalid_fci_orbital_restart',
+                                      'An orbital-only restart with FCI requires restricted/ROHF CASSCF.'))
     spin_target = None
     if _SPIN_CONSTRAINT_FIELDS.intersection(solver_options):
         from .correlation.cas_execution import normalize_total_spin_options

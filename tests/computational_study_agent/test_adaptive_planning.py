@@ -76,6 +76,10 @@ class AdaptivePlanningTests(StudyAgentTestCase):
             {'method': 'misspelled_hf'}, {'method': 'dft'},
             {'solver': {'name': 'fc1', 'options': {'total_spin': 0}}},
             {'solver': {'name': 'fci', 'options': {'total_spin': 0.5}}},
+            {'solver': {'name': 'fci', 'optinos': {'nroots': 2}}},
+            {'method': 'fci', 'solver': 'block2'},
+            {'method': 'fci', 'solver': {'options': {'nroots': -1}}},
+            {'method': 'fci', 'solver': {'options': {'nroot': 2}}},
         ):
             with self.subTest(update=update), self.assertRaises(ValueError):
                 build_adaptive_initial_scan_plan(dict(spec, base_task={**task, **update}), {})
@@ -1129,6 +1133,10 @@ class AdaptivePlanningTests(StudyAgentTestCase):
         spec['base_task'].update(method='fci', solver={'name': 'fci', 'options': {'nroots': 3}},
                                  active_space={'target_solver': 'block2'})
         spec['sweep']['r'] = [0.74]
+        probe = build_adaptive_initial_scan_plan(spec)['initial_scan_plan']['cases'][0]['request']
+        self.assertNotIn('solver', probe)
+        self.assertEqual(probe['active_space']['target_solver'], 'block2_dmrg')
+        self.assertNotIn('nroots', probe['active_space'].get('target_solver_options', {}))
         decision = {'case_id': 'case-0001', 'variables': {'r': 0.74}, 'recommended_method': 'fci'}
         plan = build_refined_plan_from_decisions(spec, [decision])['refined_plan']
         self.assertEqual(plan['cases'][0]['request']['solver'], spec['base_task']['solver'])
