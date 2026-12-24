@@ -34,9 +34,13 @@ def _provider_options(task_spec: TaskSpec, configuration: Dict[str, Any]) -> Dic
         requested_options = block2_options_for_orbital_processing(
             requested_options, task_spec.orbital_processing,
         )
-    options = _override_options(requested_options, configuration)
+    return _override_options(requested_options, configuration)
+
+
+def _task_options(task_spec: TaskSpec, options: Dict[str, Any]) -> Dict[str, Any]:
     if task_spec.task_type == 'model_hamiltonian':
         return model_block2_options(options, task_spec.analysis.outputs)
+    validate_block2_cas_options(task_spec.method.name, options)
     return options
 
 
@@ -53,9 +57,7 @@ def block2_task_options(task_spec: TaskSpec) -> Dict[str, Any]:
         normalized_block2_provider_options(options)
         options = _override_options(options, {**_EXCITED_DEFAULTS, **excited})
     options = _override_options(options, config.get('solver.block2.mps_continuation', {}))
-    if task_spec.task_type == 'molecular':
-        validate_block2_cas_options(task_spec.method.name, options)
-    return options
+    return _task_options(task_spec, options)
 
 
 def update_block2_options(options: dict, modules: dict, updates: dict) -> None:
@@ -94,7 +96,7 @@ def prepare_block2_provider(state: Dict[str, Any], invocation: ModuleInvocation)
     requested_options = _provider_options(task_spec, invocation.configuration or {})
     # Configuration describes the request even on a client without block2.
     # The existing availability gate decides whether it can execute here.
-    provider['configuration'] = normalized_block2_provider_options(requested_options)
+    provider['configuration'] = normalized_block2_provider_options(_task_options(task_spec, requested_options))
     provider['configuration_source'] = {
         'solver_options': copy.deepcopy(task_spec.solver.options or {}),
         'module_configuration': copy.deepcopy(invocation.configuration or {}),

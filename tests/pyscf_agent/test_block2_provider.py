@@ -236,6 +236,12 @@ class Block2ProviderContractTests(unittest.TestCase):
             task_spec.analysis.outputs = [output]
             issues = _validate_model_solver_spec(task_spec, hubbard_dimer_spec())
             self.assertIn(error, {issue['code'] for issue in issues})
+        workflow = task_spec.workflow.module_config
+        workflow['solver.block2.dmrg'] = {'symmetry': 'sz'}
+        self.assertEqual(_validate_model_solver_spec(task_spec, hubbard_dimer_spec()), [])
+        workflow['solver.block2.mps_continuation'] = {'orbital_restart_manifest': 'prior.json'}
+        issues = _validate_model_solver_spec(task_spec, hubbard_dimer_spec())
+        self.assertIn('invalid_block2_options', {issue['code'] for issue in issues})
 
     def test_requested_gap_enables_two_targeted_roots(self):
         self.assertEqual(block2_options_for_outputs({}, ['energy', 'gap'])['nroots'], 2)
