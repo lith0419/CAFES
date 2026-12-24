@@ -107,8 +107,10 @@ class RetryCollectionTests(unittest.TestCase):
 
     def test_unknown_submission_is_reconciled_without_another_submission(self):
         from computational_study_agent.execution_receipts import inspect_receipt, load_receipt, receipt_path
-        for submitted_count in (2, 1):  # A retry submits only part of the saved plan.
-            with self.subTest(submitted_count=submitted_count):
+        from pyscf_agent.serialization import json_fingerprint
+
+        for submitted_count, legacy in ((2, False), (1, False), (2, True)):
+            with self.subTest(submitted_count=submitted_count, legacy=legacy):
                 executor = Remote(fail_first=False)
                 submit = executor.submit_independent_tasks
                 evidence = {}
@@ -126,10 +128,37 @@ class RetryCollectionTests(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as root:
                     with self.assertRaises(StudyExecutionInterrupted):
                         service.run_study(submitted, work_dir=root)
+                    directory = Path(root) / plan.study_id
+                    path = directory / 'study-state.json'
+                    if legacy:
+                        # RC8 persisted fingerprints and a pending execution, without the run list.
+                        state = json.loads(path.read_text())
+                        receipt = load_receipt(receipt_path(directory))
+                        receipt.pop('run_ids')
+                        receipt['task_fingerprints'] = {
+                            key: json_fingerprint(dict(task, channel='study', locale='en'))
+                            for key, task in evidence.pop('tasks').items()
+                        }
+                        evidence['task_fingerprints'] = receipt['task_fingerprints']
+                        receipt['case_fingerprints'] = {}
+                        for case in json.loads((directory / 'study-plan.json').read_text())['cases']:
+                            key = case['case_id']
+                            digest = json_fingerprint({k: case[k] for k in ('request', 'variables', 'operations', 'model_spec')})
+                            receipt['case_fingerprints'][key] = digest
+                            state['cases'][key] = dict(case_id=key, attempt_count=0, case_fingerprint=digest,
+                                                       execution=state['cases'][key]['execution'])
+                        path.write_text(json.dumps(state))
+                        write_receipt(receipt_path(directory), receipt)
                     saved = copy.deepcopy(evidence)
-                    evidence['tasks']['case-0001']['request'] = '{}'
+                    before = path.read_bytes()
+                    if legacy:
+                        evidence['task_fingerprints']['case-0001'] = 'a' * 64
+                    else:
+                        evidence['tasks']['case-0001']['request'] = '{}'
                     with self.assertRaisesRegex(ValueError, 'requests do not match'):
                         service.reconcile_execution(plan, work_dir=root, submission_path='/server/submission.json')
+                    self.assertEqual(path.read_bytes(), before)
+                    self.assertEqual(load_receipt(receipt_path(directory))['status'], 'submission_unknown')
                     evidence.update(copy.deepcopy(saved))
                     evidence['batches'][0]['jobs'][0]['run_id'] = 'different-attempt'
                     with self.assertRaisesRegex(ValueError, 'pending case attempt'):

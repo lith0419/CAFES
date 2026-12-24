@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator, Literal, Mapping, TypedDict
 
+from pyscf_agent.serialization import json_fingerprint, same_json
+
 if TYPE_CHECKING:
     from pyscf_agent.executors.contracts import BatchTask, JobHandle
     from .schema import StudyCase
@@ -37,6 +39,7 @@ class CaseRun(RunBinding, total=False):
     job_id: str
     backend_job_id: str | None
     legacy_report_only: bool
+    legacy_case_fingerprint: str
     request: Document | None
     submitted_request: Document
     changed_parameters: list[str]
@@ -154,6 +157,37 @@ def current_run(checkpoint: Document | None) -> CaseRun:
 
 def is_pending(checkpoint: Document | None) -> bool:
     return current_run(checkpoint).get('status') in _IN_FLIGHT
+
+
+def restore_pending_request(checkpoint: Document, case: StudyCase) -> Document:
+    """Bind a v1 pending run to its saved case before changing its status."""
+    runs = _legacy_runs(checkpoint)
+    run = runs[-1]
+    fingerprint = checkpoint.get('case_fingerprint')
+    if fingerprint:
+        contract = {key: getattr(case, key) for key in ('request', 'variables', 'operations', 'model_spec')}
+        if fingerprint != json_fingerprint(contract):
+            raise ValueError('Saved inputs differ from the pending execution: ' + case.case_id)
+        run['legacy_case_fingerprint'] = fingerprint
+    run['request'] = case.request
+    return _project(checkpoint, runs)
+
+
+def matches_submission(run: CaseRun, receipt: Document, case_id: str, evidence: object) -> bool:
+    """Require comparable evidence of the submitted inputs on both sides."""
+    if 'submitted_request' in run:
+        if (not isinstance(evidence, dict) or not isinstance(evidence.get('request'), str)
+                or not run.get('run_id') or evidence.get('run_id') != run['run_id']):
+            return False
+        return bool(same_json(json.loads(evidence['request']), run['submitted_request']))
+    tasks = receipt.get('task_fingerprints')
+    if not isinstance(tasks, dict) or not isinstance(evidence, str) or not evidence or tasks.get(case_id) != evidence:
+        return False
+    cases = receipt.get('case_fingerprints')
+    if cases and (not isinstance(cases, dict) or not run.get('legacy_case_fingerprint')
+                  or cases.get(case_id) != run['legacy_case_fingerprint']):
+        return False
+    return True
 
 
 def _binding(run: CaseRun) -> RunBinding | None:

@@ -35,7 +35,8 @@ from pyscf_agent.workflow_gates import gate_artifact_documents
 
 from .case_runs import (
     current_run, discard_unsubmitted, finish_run, is_pending, prepare_run,
-    record_blocked, report_case, retired_receipt, run_binding, update_submission, used_run_id,
+    matches_submission, record_blocked, report_case, restore_pending_request, retired_receipt,
+    run_binding, update_submission, used_run_id,
 )
 from .locking import study_lock
 from .planner import build_study_plan
@@ -186,6 +187,24 @@ def _load_study_state(path: Path, plan: StudyPlan, *, initial_cases=None) -> Dic
     payload = load_checkpoint(path, plan.study_id)
     if payload.get('parent_study'):
         raise ValueError('Historical child execution is read-only; resume tasks under the original Study')
+    # RC8 left pending inputs in the saved plan. Recover them before either
+    # reconciliation or collection can materialize a run without its request.
+    missing = [key for key, case in payload['cases'].items()
+               if 'runs' not in case and is_pending(case) and current_run(case).get('request') is None]
+    if missing:
+        from .grid.execution import execution_case, grid_overrides
+
+        saved = StudyPlan.from_dict(StudyStore(path.parent).load_plan(plan.study_id))
+        stored = {case.case_id: case for case in saved.cases}
+        overrides = grid_overrides(saved, path.parent)
+        for key in missing:
+            if key not in stored:
+                raise ValueError('No saved definition for pending execution: ' + key)
+            base = execution_case(stored[key], saved.grid_refinement, overrides)
+            resolved, error = _resolve_case_initial_state(base, payload)
+            if error:
+                raise ValueError('Cannot recover pending execution: ' + error)
+            payload['cases'][key] = restore_pending_request(payload['cases'][key], resolved)
     payload.pop('study_fingerprint', None)
     if not isinstance(payload.get('lifecycle'), dict):
         payload['lifecycle'] = copy.deepcopy(plan.lifecycle)
@@ -804,20 +823,12 @@ def _adopt_legacy_receipts(plan, executor, state, study_work_dir, stored_cases):
                                        'receipt_path': str(path), 'pending': not finished,
                                        'attempt_count': attempt}
             if not finished:
-                checkpoint['execution']['pending_request'] = resolved.request
+                checkpoint = restore_pending_request(checkpoint, resolved)
             state['cases'][case.case_id] = checkpoint
             changed = True
     if changed:
         _save_state(study_work_dir / 'study-state.json', state)
     state['execution_associations_version'] = 1
-
-
-def _recall_submitted_requests(state, stored_cases):
-    """Pending runs saved before 0.3.1 left their request only in the Study plan."""
-    for case_id, checkpoint in state['cases'].items():
-        if is_pending(checkpoint) and current_run(checkpoint).get('request') is None and case_id in stored_cases:
-            resolved, _error = _resolve_case_initial_state(StudyCase.from_dict(stored_cases[case_id]), state)
-            checkpoint['execution']['pending_request'] = resolved.request
 
 
 def _verify_collected_association(study_dir, study_id, case_id, checkpoint, executor):
@@ -1032,15 +1043,6 @@ def _run_grid_study(plan, **kwargs):
     return run_grid_study(plan, runner=_run_study, **kwargs)
 
 
-def _same_submission(checkpoint, task):
-    """Compare what the server received with what this Study intended to submit."""
-    run = current_run(checkpoint)
-    if not isinstance(task, dict) or 'submitted_request' not in run:
-        return True
-    return (task.get('run_id') == run.get('run_id')
-            and same_json(json.loads(task['request']), run['submitted_request']))
-
-
 @_serialized_execution
 def reconcile_study_execution(plan: StudyPlan, *, submission_path: str, work_dir=None,
                               receipt_file=None, task_executor=None) -> Dict[str, Any]:
@@ -1063,10 +1065,10 @@ def reconcile_study_execution(plan: StudyPlan, *, submission_path: str, work_dir
         raise ValueError('Executor cannot read persisted submission evidence')
     evidence = recover(submission_path)
     state = _load_study_state(study_root / 'study-state.json', plan)
-    # Servers before 0.3.1 list only the case IDs of a submission.
     known = evidence.get('tasks') or evidence.get('task_fingerprints') or {}
-    if not expected <= set(known) or any(
-        not _same_submission(state['cases'].get(key), known[key]) for key in expected
+    if not isinstance(known, dict) or any(
+        not matches_submission(current_run(state['cases'].get(key)), receipt, key, known.get(key))
+        for key in expected
     ):
         raise ValueError('Server submission requests do not match the local execution intent')
     # One server submission can span several receipts after a partial failure.
@@ -1091,10 +1093,12 @@ def reconcile_study_execution(plan: StudyPlan, *, submission_path: str, work_dir
         raise ValueError('Execution receipt already refers to a different submission')
     if receipt.get('status') != 'submission_unknown':
         raise ValueError('Only an unknown submission can be reconciled')
-    for task_id, job in zip(task_ids, jobs):
+    handles = dict(zip(task_ids, jobs))
+    for task_id in expected:
         checkpoint = state['cases'].get(task_id)
         execution = current_run(checkpoint)
-        if (not is_pending(checkpoint) or execution.get('run_id') != job.run_id
+        if (not is_pending(checkpoint)
+                or (task_id in handles and execution.get('run_id') != handles[task_id].run_id)
                 or execution.get('receipt_path') != str(path)):
             raise ValueError('Server job does not match the pending case attempt')
     receipt.update(batches=evidence['batches'], status='submitted', last_error=None,
@@ -1276,7 +1280,6 @@ def _restore_execution(plan, executor, work_dir, *, retry_guard, rerun_case_ids,
     if initial_cases is not None:
         study_state['cases'].update(initial_cases)
     _adopt_legacy_receipts(plan, executor, study_state, study_work_dir, stored_cases)
-    _recall_submitted_requests(study_state, stored_cases)
     selected_case_ids = _normalize_case_ids(rerun_case_ids)
     selected_statuses = _normalize_statuses(rerun_statuses)
     unknown = selected_case_ids - {case.case_id for case in plan.cases}

@@ -168,8 +168,9 @@ def receipt_subset(receipt: Dict[str, Any], task_ids: Sequence[str]) -> Dict[str
 
     selected = set(task_ids)
     subset = copy.deepcopy(receipt)
-    if 'run_ids' in receipt:
-        subset['run_ids'] = {key: value for key, value in receipt['run_ids'].items() if key in selected}
+    for field in ('run_ids', 'task_fingerprints', 'case_fingerprints'):
+        if field in receipt:
+            subset[field] = {key: value for key, value in receipt[field].items() if key in selected}
     subset['task_ids'] = [item for item in receipt['task_ids'] if item in selected]
     return subset
 
