@@ -57,6 +57,11 @@ class ModelOperationContractTests(unittest.TestCase):
                 apply_model_operations(self.model, [
                     {'op': 'set_site_parameter', 'parameter': 'U', 'value': 8, **target},
                 ])
+        for target in ({'site': 0, 'sites': [2]}, {'selector': {'kind': 'nearest_to', 'X': 2}}):
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, 'one target|Unknown selector'):
+                apply_model_operations(self.model, [
+                    {'op': 'set_site_parameter', 'parameter': 'U', 'value': 8, **target},
+                ])
         for value in ('2', 2.0):
             with self.subTest(valid=value):
                 edited = apply_model_operations(self.model, [
@@ -76,6 +81,8 @@ class ModelOperationContractTests(unittest.TestCase):
             ({'bond': [[0], 2]}, r'selector.sites\[0\] must be an integer'),
             ({'bonds': [[2, 7]]}, r'bonds\[0\] must be an integer'),
             ({'bond': 2.5}, 'bond must be an integer'),
+            ({'bond': 2, 'source': 0, 'target': 2}, 'one target'),
+            ({'selector': {'kind': 'all', 'id': 2}}, 'Unknown selector'),
         ]:
             with self.subTest(target=target), self.assertRaisesRegex(ValueError, message):
                 apply_model_operations(self.model, [{**operation, **target}])

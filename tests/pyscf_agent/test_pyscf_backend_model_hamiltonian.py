@@ -17,6 +17,7 @@ from pyscf_agent.backend.state import default_state
 from pyscf_agent.backend.workflow import run_workflow_sequential
 from pyscf_agent.backend.model_hamiltonian.solver import (
     _model_root_count,
+    build_model_hamiltonian_matrices,
     _natural_occupation_summary_from_dm1,
     generate_model_hamiltonian_input_script,
     normalize_model_spec,
@@ -176,6 +177,16 @@ class ModelHamiltonianBackendTests(unittest.TestCase):
         scaled = apply_model_operations(spec, operations)
         self.assertEqual([bond['t'] for bond in scaled['bonds']], [-2.4, -1.6])
         self.assertAlmostEqual(build_bloch_hamiltonian(scaled, [0])[0, 1].real, -4.0)
+
+    def test_finite_hopping_requires_an_explicit_or_implicit_reverse_term(self):
+        spec = hubbard_dimer_spec()
+        expected = build_model_hamiltonian_matrices(spec)[0]
+        bond = spec['bonds'][0]
+        bond['add_hermitian_conjugate'] = False
+        with self.assertRaisesRegex(ValueError, 'Hermitian'):
+            build_model_hamiltonian_matrices(spec)
+        spec['bonds'].append(dict(bond, id=1, source=1, target=0))
+        self.assertEqual(build_model_hamiltonian_matrices(spec)[0].tolist(), expected.tolist())
 
     def test_malformed_bonds_and_ragged_lattice_vectors_are_validation_errors(self):
         malformed = dict(hubbard_dimer_spec(), bonds=2)

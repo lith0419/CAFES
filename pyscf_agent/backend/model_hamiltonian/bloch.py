@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
-from .spec import normalize_model_spec, validate_model_hamiltonian_spec
+from .spec import add_reverse_hopping, normalize_model_spec, validate_model_hamiltonian_spec
 
 
 METAL_TOLERANCE = 1e-8
@@ -49,7 +49,7 @@ def _build_bloch_hamiltonian_prevalidated(spec: Dict[str, Any], reduced_kpoint: 
         offset = np.asarray(_reduced_offset(bond, dimension), dtype=float)
         matrix_element = hopping * np.exp(2j * np.pi * float(np.dot(kpoint, offset)))
         hamiltonian[source, target] += matrix_element
-        if bond.get('add_hermitian_conjugate', True):
+        if add_reverse_hopping(bond):
             hamiltonian[target, source] += np.conjugate(matrix_element)
 
     if not np.allclose(hamiltonian, hamiltonian.conj().T, atol=1e-10, rtol=1e-10):

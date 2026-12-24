@@ -16,6 +16,7 @@ from .spec import (
     MODEL_HAMILTONIAN_SCHEMA as MODEL_HAMILTONIAN_SCHEMA,
     SUPPORTED_MODEL_HAMILTONIANS as SUPPORTED_MODEL_HAMILTONIANS,
     SUPPORTED_MODEL_SOLVERS as SUPPORTED_MODEL_SOLVERS,
+    add_reverse_hopping,
     ensure_model_spec_graph as ensure_model_spec_graph,
     load_model_spec_from_file as load_model_spec_from_file,
     model_spec_graph_view as model_spec_graph_view,
@@ -91,7 +92,8 @@ def build_model_hamiltonian_matrices(spec: Dict[str, Any], *, include_eri: bool 
         tij = float(bond.get('effective_t', bond.get('t', 0.0)))
         vij = float(bond.get('effective_V', bond.get('V', 0.0)))
         h1e[i, j] += tij
-        h1e[j, i] += tij
+        if add_reverse_hopping(bond):
+            h1e[j, i] += tij
         if abs(tij) > 1e-12:
             nonzero_hopping_count += 1
         if abs(vij) > 1e-12:

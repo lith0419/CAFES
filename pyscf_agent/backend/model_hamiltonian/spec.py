@@ -51,7 +51,7 @@ def model_spec_graph_view(spec: Dict[str, Any]) -> Dict[str, Any]:
             'periodic': bool(bond.get('periodic')),
             'offset': bond.get('offset') if isinstance(bond.get('offset'), dict) else {'x': 0, 'y': 0},
             'cell_offset': bond.get('cell_offset') if isinstance(bond.get('cell_offset'), list) else None,
-            'add_hermitian_conjugate': bool(bond.get('add_hermitian_conjugate', True)),
+            'add_hermitian_conjugate': add_reverse_hopping(bond),
             'kind': bond.get('kind') or 'custom',
         })
     return {
@@ -561,6 +561,29 @@ def _validate_bloch_spec(spec: Dict[str, Any], sites: List[Any], errors: List[st
             )
 
 
+def add_reverse_hopping(bond: Dict[str, Any]) -> bool:
+    """Omission and a legacy null both select an undirected bond."""
+    flag = bond.get('add_hermitian_conjugate')
+    return flag is None or boolean(flag, 'bond.add_hermitian_conjugate')
+
+
+def _check_directed_hopping(bonds: list, solver: str) -> None:
+    # Undirected terms are already Hermitian. Compare sums so parallel
+    # directed terms can represent a single reverse matrix element.
+    directed: dict[tuple[int, int], float] = {}
+    for bond in bonds:
+        if add_reverse_hopping(bond):
+            continue
+        if solver in ('kuhf', 'dmet'):
+            raise ValueError(f'{solver} requires undirected bonds with add_hermitian_conjugate enabled')
+        pair = (bond['source'], bond['target'])
+        directed[pair] = directed.get(pair, 0.0) + bond.get('effective_t', bond.get('t', 0.0))
+    for (i, j), hopping in directed.items():
+        if not math.isclose(hopping, directed.get((j, i), 0.0), abs_tol=1e-12, rel_tol=0.0):
+            raise ValueError(f'Non-Hermitian hopping for sites {i} and {j}. Add the reverse term '
+                             'or enable add_hermitian_conjugate.')
+
+
 # method.restricted selects the HF state behind these solvers' reference and correlation energies.
 _HF_REFERENCE_SOLVERS = ('mp2', 'ccsd', 'ccsd_t', 'fci', 'block2_dmrg')
 
@@ -695,6 +718,11 @@ def validate_model_hamiltonian_spec(
             elif source == target and not any(cell_offset):
                 errors.append('bond[{0}] cannot be an on-site zero-cell-offset bond; use site epsilon instead'.format(index))
 
+    if not errors and representation == 'finite_cluster':
+        try:
+            _check_directed_hopping(bonds, solver_name)
+        except ValueError as exc:
+            errors.append(str(exc))
     return list(dict.fromkeys(errors))
 
 

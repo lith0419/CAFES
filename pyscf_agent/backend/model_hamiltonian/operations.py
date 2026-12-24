@@ -4,7 +4,7 @@ import copy
 from typing import Any, Dict, Iterable, List, Tuple
 
 from ...registry import default_registry
-from ...input_validation import boolean, finite_float, integer, integer_list
+from ...input_validation import boolean, finite_float, integer, integer_list, reject_unknown_fields
 from .spec import assign_bond_ids, model_spec_graph_view, normalize_model_representation, type_model_fields
 
 
@@ -156,8 +156,36 @@ def _site_positions(sites: List[Dict[str, Any]]) -> List[Tuple[float, float]]:
     return list(zip(x, y))
 
 
-def _site_ids_from_selector(model_spec: Dict[str, Any], selector: Dict[str, Any]) -> List[int]:
+def _single_target(payload, *names):
+    chosen = set(names).intersection(payload)
+    if 'source' in chosen or 'target' in chosen:
+        if chosen == {'source', 'target'}:
+            return
+        raise ValueError('Specify one target using both source and target without another selector')
+    if len(chosen) > 1:
+        raise ValueError('Specify one target, got ' + ', '.join(sorted(chosen)))
+
+
+def _selector_kind(selector):
     kind = str(selector.get('kind') or selector.get('type') or '').strip().lower()
+    if selector.get('type') and kind != str(selector['type']).strip().lower():
+        raise ValueError('Conflicting selector kind and type')
+    fields = ()
+    if kind in ('site_ids', 'bond_ids', 'ids'):
+        fields = ('ids',)
+    elif kind == 'boundary_sites':
+        fields = ('tolerance',)
+    elif kind in ('nearest_to', 'within_radius'):
+        fields = ('x', 'y', 'count' if kind == 'nearest_to' else 'radius')
+    elif kind in ('site_pair', 'endpoints', 'between_sites'):
+        fields = ('sites', 'endpoints', 'pair', 'source', 'target')
+        _single_target(selector, *fields)
+    reject_unknown_fields(selector, ('kind', 'type', *fields), 'selector')
+    return kind
+
+
+def _site_ids_from_selector(model_spec: Dict[str, Any], selector: Dict[str, Any]) -> List[int]:
+    kind = _selector_kind(selector)
     sites = [site for site in model_spec.get('sites', []) if isinstance(site, dict)]
     if kind in ('all', 'all_sites'):
         return [int(site['id']) for site in sites if 'id' in site]
@@ -209,6 +237,7 @@ def _site_ids_from_selector(model_spec: Dict[str, Any], selector: Dict[str, Any]
 
 
 def resolve_site_ids(model_spec: Dict[str, Any], operation: Dict[str, Any]) -> List[int]:
+    _single_target(operation, 'site', 'sites', 'selector')
     if 'site' in operation:
         if isinstance(operation['site'], (list, tuple)):
             raise ValueError('site must be one integer site ID; use sites for a list of site IDs')
@@ -231,7 +260,7 @@ def _bond_matches_pair(bond: Dict[str, Any], pair: Iterable[Any]) -> bool:
 
 
 def _bond_ids_from_selector(model_spec: Dict[str, Any], selector: Dict[str, Any]) -> List[int]:
-    kind = str(selector.get('kind') or selector.get('type') or '').strip().lower()
+    kind = _selector_kind(selector)
     bonds = [bond for bond in model_spec.get('bonds', []) if isinstance(bond, dict)]
     if kind in ('all', 'all_bonds'):
         return [int(bond['id']) for bond in bonds if 'id' in bond]
@@ -256,6 +285,7 @@ def _bond_ids_from_selector(model_spec: Dict[str, Any], selector: Dict[str, Any]
 
 
 def resolve_bond_ids(model_spec: Dict[str, Any], operation: Dict[str, Any]) -> List[int]:
+    _single_target(operation, 'bond', 'bonds', 'selector', 'source', 'target')
     if 'source' in operation and 'target' in operation:
         return _bond_ids_from_selector(model_spec, {
             'kind': 'site_pair',
