@@ -397,6 +397,7 @@ def review_study(
     work_dir=None,
     case_ids=None,
     plan_kind=None,
+    approval_token=None,
 ) -> Dict[str, Any]:
     """Save a review decision without executing it; start later using the Study ID."""
     from .background import invocation_lock
@@ -410,6 +411,7 @@ def review_study(
             work_dir=work_dir,
             case_ids=case_ids,
             plan_kind=plan_kind,
+            approval_token=approval_token,
         )
 
 
@@ -428,7 +430,7 @@ def _check_recovery_selection(state, action_id, case_ids):
 
 
 def _review_saved_study(
-    self, study_id, action_id, *, work_dir, case_ids, plan_kind
+    self, study_id, action_id, *, work_dir, case_ids, plan_kind, approval_token=None
 ):
     prepared = self.load_study_preparation(study_id, work_dir=work_dir)
     directory = self._study_directory(study_id, work_dir)
@@ -492,6 +494,7 @@ def _review_saved_study(
         plan=plan,
         case_ids=case_ids,
         plan_kind=plan_kind,
+        approval_token=approval_token,
     )
     adaptive_state = result['study_state'].get('adaptive') or {}
     # Before the first refined execution, HF rows are only diagnostic results.
@@ -593,6 +596,7 @@ def apply_review_action(
     plan: Optional[Dict[str, Any]] = None,
     case_ids: Optional[Sequence[str]] = None,
     plan_kind: Optional[str] = None,
+    approval_token: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Apply a displayed Planner review action without UI-owned state changes."""
 
@@ -602,6 +606,7 @@ def apply_review_action(
         plan=plan,
         case_ids=case_ids,
         plan_kind=plan_kind,
+        approval_token=approval_token,
     )
 
 

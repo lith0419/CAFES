@@ -333,6 +333,12 @@ class StudyReviewActionTests(unittest.TestCase):
         self.assertEqual(adaptive['path_window_restart_validation']['status'], 'approved')
         self.assertEqual(result['analysis_approval'], {'decision': 'approve'})
 
+        state['adaptive']['path_window_restart_approval']['approval_token'] = 'saved'
+        with self.assertRaisesRegex(StudyReviewActionError, 'stale'):
+            apply_study_review_action('approve_path_restart', study_state=state, approval_token='older')
+        legacy = apply_study_review_action('approve_path_restart', study_state=state, approval_token='saved')
+        self.assertEqual(legacy['analysis_approval'], {'decision': 'approve', 'approval_token': 'saved'})
+
     def test_mps_continuation_review_records_the_decision_and_routes_execution(self):
         for decision, stage in (('approve', 'mps_continuation_retry_ready'), ('skip', 'mps_continuation_skipped')):
             with self.subTest(decision=decision):
