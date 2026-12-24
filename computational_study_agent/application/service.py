@@ -246,7 +246,6 @@ class StudyApplicationService:
         if has_errors(issues):
             raise StudyApplicationValidationError(stage, issues)
 
-    _execution_resource_policy = preparation._execution_resource_policy
 
     _bind_spec_resources = preparation._bind_spec_resources
 

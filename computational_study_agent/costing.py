@@ -54,73 +54,51 @@ class CostApprovalRequired(RuntimeError):
         )
 
 
-def execution_resource_policy(
-    executor: Any,
-    resource_profile: Optional[str],
-) -> Dict[str, Any]:
-    """Return scheduler limits advertised by the selected executor profile."""
-
-    selected_profile = str(resource_profile or 'auto').strip() or 'auto'
-    # Keep an explicit selection even when its limits cannot be read now.
-    selection = {'resource_profile': selected_profile} if resource_profile else {}
-    if executor is None:
-        return selection
+def bind_execution_resources(
+    policy: Dict[str, Any], executor: Any, resource_profile: Optional[str],
+) -> Tuple[Dict[str, Any], Optional[str]]:
+    """Resolve the review limits and dispatch profile against the same executor."""
+    bound = copy.deepcopy(policy)
+    selected = resource_profile or policy.get('resource_profile')
+    if selected:
+        selected = str(selected).strip() or 'auto'
+        bound['resource_profile'] = selected
     try:
-        remote_capabilities = getattr(executor, 'remote_capabilities', None)
-        metadata = (
-            remote_capabilities()
-            if callable(remote_capabilities)
-            else executor.describe()
-        )
+        # Omitting the executor selects local execution.
+        remote = getattr(executor, 'remote_capabilities', None)
+        metadata = ({'supports_queue': False} if executor is None else
+                    remote() if callable(remote) else executor.describe())
     except Exception:
-        # Planning remains available when a remote capability probe is
-        # temporarily unreachable. Submission will still validate the
-        # selected profile through the executor.
-        return selection
+        # Preserve a known allocation if a remote probe is temporarily unavailable.
+        metadata = {}
     if not isinstance(metadata, dict):
-        return selection
+        metadata = {}
+    local = metadata.get('supports_queue') is False
+    if (policy.get('memory_limit_source') == 'slurm_profile'
+            and (local or selected != policy.get('resource_profile'))):
+        # Keep explicit user limits. Only scheduler-derived limits expire here.
+        bound.pop('memory_limit_mb', None)
+        bound.pop('memory_limit_source', None)
+        bound.pop('approval_scope', None)
+        bound['approved'] = False
+    if local:
+        return bound, None
+
     limits = metadata.get('default_resource_limits')
-    limits = copy.deepcopy(limits) if isinstance(limits, dict) else {}
-    if selected_profile.lower() != 'auto':
+    if selected and selected.lower() != 'auto':
         options = metadata.get('resource_profile_options')
-        for item in options if isinstance(options, list) else []:
-            if (
-                isinstance(item, dict)
-                and str(item.get('id') or '').strip() == selected_profile
-            ):
-                limits = copy.deepcopy(item)
+        for item in options if isinstance(options, list) else ():
+            if isinstance(item, dict) and str(item.get('id') or '').strip() == selected:
+                limits = item
                 break
     try:
-        memory_limit_mb = int(limits.get('memory_mb'))
+        memory = int(limits.get('memory_mb')) if isinstance(limits, dict) else 0
     except (TypeError, ValueError):
-        memory_limit_mb = 0
-    if memory_limit_mb <= 0:
-        return selection
-    return {
-        'memory_limit_mb': memory_limit_mb,
-        'memory_limit_source': 'slurm_profile',
-        'resource_profile': selected_profile,
-    }
-
-
-def dispatch_resource_profile(executor: Any, resource_profile: Optional[str]) -> Optional[str]:
-    """A saved scheduler profile has no meaning for an executor without a queue."""
-    describe = getattr(executor, 'describe', None)
-    metadata = describe() if resource_profile and callable(describe) else None
-    if isinstance(metadata, dict) and metadata.get('supports_queue') is False:
-        return None
-    return resource_profile
-
-
-def merge_resource_policy(policy: Dict[str, Any], envelope: Dict[str, Any]) -> Dict[str, Any]:
-    merged = {**copy.deepcopy(policy), **envelope}
-    if ('resource_profile' in envelope and 'memory_limit_mb' not in envelope
-            and policy.get('memory_limit_source') == 'slurm_profile'
-            and policy.get('resource_profile') != envelope['resource_profile']):
-        # These limits belong to the previously selected profile.
-        merged.pop('memory_limit_mb', None)
-        merged.pop('memory_limit_source', None)
-    return merged
+        memory = 0
+    if memory > 0:
+        bound.update(memory_limit_mb=memory, memory_limit_source='slurm_profile',
+                     resource_profile=selected or 'auto')
+    return bound, selected
 
 
 def normalize_resource_policy(payload: Any = None) -> Dict[str, Any]:

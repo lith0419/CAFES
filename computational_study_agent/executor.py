@@ -49,8 +49,7 @@ from .reports import merge_case_records, update_study_report
 from .study_store import StudyStore
 from .case_summary import case_summary as _case_summary, comparison_table_text, observable_artifact_payload, study_summary
 from .costing import (
-    CostApprovalRequired, check_retry_budget, dispatch_resource_profile, ensure_plan_cost_estimate,
-    execution_resource_policy, merge_resource_policy,
+    CostApprovalRequired, bind_execution_resources, check_retry_budget, ensure_plan_cost_estimate,
 )
 from .execution_receipts import (
     StudyExecutionInterrupted,
@@ -1690,13 +1689,12 @@ def _run_study(
     preview = plan.cost_estimate
     unused_profile = None
     if not collect_only:
-        resource_profile = resource_profile or plan.resource_policy.get('resource_profile')
-        envelope = execution_resource_policy(executor, resource_profile)
-        if envelope:
-            plan = replace(plan, resource_policy=merge_resource_policy(plan.resource_policy, envelope))
+        policy, resource_profile = bind_execution_resources(plan.resource_policy, executor, resource_profile)
+        if policy != plan.resource_policy:
+            plan = replace(plan, resource_policy=policy)
         ensure_plan_cost_estimate(plan)
-        selected, resource_profile = resource_profile, dispatch_resource_profile(executor, resource_profile)
-        if selected != resource_profile and selected.strip().lower() != 'auto':
+        selected = policy.get('resource_profile')
+        if resource_profile is None and selected and selected.lower() != 'auto':
             unused_profile = selected
     run = _restore_execution(
         plan, executor, work_dir, retry_guard=retry_guard, rerun_case_ids=rerun_case_ids,

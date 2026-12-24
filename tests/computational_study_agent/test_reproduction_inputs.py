@@ -73,13 +73,28 @@ class ReproductionInputTests(unittest.TestCase):
 
     def test_local_runs_ignore_a_saved_slurm_profile(self):
         with tempfile.TemporaryDirectory() as folder:
-            report = StudyApplicationService().run_study({
+            service = StudyApplicationService()
+            report = service.run_study({
                 'name': 'local', 'objective': 'run without a scheduler', 'system_type': 'molecular',
                 'base_task': {'atom': 'H 0 0 0; H 0 0 0.74', 'basis': 'sto-3g', 'method': 'hf'},
-                'observables': ['energy'], 'resource_policy': {'resource_profile': 'standard', 'approved': True},
+                'observables': ['energy'], 'resource_policy': {'resource_profile': 'standard', 'approved': True,
+                    'memory_limit_source': 'slurm_profile', 'memory_limit_mb': 1},
             }, work_dir=folder)
         self.assertEqual(report.status, 'succeeded')
         self.assertEqual(report.execution['unused_resource_profile'], 'standard')
+        spec = {
+            'name': 'memory', 'objective': 'bind local limits', 'system_type': 'molecular',
+            'base_task': {'atom': 'N 0 0 0; N 0 0 1.4', 'basis': 'sto-3g', 'method': 'casscf',
+                          'active_space': {'ncas': 6, 'nelecas': 6, 'approved': True},
+                          'solver': {'name': 'block2', 'options': {'bond_dimensions': [1000]}}},
+            'observables': ['energy'],
+        }
+        for source, cap, blocked in [('slurm_profile', 64000, False), ('slurm_profile', 1, False), ('user', 1, True)]:
+            with self.subTest(source=source, cap=cap):
+                policy = dict(resource_profile='standard', memory_limit_source=source, memory_limit_mb=cap)
+                cost = service.build_plan(dict(spec, resource_policy=policy)).cost_estimate
+                self.assertTrue(cost['approval_required'])
+                self.assertEqual(cost['resource_limit_exceeded'], blocked)
 
     def test_honeycomb_tdl_archived_selection_with_and_without_override(self):
         fixture = json.loads((ROOT / 'honeycomb' / 'tdl-reference.json').read_text())

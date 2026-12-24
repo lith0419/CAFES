@@ -16,7 +16,7 @@ from ..normalization import (
     normalize_system_type,
     supported_study_modes,
 )
-from ..costing import ensure_plan_cost_estimate, execution_resource_policy, merge_resource_policy
+from ..costing import bind_execution_resources, ensure_plan_cost_estimate
 from ..planner import build_study_plan
 from ..gates.runtime import validate_study_gate_runtime
 from ..module_runtime import validate_study_module_runtime
@@ -35,23 +35,13 @@ ACTIVE_SPACE_REVIEW_ISSUE_CODES = {
 }
 
 
-def _execution_resource_policy(
-    self,
-    resource_profile: Optional[str],
-) -> Dict[str, Any]:
-    return execution_resource_policy(self._task_executor, resource_profile)
-
-
 def _bind_spec_resources(
     self,
     spec: StudySpec,
     resource_profile: Optional[str],
 ) -> StudySpec:
     bound = copy.deepcopy(spec)
-    resource_profile = resource_profile or bound.resource_policy.get('resource_profile')
-    bound.resource_policy = merge_resource_policy(
-        bound.resource_policy, self._execution_resource_policy(resource_profile),
-    )
+    bound.resource_policy, _ = bind_execution_resources(bound.resource_policy, self._task_executor, resource_profile)
     return bound
 
 
@@ -60,10 +50,7 @@ def _bind_plan_resources(
     plan: StudyPlan,
     resource_profile: Optional[str],
 ) -> StudyPlan:
-    resource_profile = resource_profile or plan.resource_policy.get('resource_profile')
-    envelope = self._execution_resource_policy(resource_profile)
-    if envelope:
-        plan.resource_policy = merge_resource_policy(plan.resource_policy, envelope)
+    plan.resource_policy, _ = bind_execution_resources(plan.resource_policy, self._task_executor, resource_profile)
     ensure_plan_cost_estimate(plan)
     return plan
 
