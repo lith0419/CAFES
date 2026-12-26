@@ -40,7 +40,7 @@ from .case_runs import (
 )
 from .locking import study_lock
 from .planner import build_study_plan
-from .study_state import REPORT_LOCK, case_index, load_checkpoint, local_array_inputs, read_json, checkpoint_payload
+from .study_state import REPORT_LOCK, case_index, load_checkpoint, local_array_inputs, mark_still_to_run, read_json, checkpoint_payload
 from .case_dependencies import (
     blocked_dependency_report, resolve_case_initial_state as _resolve_case_initial_state,
     case_dependencies, live_dependencies,
@@ -1309,6 +1309,8 @@ def _restore_execution(plan, executor, work_dir, *, retry_guard, rerun_case_ids,
 
 
 def _begin_execution(run, dispatch_ids, review_kind):
+    from .retry import dependent_scope
+
     pending_execution = run.had_pending or bool(dispatch_ids)
     run.plan.lifecycle = copy.deepcopy(run.state.get('lifecycle') or run.plan.lifecycle)
     if pending_execution and not run.collect_only and run.plan.lifecycle.get('stage') == 'review_required':
@@ -1341,6 +1343,10 @@ def _begin_execution(run, dispatch_ids, review_kind):
         }
         if expected:
             run.state['submission']['expected_attempts'] = expected
+    if run.state.get('submission'):
+        # Without an explicit selection, a rerun donor also reruns its consumers.
+        scope = dispatch_ids if run.explicit_rerun else dependent_scope(run.plan.cases, dispatch_ids)
+        mark_still_to_run(run.state, scope)
     run.state['lifecycle'] = copy.deepcopy(run.plan.lifecycle)
     if not run.collect_only and review_kind and not run.had_pending:
         run.state['review'] = {'kind': review_kind, 'case_ids': [case.case_id for case in run.plan.cases]}
@@ -1414,6 +1420,7 @@ def _dispatch_cases(run, batch_result, artifacts, locale):
     artifacts.extend(copy.deepcopy(batch_result.artifacts))
 
     case_reports = []
+    waiting = (run.state.get('submission') or {}).get('runs_before') or {}
     for case in run.plan.cases:
         context = run.case_context(case, batch_result)
         execution_case = context['execution_case']
@@ -1430,6 +1437,8 @@ def _dispatch_cases(run, batch_result, artifacts, locale):
                 execution_source = 'executed'
         elif case.case_id in batch_result.reports:
             execution_source = 'resumed' if case.case_id in resumed_case_ids else 'executed'
+        elif waiting.pop(case.case_id, None) is not None:  # Its earlier result or block still applies.
+            _save_state(run.state_path, run.state)
         if execution_source == 'not_executed':
             checkpoint = _checkpoint_case_report(
                 execution_case, {'execution_status': 'not_executed', 'structured_results': {}},

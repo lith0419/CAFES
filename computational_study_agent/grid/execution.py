@@ -7,7 +7,7 @@ from pathlib import Path
 from pyscf_agent.artifacts import default_artifact_repository
 from pyscf_agent.paths import resolve_work_dir
 
-from ..case_runs import is_pending
+from ..case_runs import is_pending, report_case
 from ..case_summary import with_energy_unit
 from computational_study_agent.costing import CostApprovalRequired, ensure_plan_cost_estimate
 from computational_study_agent.grid.refinement import (assess_grid, build_point, groups, key,
@@ -148,7 +148,7 @@ def attach_grid_report(report, plan, state=None):
 def live_grid_progress(plan, directory):
     """Read current case checkpoints without collecting, submitting or saving."""
     from computational_study_agent.executor import _complete_task_view
-    from computational_study_agent.study_state import load_checkpoint
+    from computational_study_agent.study_state import cases_still_to_run, load_checkpoint
 
     directory = Path(directory)
     plan = StudyPlan.from_dict(plan) if isinstance(plan, dict) else plan
@@ -157,7 +157,10 @@ def live_grid_progress(plan, directory):
                   if checkpoint_path.exists() else {'cases': {}})
     store = StudyStore(directory)
     previous = store.load_report(plan.study_id) if store.report_path().exists() else {}
-    cases, rows = _complete_task_view(plan, checkpoint, [], previous, directory)
+    # The result of an earlier run must not stand for a point that is about to run again.
+    waiting = [{**report_case(checkpoint['cases'][key]), 'task_report': None}
+               for key in cases_still_to_run(directory, checkpoint) if key in checkpoint['cases']]
+    cases, rows = _complete_task_view(plan, checkpoint, waiting, previous, directory)
     report = StudyReport(
         study_id=plan.study_id, name=plan.name, objective=plan.objective,
         system_type=plan.system_type, status='running', work_dir=str(directory),

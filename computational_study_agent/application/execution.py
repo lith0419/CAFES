@@ -15,7 +15,7 @@ from ..executor import (
     collect_study as _backend_collect_study,
     reconcile_study_execution,
 )
-from ..study_state import case_index, read_json, result_revision
+from ..study_state import case_index, cases_still_to_run, read_json, result_revision
 from ..study_store import StudyStore
 from ..adaptive.executor import (
     collect_adaptive_study as _backend_collect_adaptive_study,
@@ -279,11 +279,14 @@ def inspect_execution(
         state_path = study_root / 'study-state.json'
         state = read_json(state_path) if state_path.is_file() else {}
         counts = {}
+        waiting = cases_still_to_run(study_root, state)
         for case in plan['cases']:
             checkpoint = (state.get('cases') or {}).get(case['case_id'], {})
             status = (
                 'pending'
                 if is_pending(checkpoint)
+                else 'not_executed'
+                if case['case_id'] in waiting
                 else (
                     checkpoint.get('task_summary')
                     or checkpoint.get('task_report')

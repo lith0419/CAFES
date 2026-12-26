@@ -167,6 +167,21 @@ class StudyTaskRunTests(unittest.TestCase):
         self.assertEqual((submitted['runtime']['max_cycle'], submitted['runtime']['conv_tol']), (84, 1e-9))
         self.assertTrue(Path(submitted['active_space']['initial_mo_coeff']['path']).is_relative_to(root))
 
+    def test_saved_results_are_not_progress_of_a_run_that_is_starting(self):
+        from computational_study_agent.application.background import launch_study
+
+        self.initial()
+        counts = lambda: self.service.inspect_execution(
+            self.plan.study_id, work_dir=str(self.root))['task_status_counts']
+
+        def failing_launch(*args, **kwargs):
+            self.assertEqual(counts(), {'not_executed': 2})
+            raise OSError('no process')
+
+        with self.assertRaisesRegex(OSError, 'no process'):
+            launch_study(self.study_dir, {'mode': 'static'}, {}, popen_factory=failing_launch)
+        self.assertEqual(counts(), {'succeeded': 2})  # Nothing ran, so the saved results stand.
+
     def test_case_retried_on_another_executor_keeps_the_study_readable(self):
         self.initial()
         first = self.service

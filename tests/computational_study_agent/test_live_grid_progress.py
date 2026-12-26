@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 import json
 from pathlib import Path
 import tempfile
@@ -85,6 +86,26 @@ class LiveGridProgressTests(unittest.TestCase):
             self.assertEqual(status['progress']['grid_refinement']['status'], 'running')
             self.assertFalse(status['can_collect'])
             self.assertEqual(first['task_report']['structured_results']['final_energy'], old_energy)
+
+    def test_rerun_shows_no_earlier_result_for_a_point_it_has_not_reached(self):
+        with tempfile.TemporaryDirectory() as root:
+            plan, service, seen = build_study_plan(grid_spec()), StudyApplicationService(), []
+
+            def energy(spec):
+                if rerun:
+                    status = service.inspect_execution(plan.study_id, work_dir=root)
+                    rows = status['progress']['comparison_table']
+                    seen.append([row['status'] for row in rows])
+                    self.assertEqual(status['task_status_counts'], dict(Counter(seen[-1])))
+                    self.assertTrue(all((row['status'] == 'succeeded') == bool(row.get('final_energy')) for row in rows))
+                return spec['sites'][0]['U']
+
+            for rerun in (False, True):
+                run_study(plan, work_dir=root, task_executor=FunctionExecutor(energy),
+                          batch_independent=False, resume=not rerun)
+            self.assertEqual(seen[::2], [['pending', 'not_executed', 'not_executed'],
+                                         ['succeeded', 'pending', 'not_executed'],
+                                         ['succeeded', 'succeeded', 'pending']])
 
     def test_prepared_grid_lists_every_waiting_point(self):
         with tempfile.TemporaryDirectory() as root:

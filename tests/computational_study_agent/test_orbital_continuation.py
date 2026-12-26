@@ -94,6 +94,35 @@ class OrbitalContinuationTests(unittest.TestCase):
             self.assertEqual(options['orbital_restart_provenance']['transfer'], 'orbitals_only')
         self.assertIsInstance(plan.cases[1].request['solver']['options']['orbital_restart_manifest'], dict)
 
+    def test_progress_of_a_resumed_chain_starts_again_and_never_goes_back(self):
+        from computational_study_agent.application import StudyApplicationService
+
+        plan, service = chain_plan(), StudyApplicationService()
+        for anchor in ('succeeded', 'failed'):
+            with self.subTest(anchor=anchor), tempfile.TemporaryDirectory() as directory:
+                first = run_study(plan, work_dir=directory, task_executor=OrbitalExecutor(fail_anchor=True),
+                                  batch_independent=False)
+                self.assertEqual([row['status'] for row in first.comparison_table], ['failed', 'blocked', 'blocked'])
+                finished = []
+
+                def progress():
+                    counts = service.inspect_execution(plan.study_id, work_dir=directory)['task_status_counts']
+                    finished.append(sum(n for key, n in counts.items() if key not in ('pending', 'not_executed')))
+
+                class Watched(OrbitalExecutor):
+                    def execute_task(self, request, *, run_id=None, **kwargs):
+                        progress()
+                        report = super().execute_task(request, run_id=run_id[:len('case-0001')], **kwargs)
+                        report.update(run_id=run_id)
+                        if run_id.startswith('case-0001'):
+                            report['execution_status'] = anchor
+                        return report
+
+                run_study(plan, work_dir=directory, task_executor=Watched(), batch_independent=False)
+                progress()
+                # A block of the previous run is not progress of this one, but a block that remains is.
+                self.assertEqual(finished, [0, 1, 2, 3] if anchor == 'succeeded' else [0, 3])
+
     def test_failed_parent_blocks_descendants_without_submission(self):
         from computational_study_agent.retry import dependent_scope
 

@@ -161,6 +161,11 @@ def is_pending(checkpoint: Document | None) -> bool:
     return current_run(checkpoint).get('status') in _IN_FLIGHT
 
 
+def run_count(checkpoint: Document | None) -> int:
+    """Every run and every dependency block adds one entry; only a run costs an attempt."""
+    return len(_runs(checkpoint))
+
+
 def restore_pending_request(checkpoint: Document, case: StudyCase) -> Document:
     """Bind a v1 pending run to its saved case before changing its status."""
     runs = _legacy_runs(checkpoint)

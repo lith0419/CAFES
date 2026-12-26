@@ -9,9 +9,9 @@ import copy
 import json
 import threading
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Iterable
 
-from .case_runs import is_pending, validate_history, validate_result
+from .case_runs import is_pending, run_count, validate_history, validate_result
 
 
 REPORT_LOCK = threading.RLock()
@@ -27,6 +27,25 @@ def result_revision(cases: Dict[str, Dict[str, Any]]) -> str:
                             'pending' if is_pending(case) else task.get('execution_status'))
     revision: str = json_fingerprint(results)
     return revision
+
+
+def mark_still_to_run(state: Dict[str, Any], case_ids: Iterable[str]) -> None:
+    """Record the scope of the current invocation by the runs its cases had before it."""
+    cases = state.get('cases') or {}
+    state['submission']['runs_before'] = {case_id: run_count(cases.get(case_id)) for case_id in sorted(case_ids)}
+
+
+def cases_still_to_run(directory: Path, state: Dict[str, Any]) -> set[str]:
+    """Cases the running invocation has not reached yet: their saved results are from an earlier one.
+
+    Once the invocation stops, the saved results stand again.
+    """
+    from .locking import study_is_locked
+
+    cases = state.get('cases') or {}
+    before = (state.get('submission') or {}).get('runs_before') or {}
+    waiting = {case_id for case_id, count in before.items() if run_count(cases.get(case_id)) <= count}
+    return waiting if waiting and study_is_locked(directory) else set()
 
 
 def checkpoint_artifact(checkpoint: Dict[str, Any], kind: str) -> Dict[str, Any] | None:
