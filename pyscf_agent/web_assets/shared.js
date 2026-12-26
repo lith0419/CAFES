@@ -38,15 +38,29 @@ globalThis.AgentUI = (() => {
     }).join('');
   }
 
+  // Objects read as their own summary, as a value with its unit, or as "field: value" pairs.
+  function cellText(value, nested = false) {
+    if (value === null || value === undefined) return '';
+    if (Array.isArray(value)) return value.map(item => cellText(item, true)).join(', ');
+    if (typeof value !== 'object') return String(value);
+    if (typeof value.summary === 'string' && value.summary) return value.summary;
+    const keys = Object.keys(value);
+    if (keys.length && 'value' in value && keys.every(key => key === 'value' || key === 'unit')) {
+      return [value.value, value.unit].map(item => cellText(item)).filter(Boolean).join(' ');
+    }
+    const text = keys.map(key => `${key}: ${cellText(value[key], true)}`).join('; ');
+    return nested ? `(${text})` : text;
+  }
+
   function tableMarkup(headers, rows, {className = '', rowHeaders = false} = {}) {
     const head = headers.length
       ? `<thead><tr>${headers.map(value => `<th>${escapeHtml(value)}</th>`).join('')}</tr></thead>` : '';
     const body = rows.map(row => `<tr>${row.map((value, index) => {
       const tag = rowHeaders && index === 0 ? 'th' : 'td';
-      return `<${tag}>${escapeHtml(value)}</${tag}>`;
+      return `<${tag}>${escapeHtml(cellText(value))}</${tag}>`;
     }).join('')}</tr>`).join('');
     return `<table${className ? ` class="${escapeHtml(className)}"` : ''}>${head}<tbody>${body}</tbody></table>`;
   }
 
-  return Object.freeze({appUrl, escapeHtml, makeRunId, makeSessionId, findSession, sessionOptions, tableMarkup});
+  return Object.freeze({appUrl, escapeHtml, makeRunId, makeSessionId, findSession, sessionOptions, cellText, tableMarkup});
 })();

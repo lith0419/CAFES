@@ -57,6 +57,14 @@ class GridRefinementTests(unittest.TestCase):
                            batch_independent=False, **kwargs)
         return plan, executor, report, directory.name
 
+    def test_energy_per_site_calculated_by_the_grid_report_is_not_listed_as_missing(self):
+        spec = {**grid_spec(max_new_points=1), 'observables': ['energy_per_site', 'mean_double_occupancy']}
+        with tempfile.TemporaryDirectory() as root:
+            report = run_study(build_study_plan(spec), work_dir=root)  # FCI itself reports only total energies.
+        for row in report.comparison_table:
+            self.assertTrue(row['energy_per_site'])
+            self.assertNotIn('energy_per_site', row.get('missing_observables', {}))
+
     def test_linear_midpoint_is_reused_only_for_unchanged_grid_inputs(self):
         plan, executor, report, root = self.run_grid(grid_spec(), lambda s: 7 * s['sites'][0]['U'] + 1)
         self.assertEqual(len(executor.calls), 3)

@@ -69,6 +69,11 @@ assert(!html.includes('<script>'));
 assert.equal(sessions[0].label, '<script>');
 assert.match(ui.makeRunId(), /^\d{8}-\d{6}-[0-9a-f]{8}$/);
 assert.match(ui.makeSessionId('planner-task'), /^planner-task-/);
+const cells = [{summary: 'weak <b>', score: 0}, {value: -1.5, unit: 'Ha'}, {role: 'baseline', converged: false},
+  {alpha: {gap: 0.5, unit: 'Ha'}, orbitals: [1, 2]}, null, 0];
+const table = ui.tableMarkup([], [cells]);
+assert.deepEqual([...table.matchAll(/<td>(.*?)<\/td>/g)].map(match => match[1]), ['weak &lt;b&gt;', '-1.5 Ha',
+  'role: baseline; converged: false', 'alpha: (gap: 0.5; unit: Ha); orbitals: 1, 2', '', '0']);
 """
         result = subprocess.run(
             ['node', '-e', script, str(source)], capture_output=True, text=True

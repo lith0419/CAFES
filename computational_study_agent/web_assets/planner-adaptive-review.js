@@ -229,7 +229,7 @@ function reviewGateForStudyReport(report) {
     const variables = Object.entries(row)
       .filter(([key, value]) => !['case_id', 'label', 'status', 'run_dir', 'method', 'solver', 'energy', 'final_energy', 'diagnostics', 'recovery_reason', 'next_step'].includes(key) && value !== null && value !== undefined && String(value).trim() !== '')
       .slice(0, 4)
-      .map(([key, value]) => `${key}=${value}`)
+      .map(([key, value]) => `${key}=${AgentUI.cellText(value)}`)
       .join(', ');
     const recoveryAction = row.recovery_action || decision.recovery_action || '';
     const recoveryMaxCycle = row.recovery_max_cycle || (decision.recovery_runtime && decision.recovery_runtime.max_cycle);

@@ -132,6 +132,10 @@ def attach_grid_report(report, plan, state=None):
             sample = metric_sample(records.get(case.case_id), {'name': 'energy_per_site'}, case, row)
             if sample is not None:
                 row['energy_per_site'] = with_energy_unit(sample[0], case.model_spec.get('energy_unit', 'a.u.'))
+                missing = {key: why for key, why in (row.pop('missing_observables', None) or {}).items()
+                           if key != 'energy_per_site'}
+                if missing:
+                    row['missing_observables'] = missing
         addition = additions.get(row['case_id'])
         row['grid_origin'] = 'refined' if addition else 'seed'
         row['grid_round'] = addition['round'] if addition else 0
