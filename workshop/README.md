@@ -55,11 +55,11 @@ about 450 MB), which is slow when a whole room downloads at once.
 1. Get the workshop folder together with the examples it uses:
 
    ```bash
-   git clone --branch v0.3.1rc8 --depth 1 https://github.com/lith0419/CAFES.git
+   git clone --branch v0.3.1rc9 --depth 1 https://github.com/lith0419/CAFES.git
    cd CAFES
    ```
 
-   (or download and unpack the source snapshot of the 0.3.1rc8 release).
+   (or download and unpack the source snapshot of the 0.3.1rc9 release).
 
 2. Install CAFES and JupyterLab with pip into a virtual environment:
 

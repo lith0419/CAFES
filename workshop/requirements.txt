@@ -5,6 +5,6 @@
 #   python -m pip install -r workshop/requirements.txt
 #
 # Needs Python 3.10 or newer on Linux or macOS (Windows: WSL2).
-pyscf-agent==0.3.1rc8
+pyscf-agent==0.3.1rc9
 jupyterlab>=4
 ipykernel
